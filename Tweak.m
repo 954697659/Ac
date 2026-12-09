@@ -301,6 +301,32 @@ static void ACDoClick(CGPoint p)
 }
 @end
 
+#pragma mark - 穿透窗口
+
+@interface ACPassWindow : UIWindow
+@end
+
+@implementation ACPassWindow
+
+/* 关键修复：透明悬浮窗若把「自己」当成命中目标，就会吞掉整屏触摸，
+   下面的 App 窗口收不到任何点击，表现就是 App 卡死。
+   这里让窗口自身不参与命中，触摸会继续下发给 App 的窗口。 */
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+{
+    UIView *v = [super hitTest:point withEvent:event];
+    if (v == self) return nil;
+    if (v == self.rootViewController.view) return nil;
+    return v;
+}
+
+/* 不抢 key window，保证 App 的输入框、键盘照常工作 */
+- (BOOL)canBecomeKeyWindow
+{
+    return NO;
+}
+
+@end
+
 #pragma mark - 主控制器
 
 @interface ACManager : NSObject
@@ -364,13 +390,14 @@ static void ACDoClick(CGPoint p)
             }
             if (!scene) scene = (UIWindowScene *)s;
         }
-        if (scene) w = [[UIWindow alloc] initWithWindowScene:scene];
+        if (scene) w = [[ACPassWindow alloc] initWithWindowScene:scene];
     }
-    if (!w) w = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    if (!w) w = [[ACPassWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
     w.rootViewController = [[ACRootVC alloc] init];
     w.windowLevel = UIWindowLevelAlert + 50;
     w.backgroundColor = [UIColor clearColor];
+    w.opaque = NO;
     w.hidden = NO;
 
     _window = w;
