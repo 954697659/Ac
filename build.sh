@@ -19,7 +19,7 @@ SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 echo "SDK: $SDK"
 
 MIN_IOS=12.0
-FRAMEWORKS="-framework UIKit -framework Foundation -framework QuartzCore"
+FRAMEWORKS="-framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics"
 CFLAGS="-O2 -fobjc-arc -isysroot $SDK -miphoneos-version-min=$MIN_IOS -I."
 
 rm -f *.o AutoClicker_*.dylib AutoClicker.dylib
