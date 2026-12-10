@@ -251,7 +251,20 @@ static void ACUIKitSendTouch(UIWindow *win, CGPoint p, UITouchPhase phase)
     ACSetKey(ev, @"touches", [NSSet setWithObject:t]);
     ACSetKey(ev, @"_touches", [NSSet setWithObject:t]);
     ACSetKey(ev, @"hitTestWindow", win);
-    [win sendEvent:ev];
+
+    /* iOS 13 之后 [window sendEvent:] 对伪造事件基本无效（没有事件源，触摸会被
+       _UIGestureEnvironment 丢弃）。这里绕开事件系统，直接把触摸回调投给命中视图，
+       UIControl 正是靠 touchesBegan/touchesEnded 自己算点击的。 */
+    NSSet *tset = [NSSet setWithObject:t];
+    @try {
+        if (phase == UITouchPhaseBegan) {
+            [hit touchesBegan:tset withEvent:ev];
+        } else {
+            [hit touchesEnded:tset withEvent:ev];
+        }
+    } @catch (NSException *e) {
+        NSLog(@"[AutoClicker] 投递触摸失败：%@", e);
+    }
 }
 
 static void ACUIKitTapAt(CGPoint p)
@@ -630,8 +643,22 @@ static void ACDoClick(CGPoint p)
 
 - (void)onTestTap
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
-    ACDoClick(CGPointMake(sb.size.width / 2, sb.size.height / 2));
+    CGPoint p;
+    UIWindow *win;
+    UIView *hit;
+
+    if (gPoints.count > 0) {
+        p = [(NSValue *)gPoints[0] CGPointValue];
+    } else {
+        CGRect sb = [UIScreen mainScreen].bounds;
+        p = CGPointMake(sb.size.width / 2, sb.size.height / 2);
+    }
+
+    win = ACKeyWindow();
+    hit = win ? [win hitTest:p withEvent:nil] : nil;
+    [self flashHud:[NSString stringWithFormat:@"命中 %@  %.0f,%.0f",
+                    hit ? NSStringFromClass([hit class]) : @"nil", p.x, p.y]];
+    ACDoClick(p);
 }
 
 #pragma mark 取点
