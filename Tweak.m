@@ -142,18 +142,28 @@ static CGRect ACScreenBounds(void)
     CGRect sb = [UIScreen mainScreen].bounds;
     CGRect best = CGRectNull;
     CGFloat bestArea = 0.0;
+    CGFloat baseArea = sb.size.width * sb.size.height;
 
     @try {
         for (UIWindow *w in [UIApplication sharedApplication].windows) {
             CGRect b;
             CGFloat area;
+            BOOL swapped;
 
             if (!w || w.isHidden) continue;
             if (w.windowLevel > 1000.0) continue;      /* 悬浮窗自己那一层，跳过 */
             b = w.bounds;
             if (b.size.width < 100.0 || b.size.height < 100.0) continue;
 
+            /* 宽高只是对调，说明这个窗口还停在旧方向没跟着转，它不是"更大的窗口"。
+               以前这里一比大就采信，竖屏下会拿到横屏的 932x430，悬浮球直接飞到屏幕右边外面 */
+            swapped = (b.size.width > sb.size.height - 3.0 && b.size.width < sb.size.height + 3.0 &&
+                       b.size.height > sb.size.width - 3.0 && b.size.height < sb.size.width + 3.0);
+            if (swapped) continue;
+
             area = b.size.width * b.size.height;
+            if (area <= baseArea * 1.02) continue;     /* 不比屏幕大，没理由换 */
+
             if (area > bestArea) {
                 bestArea = area;
                 best = CGRectMake(0, 0, b.size.width, b.size.height);
@@ -161,11 +171,25 @@ static CGRect ACScreenBounds(void)
         }
     } @catch (NSException *e) {}
 
-    if (!CGRectIsNull(best) &&
-        (best.size.width > sb.size.width + 1.0 || best.size.height > sb.size.height + 1.0)) {
-        return best;
-    }
+    if (!CGRectIsNull(best)) return best;
     return sb;
+}
+
+/* 悬浮球真正能待的区域：窗口和屏幕的交集。
+   窗口方向没跟上时，光用 window.bounds 会把球夹到屏幕外面去，所以再和屏幕交一次 */
+static CGRect ACOverlayVisibleRect(UIWindow *win)
+{
+    CGRect r = win ? win.bounds : ACScreenBounds();
+    CGRect s = [UIScreen mainScreen].bounds;
+
+    if (r.size.width < 1.0 || r.size.height < 1.0) r = s;
+    if (s.size.width > 60.0 && s.size.height > 60.0) {
+        CGRect x = CGRectIntersection(r, s);
+
+        if (!CGRectIsNull(x) && x.size.width > 60.0 && x.size.height > 60.0) r = x;
+        else r = s;
+    }
+    return r;
 }
 
 /* 上次排版时的界面尺寸，用来判断方向到底有没有变 */
@@ -1346,15 +1370,19 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     if (w.hidden) w.hidden = NO;
     if (!gOverlayMuted && w.alpha < 0.99) w.alpha = 1.0;
 
-    /* 场景万一被切走（App 换了 scene），重新挂回来 */
+    /* 场景万一被切走（App 换方向时重建了 scene），重新挂回来，否则窗口根本不显示 */
     if (@available(iOS 13.0, *)) {
-        if (!w.windowScene) {
-            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-                if (![sc isKindOfClass:[UIWindowScene class]]) continue;
-                w.windowScene = (UIWindowScene *)sc;
+        UIWindowScene *fs = nil;
+
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            if (sc.activationState == UISceneActivationStateForegroundActive) {
+                fs = (UIWindowScene *)sc;
                 break;
             }
+            if (!fs) fs = (UIWindowScene *)sc;
         }
+        if (fs && w.windowScene != fs) w.windowScene = fs;
     }
 }
 
@@ -1366,7 +1394,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 
     if (!self.window || !_ball) return;
 
-    wb = self.window.bounds;
+    wb = ACOverlayVisibleRect(self.window);
     if (wb.size.width < 1.0 || wb.size.height < 1.0) return;
 
     f = _ball.frame;
@@ -2677,13 +2705,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
 
-    title = [self label:@"Ey苏桑连点器1.0版" size:16.5 color:[UIColor whiteColor] bold:YES];
+    title = [self label:@"苏桑Lap1.0" size:16.5 color:[UIColor whiteColor] bold:YES];
     title.textAlignment = NSTextAlignmentCenter;
     title.tag = 9101;
     title.adjustsFontSizeToFitWidth = YES;
     title.minimumScaleFactor = 0.72;
     title.frame = CGRectMake(2, 17, w - 56, 24);
-    title.attributedText = [[NSAttributedString alloc] initWithString:@"Ey苏桑连点器1.0版"
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"苏桑Lap1.0"
         attributes:@{NSKernAttributeName: @(0.2),
                      NSForegroundColorAttributeName: [UIColor whiteColor],
                      NSFontAttributeName: [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold]}];
@@ -2864,14 +2892,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         self.window.rootViewController.view.frame = nb;
     }
 
-    /* 关键一步：窗口要是没跟上界面尺寸（横屏回来的常见情况），悬浮球会被摆到看不见的地方。
-       这种情况直接整块重建窗口，按新尺寸重新铺一遍 */
-    if (self.window.bounds.size.width > 1.0 &&
-        !CGSizeEqualToSize(self.window.bounds.size, nb.size)) {
-        gLastUISize = nb.size;
-        [self reattachOverlay];
-        return;
-    }
+    /* 上面 frame 设了也可能被系统忽略（窗口尺寸由场景托管），所以后面摆球一律按
+       "窗口和屏幕的交集"来算（ACOverlayVisibleRect），不用管窗口到底有没有跟上 */
 
     /* 弹层、框选、点击位置这些临时 UI 在旧坐标里，直接收掉，避免歪着 */
     [self closeSheets];
@@ -2879,13 +2901,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (_ball) {
         CGRect f = _ball.frame;
+        CGRect vis = ACOverlayVisibleRect(self.window);
 
-        f.origin.x = ratio.x * nb.size.width - f.size.width / 2.0;
-        f.origin.y = ratio.y * nb.size.height - f.size.height / 2.0;
-        if (f.origin.x < 0) f.origin.x = 0;
-        if (f.origin.y < 24) f.origin.y = 24;
-        if (CGRectGetMaxX(f) > nb.size.width) f.origin.x = nb.size.width - f.size.width - 2;
-        if (CGRectGetMaxY(f) > nb.size.height - 24) f.origin.y = nb.size.height - 24 - f.size.height;
+        f.origin.x = ratio.x * vis.size.width - f.size.width / 2.0;
+        f.origin.y = ratio.y * vis.size.height - f.size.height / 2.0;
+        if (f.origin.x < vis.origin.x) f.origin.x = vis.origin.x;
+        if (f.origin.y < vis.origin.y + 24) f.origin.y = vis.origin.y + 24;
+        if (CGRectGetMaxX(f) > CGRectGetMaxX(vis)) {
+            f.origin.x = CGRectGetMaxX(vis) - f.size.width - 2;
+        }
+        if (CGRectGetMaxY(f) > CGRectGetMaxY(vis) - 24) {
+            f.origin.y = CGRectGetMaxY(vis) - 24 - f.size.height;
+        }
         _ball.frame = f;
     }
 
