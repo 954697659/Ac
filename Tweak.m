@@ -837,6 +837,7 @@ static BOOL gBlockBrowserJump = NO;
 
 /* 广告加速跳过 */
 static BOOL gAdAccel = YES;
+static float gAdRateMul = 3.0f;   /* 广告倍速，可在设置里拖动滑块调 1.0 ~ 8.0 */
 static CFAbsoluteTime gAdWindowUntil = 0;   /* 广告窗口内才提速，不误伤正常视频 */
 static NSInteger gAdSkipped = 0;
 static NSInteger gAdBoosted = 0;
@@ -941,6 +942,12 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
              color:(UIColor *)c block:(void (^)(void))b;
 - (void)onSwitchRow:(UIButton *)sender;
 - (void)onSwitchRowToggle:(UISwitch *)sw;
+- (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
+             tapBlock:(void (^)(void))block;
+- (void)onAdRowTap:(UIButton *)sender;
+- (void)showAdRateSheet;
+- (void)onAdRateSlide:(UISlider *)sl;
 - (void)resumeAfterLeave;
 - (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel;
 - (void)holdTapBegan:(UILongPressGestureRecognizer *)g;
@@ -1083,6 +1090,13 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     gAdAccel = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_ad_accel"]
         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_ad_accel"] : YES;
     [[NSUserDefaults standardUserDefaults] setBool:gAdAccel forKey:@"AC_ad_accel"];
+
+    /* 广告倍速，默认 3 倍；没存过就写进去 */
+    gAdRateMul = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_ad_rate"]
+        ? [[NSUserDefaults standardUserDefaults] floatForKey:@"AC_ad_rate"] : 3.0f;
+    if (gAdRateMul < 1.0f) gAdRateMul = 1.0f;
+    if (gAdRateMul > 8.0f) gAdRateMul = 8.0f;
+    [[NSUserDefaults standardUserDefaults] setFloat:gAdRateMul forKey:@"AC_ad_rate"];
     ACInstallAdAccel();
 
     /* 音量键常开：音量+ 开始运行，音量− 停止运行 */
@@ -2056,10 +2070,8 @@ static void ACAdSweep(void)
     if (n > 0) gAdSkipped += n;
 }
 
-/* 广告加速倍数：3 倍是流畅和速度的平衡点。
-   之前 8 倍会大量丢帧 → 看着一顿一顿，而且音频变调算法在高倍速下很吃 CPU */
-#define AC_AD_RATE_MUL 3.0f
-#define AC_AD_RATE_MAX 3.5f
+/* 广告加速倍数由设置里的滑块决定（gAdRateMul，1.0 ~ 8.0）。
+   3 倍左右是流畅和速度的平衡点；越往上越省时间，但画面会开始掉帧 */
 
 /* 把播放项调成「便宜」模式：关掉音频变调（Varispeed 最省 CPU），减少高倍速下的卡顿 */
 static void ACTunePlayer(id player)
@@ -2080,9 +2092,10 @@ static void ACTunePlayer(id player)
 static void acSetRate(id self, SEL _cmd, float rate)
 {
     if (rate > 0.0f && ACAdAccelActive() && CFAbsoluteTimeGetCurrent() < gAdWindowUntil) {
-        float r = rate * AC_AD_RATE_MUL;
+        float r = rate * gAdRateMul;
+        float maxR = gAdRateMul + 0.5f;
 
-        if (r > AC_AD_RATE_MAX) r = AC_AD_RATE_MAX;
+        if (r > maxR) r = maxR;
         if (r > rate) {
             rate = r;
             gAdBoosted++;
@@ -2096,9 +2109,10 @@ static void acSetRate(id self, SEL _cmd, float rate)
 static void acPlayNow(id self, SEL _cmd, float rate)
 {
     if (rate > 0.0f && ACAdAccelActive() && CFAbsoluteTimeGetCurrent() < gAdWindowUntil) {
-        float r = rate * AC_AD_RATE_MUL;
+        float r = rate * gAdRateMul;
+        float maxR = gAdRateMul + 0.5f;
 
-        if (r > AC_AD_RATE_MAX) r = AC_AD_RATE_MAX;
+        if (r > maxR) r = maxR;
         if (r > rate) {
             rate = r;
             gAdBoosted++;
@@ -5482,9 +5496,30 @@ static BOOL ACLoadConfigFile(NSString *path)
     return y + h + 4;
 }
 
+static UIView *ACTagView(UIView *v, NSInteger tag)
+{
+    UIView *r;
+
+    if (!v) return nil;
+    if (v.tag == tag) return v;
+    for (UIView *sub in v.subviews) {
+        r = ACTagView(sub, tag);
+        if (r) return r;
+    }
+    return nil;
+}
+
 /* 设置页专用开关行：标题 + 小字 + 右侧 UISwitch，整行点也能切 */
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
                 title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
+{
+    return [self switchRowC:host y:y width:w title:title sub:sub on:on rowTag:tag tapBlock:nil];
+}
+
+/* 同上，但点行内空白处走 tapBlock（比如弹倍速面板），只有右侧开关本身切开关 */
+- (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
+             tapBlock:(void (^)(void))block
 {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     UILabel *l1, *l2;
@@ -5497,7 +5532,12 @@ static BOOL ACLoadConfigFile(NSString *path)
     b.layer.borderWidth = 1.0;
     b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
     b.tag = tag;
-    [b addTarget:self action:@selector(onSwitchRow:) forControlEvents:UIControlEventTouchUpInside];
+    if (block) {
+        objc_setAssociatedObject(b, "blk", block, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [b addTarget:self action:@selector(onAdRowTap:) forControlEvents:UIControlEventTouchUpInside];
+    } else {
+        [b addTarget:self action:@selector(onSwitchRow:) forControlEvents:UIControlEventTouchUpInside];
+    }
     [host addSubview:b];
 
     l1 = [self label:title size:12.5 color:[UIColor whiteColor] bold:YES];
@@ -5508,6 +5548,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     l2 = [self label:sub size:9 color:[UIColor colorWithWhite:1.0 alpha:0.72] bold:NO];
     l2.frame = CGRectMake(14, 21, w - 24 - 82, 13);
     l2.userInteractionEnabled = NO;
+    if (block) l2.tag = 307;      /* 让外面能实时改这行小字 */
     [b addSubview:l2];
 
     sw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 24 - 60, 4, 51, 31)];
@@ -5519,6 +5560,91 @@ static BOOL ACLoadConfigFile(NSString *path)
     [b addSubview:sw];
 
     return y + h + 4;
+}
+
+- (void)onAdRowTap:(UIButton *)sender
+{
+    void (^blk)(void) = (void (^)(void))objc_getAssociatedObject(sender, "blk");
+
+    if (blk) blk();
+}
+
+/* 广告加速面板：拖动滑块直接调倍速，松手即生效 */
+- (void)showAdRateSheet
+{
+    UIView *card;
+    UILabel *big, *hint, *s1, *s2, *s3;
+    UISlider *sl;
+    CGFloat w;
+
+    card = [self sheetCard:@"广告加速" height:268];
+    w = card.frame.size.width;
+
+    big = [self label:[NSString stringWithFormat:@"%.1f 倍", gAdRateMul]
+                 size:30 color:[UIColor whiteColor] bold:YES];
+    big.tag = 311;
+    big.textAlignment = NSTextAlignmentCenter;
+    big.frame = CGRectMake(18, 58, w - 36, 38);
+    [card addSubview:big];
+
+    sl = [[UISlider alloc] initWithFrame:CGRectMake(18, 100, w - 36, 30)];
+    sl.minimumValue = 1.0f;
+    sl.maximumValue = 8.0f;
+    sl.value = gAdRateMul;
+    sl.minimumTrackTintColor = ACGreen();
+    sl.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    sl.thumbTintColor = [UIColor whiteColor];
+    [sl addTarget:self action:@selector(onAdRateSlide:) forControlEvents:UIControlEventValueChanged];
+    [card addSubview:sl];
+
+    s1 = [self label:@"1.0×" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.38] bold:NO];
+    s1.frame = CGRectMake(18, 130, 40, 12);
+    [card addSubview:s1];
+
+    s2 = [self label:@"4.5×" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.38] bold:NO];
+    s2.textAlignment = NSTextAlignmentCenter;
+    s2.frame = CGRectMake((w - 40) / 2.0, 130, 40, 12);
+    [card addSubview:s2];
+
+    s3 = [self label:@"8.0×" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.38] bold:NO];
+    s3.textAlignment = NSTextAlignmentRight;
+    s3.frame = CGRectMake(w - 58, 130, 40, 12);
+    [card addSubview:s3];
+
+    hint = [self label:@"3 倍最顺滑，越高越省时间、但画面容易掉帧"
+                  size:9 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
+    hint.frame = CGRectMake(18, 146, w - 36, 13);
+    [card addSubview:hint];
+
+    [self switchRowC:card y:164 width:w
+               title:@"开启广告加速"
+                 sub:@"关掉后广告按原速播放"
+                  on:gAdAccel rowTag:402];
+
+    [self sheetRow:card y:212 width:w
+             title:@"完成" sub:nil
+             color:[ACGreen() colorWithAlphaComponent:0.85]
+             block:^{ [self onSettings]; }];   /* 完成回设置页，小字里能看到新倍速 */
+}
+
+- (void)onAdRateSlide:(UISlider *)sl
+{
+    UILabel *big, *sub;
+    float v = ((float)((int)(sl.value * 2.0f + 0.5f))) / 2.0f;   /* 只取 0.5 的整数倍 */
+
+    sl.value = v;
+    gAdRateMul = v;
+    [[NSUserDefaults standardUserDefaults] setFloat:v forKey:@"AC_ad_rate"];
+
+    big = (UILabel *)ACTagView(sl.superview, 311);
+    if ([big isKindOfClass:[UILabel class]]) {
+        big.text = [NSString stringWithFormat:@"%.1f 倍", v];
+    }
+
+    sub = (UILabel *)ACTagView(self.window, 307);
+    if ([sub isKindOfClass:[UILabel class]]) {
+        sub.text = [NSString stringWithFormat:@"点这里拖动倍速，当前 %.1f 倍", v];
+    }
 }
 
 - (void)onSwitchRow:(UIButton *)sender
@@ -5541,7 +5667,7 @@ static BOOL ACLoadConfigFile(NSString *path)
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_ad_accel"];
         if (sw.on) {
             ACAdSweep();
-            [self setHUD:@"广告加速已开，弹广告直接跳过"];
+            [self setHUD:[NSString stringWithFormat:@"广告加速已开，当前 %.1f 倍", gAdRateMul]];
         } else {
             [self setHUD:@"广告加速已关"];
         }
@@ -5634,11 +5760,12 @@ static BOOL ACLoadConfigFile(NSString *path)
                 color:[ACBlue() colorWithAlphaComponent:0.9]
                 block:^{ [self onCheckUpdate]; }];
 
-    /* 广告加速跳过开关 */
+    /* 广告加速：开关照旧，点行空白处弹倍速滑块 */
     y = [self switchRowC:sv y:y width:w
                   title:@"广告加速跳过"
-                    sub:@"开屏插屏秒跳，激励视频加速领奖"
-                     on:gAdAccel rowTag:402];
+                    sub:[NSString stringWithFormat:@"点这里拖动倍速，当前 %.1f 倍", gAdRateMul]
+                     on:gAdAccel rowTag:402
+               tapBlock:^{ [self showAdRateSheet]; }];
 
     /* 拦截浏览器跳转开关 */
     y = [self switchRowC:sv y:y width:w
