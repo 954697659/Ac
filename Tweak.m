@@ -23,6 +23,9 @@
 #import <stdlib.h>
 #import <math.h>
 #import <string.h>
+#include <sys/sysctl.h>
+#include <stdio.h>
+#include <CommonCrypto/CommonDigest.h>
 
 /* iOS SDK 里没有 <sys/ptrace.h>，反调试要用到的 ptrace 和 PT_DENY_ATTACH 自己声明 */
 #ifndef PT_DENY_ATTACH
@@ -1065,6 +1068,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 @interface ACManager : NSObject
 @property (nonatomic, strong) UIWindow *window;
 - (void)setup;
+- (void)lockDown;
 - (void)reattachOverlay;
 - (void)openWeChatScan;
 - (void)stopTopWatchdog;
@@ -1182,6 +1186,17 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     static dispatch_once_t once;
     dispatch_once(&once, ^{ s = [[ACManager alloc] init]; });
     return s;
+}
+
+/* 卡密失效 / 后台冻结：把连点器整体停掉收起来，游戏本身不受影响 */
+- (void)lockDown
+{
+    gRunning = NO;
+    [self stopTopWatchdog];
+    [self closeSheets];
+
+    if (_panel) _panel.hidden = YES;
+    if (self.window) self.window.hidden = YES;
 }
 
 - (void)setup
@@ -8531,22 +8546,642 @@ completionHandler:^(BOOL ok) {
 
 @end
 
+#pragma mark - 卡密验证（幺幺零网络验证 v2.1）
+
+/* 后台「应用管理」里的 app_key / app_secret，改这两个函数里返回的值。
+   写成函数返回字面量，混淆脚本会把它加密进 .rodata，strings 里抓不到明文 */
+static NSString *ACAuthAppKey(void) { return @"40d235d0ec052e3faa4d49ab9b5520f8"; }
+static NSString *ACAuthAppSecret(void) { return @"6a3cef9999283c72daa636ea5469a2fba7e22e5cbbd693e71f56d29579a3e31c"; }
+static NSString *ACAuthBase(void) { return @"https://yz.1108.top/api"; }
+static NSString *ACAuthVer(void) { return @"1.1"; }
+
+static NSString *ACAuthSHA256(NSString *raw)
+{
+    unsigned char d[CC_SHA256_DIGEST_LENGTH];
+    char hex[CC_SHA256_DIGEST_LENGTH * 2 + 1];
+    const char *p = [raw UTF8String];
+    int i;
+
+    if (!p) return @"";
+
+    CC_SHA256(p, (CC_LONG)strlen(p), d);
+    for (i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        sprintf(hex + i * 2, "%02x", d[i]);
+    }
+    hex[CC_SHA256_DIGEST_LENGTH * 2] = 0;
+
+    return [NSString stringWithUTF8String:hex];
+}
+
+static NSString *ACAuthNonce(void)
+{
+    return [NSString stringWithFormat:@"%08x%08x", arc4random(), arc4random()];
+}
+
+/* 设备码 = IDFV + 机型，一码一机靠它 */
+static NSString *ACAuthDeviceID(void)
+{
+    NSString *idfv = nil;
+    char model[64] = {0};
+    size_t sz = sizeof(model);
+
+    @try {
+        idfv = [[[UIDevice currentDevice] identifierForVendor] UUIDString];
+    } @catch (NSException *e) {}
+
+    if (sysctlbyname("hw.machine", model, &sz, NULL, 0) != 0) {
+        strlcpy(model, "iPhone", sizeof(model));
+    }
+    if (!idfv.length) idfv = @"nodevice";
+
+    return [NSString stringWithFormat:@"%@|%s", idfv, model];
+}
+
+@interface ACAuth : NSObject
+@property (nonatomic, copy) void (^onPass)(void);
+@property (nonatomic, copy) void (^onRevoke)(NSString *why);
++ (instancetype)shared;
+- (void)begin;
+- (void)showGateWithTip:(NSString *)tip;
+@end
+
+@implementation ACAuth {
+    UIView        *_mask;
+    NSTimer       *_keepFront;
+    UITextField   *_field;
+    UILabel       *_tip;
+    UIButton      *_goBtn;
+    NSString      *_cardCode;
+    NSString      *_buyLink;
+    NSString      *_contactLink;
+    NSTimer       *_hb;
+    BOOL           _passed;
+    BOOL           _busy;
+}
+
++ (instancetype)shared
+{
+    static ACAuth *s = nil;
+    static dispatch_once_t once;
+
+    dispatch_once(&once, ^{ s = [[ACAuth alloc] init]; });
+    return s;
+}
+
+/* ---------- 网络 ---------- */
+
+- (void)post:(NSString *)path body:(NSDictionary *)body
+        done:(void (^)(NSDictionary *json, NSError *err))done
+{
+    NSURL *url = [NSURL URLWithString:[ACAuthBase() stringByAppendingString:path]];
+    NSMutableURLRequest *req;
+    NSData *data;
+    NSURLSessionDataTask *task;
+
+    if (!url) {
+        if (done) done(nil, [NSError errorWithDomain:@"ac" code:-1 userInfo:nil]);
+        return;
+    }
+
+    req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 10.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+
+    data = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
+    req.HTTPBody = data;
+
+    task = [[NSURLSession sharedSession]
+            dataTaskWithRequest:req
+              completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *json = nil;
+
+        if (d.length) {
+            id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+
+            if ([obj isKindOfClass:[NSDictionary class]]) json = obj;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (done) done(json, e);
+        });
+    }];
+    [task resume];
+}
+
+/* app_key + timestamp + nonce + sign，platform 固定 ios（sign 走 SHA256，64 位） */
+- (NSMutableDictionary *)authBody
+{
+    NSString *ts = [NSString stringWithFormat:@"%ld",
+                    (long)[[NSDate date] timeIntervalSince1970]];
+    NSString *nonce = ACAuthNonce();
+    NSString *raw = [NSString stringWithFormat:@"%@%@%@%@",
+                     ACAuthAppKey(), ACAuthAppSecret(), ts, nonce];
+
+    return [@{
+        @"app_key":   ACAuthAppKey(),
+        @"timestamp": ts,
+        @"nonce":     nonce,
+        @"sign":      ACAuthSHA256(raw),
+        @"platform":  @"ios",
+        @"device_id": ACAuthDeviceID()
+    } mutableCopy];
+}
+
+/* 响应验签：raw = code + status + expire_time + app_secret（trim 后拼），SHA256 */
+- (BOOL)verifyResponse:(NSDictionary *)json
+{
+    id sign = json[@"sign"];
+    NSDictionary *data = json[@"data"];
+    NSString *status = @"";
+    NSString *exp = @"";
+    NSString *raw;
+
+    if (![sign isKindOfClass:[NSString class]] || [(NSString *)sign length] < 16) return NO;
+
+    if ([data isKindOfClass:[NSDictionary class]]) {
+        id st = data[@"status"];
+        id et = data[@"expire_time"];
+
+        if ([st isKindOfClass:[NSString class]]) status = st;
+        if ([et isKindOfClass:[NSString class]]) exp = et;
+    }
+
+    raw = [NSString stringWithFormat:@"%@%@%@%@",
+           [NSString stringWithFormat:@"%@", json[@"code"]],
+           status, exp,
+           [ACAuthAppSecret() stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]]];
+
+    return [[(NSString *)sign lowercaseString] isEqualToString:ACAuthSHA256(raw)];
+}
+
+/* ---------- 业务 ---------- */
+
+- (void)doInit
+{
+    NSMutableDictionary *b = [self authBody];
+
+    if (_cardCode.length) b[@"card_code"] = _cardCode;
+    b[@"current_version"] = ACAuthVer();
+    b[@"is_auto"] = @YES;
+
+    [self post:@"/init" body:b done:^(NSDictionary *j, NSError *e) {
+        NSDictionary *d;
+        NSString *st;
+        NSString *msg;
+
+        if (e || !j) {
+            if ([self offlinePassIfValid]) return;
+
+            [self tip:@"连不上验证服务器，检查网络后重试"];
+            return;
+        }
+        if ([j[@"code"] integerValue] != 0) {
+            msg = j[@"msg"];
+            [self tip:([msg isKindOfClass:[NSString class]] ? msg : @"验证失败")];
+            return;
+        }
+        if (![self verifyResponse:j]) {
+            [self tip:@"服务器响应校验失败，已阻止进入"];
+            return;
+        }
+
+        d = j[@"data"];
+        if (![d isKindOfClass:[NSDictionary class]]) d = @{};
+
+        {
+            id bl = d[@"buy_link"];
+            id cl = d[@"contact_link"];
+
+            if ([bl isKindOfClass:[NSString class]] && [bl length]) _buyLink = [bl copy];
+            if ([cl isKindOfClass:[NSString class]] && [cl length]) _contactLink = [cl copy];
+        }
+
+        if ([d[@"is_free"] integerValue] == 1) {
+            [self passWithData:d];
+            return;
+        }
+
+        st = d[@"status"];
+        if ([st isKindOfClass:[NSString class]] &&
+            ([st isEqualToString:@"active"] || [st isEqualToString:@"trial"])) {
+            [self passWithData:d];
+            return;
+        }
+
+        msg = d[@"msg"];
+        if (!_cardCode.length) {
+            [self tip:@"输入卡密激活后使用"];
+        } else {
+            [self tip:([msg isKindOfClass:[NSString class]] && [msg length])
+                 ? msg : @"卡密无效或已过期，请重新输入"];
+        }
+    }];
+}
+
+- (void)doActivate:(NSString *)code
+{
+    NSMutableDictionary *b = [self authBody];
+
+    b[@"code"] = code;
+
+    [self post:@"/activate" body:b done:^(NSDictionary *j, NSError *e) {
+        NSDictionary *d;
+        NSString *msg;
+
+        _busy = NO;
+
+        if (e || !j) {
+            [self tip:@"网络异常，激活失败"];
+            return;
+        }
+        if ([j[@"code"] integerValue] != 0) {
+            msg = j[@"msg"];
+            [self tip:([msg isKindOfClass:[NSString class]] ? msg : @"激活失败")];
+            return;
+        }
+        if (![self verifyResponse:j]) {
+            [self tip:@"服务器响应校验失败，已阻止进入"];
+            return;
+        }
+
+        d = j[@"data"];
+        if (![d isKindOfClass:[NSDictionary class]]) d = @{};
+
+        _cardCode = [code copy];
+        [self passWithData:d];
+    }];
+}
+
+- (void)passWithData:(NSDictionary *)d
+{
+    NSTimeInterval hb = 60.0;
+    id exp = d[@"expire_time"];
+
+    _passed = YES;
+    _busy = NO;
+
+    if (_cardCode.length) {
+        NSDate *ex = nil;
+
+        if ([exp isKindOfClass:[NSString class]] && [exp length]) {
+            NSDateFormatter *f = [[NSDateFormatter alloc] init];
+
+            f.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+            f.timeZone = [NSTimeZone timeZoneWithName:@"Asia/Shanghai"];
+            ex = [f dateFromString:exp];
+        }
+
+        [[NSUserDefaults standardUserDefaults] setObject:_cardCode forKey:@"AC_card"];
+        if (ex) {
+            [[NSUserDefaults standardUserDefaults] setDouble:[ex timeIntervalSince1970]
+                                                      forKey:@"AC_card_exp"];
+        }
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
+
+    [self closeGate];
+
+    if (self.onPass) self.onPass();
+
+    if (gUI && [exp isKindOfClass:[NSString class]] && [exp length]) {
+        [gUI setHUD:[NSString stringWithFormat:@"授权到 %@", exp]];
+    }
+
+    {
+        id hv = d[@"heartbeat_interval"];
+
+        if ([hv isKindOfClass:[NSNumber class]] || [hv isKindOfClass:[NSString class]]) {
+            double v = [hv doubleValue];
+
+            if (v >= 20.0) hb = v;
+        }
+    }
+    [self startHeartbeat:hb];
+}
+
+- (void)startHeartbeat:(NSTimeInterval)sec
+{
+    [_hb invalidate];
+    _hb = [NSTimer timerWithTimeInterval:sec
+                                 repeats:YES
+                                   block:^(NSTimer *t) {
+        [self heartbeatOnce];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_hb forMode:NSRunLoopCommonModes];
+}
+
+/* 心跳：code 1 / 401 / 403 都必须立刻停掉，断网静默不打扰 */
+- (void)heartbeatOnce
+{
+    NSMutableDictionary *b;
+
+    if (!_passed || !_cardCode.length) return;
+
+    b = [self authBody];
+    b[@"code"] = _cardCode;
+
+    [self post:@"/heartbeat" body:b done:^(NSDictionary *j, NSError *e) {
+        NSInteger code;
+        NSString *msg;
+
+        if (e || !j) return;
+
+        code = [j[@"code"] integerValue];
+        if (code != 1 && code != 401 && code != 403) return;
+
+        msg = j[@"msg"];
+        [self revokeWith:([msg isKindOfClass:[NSString class]] && [msg length])
+                            ? msg : @"授权已失效"];
+    }];
+}
+
+- (void)revokeWith:(NSString *)why
+{
+    _passed = NO;
+    _busy = NO;
+    [_hb invalidate];
+    _hb = nil;
+
+    if (self.onRevoke) self.onRevoke(why);
+    [self showGateWithTip:why];
+}
+
+/* ---------- 界面 ---------- */
+
+/* 宿主窗口：不自己造 UIWindow（scene 生命周期下容易挂不上、窗口建了也不显示），
+   直接把遮罩盖在宿主 key window 上，最简单也最不容易翻车 */
+- (UIWindow *)hostWindow
+{
+    UIWindow *best = nil;
+
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.hidden || w.alpha < 0.05) continue;
+        if (w.windowLevel > 1000.0) continue;
+        if (!w.rootViewController) continue;
+        if (w.isKeyWindow) return w;
+        if (!best) best = w;
+    }
+
+    return best;
+}
+
+- (void)tip:(NSString *)text
+{
+    if (!_tip) return;
+    _tip.text = text ?: @"";
+}
+
+- (void)buildMask
+{
+    UIView *card;
+    UILabel *title, *sub;
+    UIButton *buy, *skip;
+    UITapGestureRecognizer *tap;
+
+    _mask = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 568)];
+    _mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
+    _mask.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _mask.tag = 9460;
+
+    card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 292, 286)];
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                            UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    card.center = CGPointMake(_mask.bounds.size.width / 2.0, _mask.bounds.size.height / 2.0 - 24.0);
+    card.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.98];
+    card.layer.cornerRadius = 16.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    [_mask addSubview:card];
+
+    title = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, 260, 24)];
+    title.text = @"卡密验证";
+    title.textAlignment = NSTextAlignmentCenter;
+    title.textColor = [UIColor whiteColor];
+    title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    [card addSubview:title];
+
+    sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 42, 260, 16)];
+    sub.text = @"输入卡密后点激活 · v1.1";
+    sub.textAlignment = NSTextAlignmentCenter;
+    sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.45];
+    sub.font = [UIFont systemFontOfSize:11];
+    [card addSubview:sub];
+
+    _field = [[UITextField alloc] initWithFrame:CGRectMake(18, 70, 256, 38)];
+    _field.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    _field.layer.cornerRadius = 9.0;
+    _field.layer.borderWidth = 1.0;
+    _field.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    _field.textColor = [UIColor whiteColor];
+    _field.tintColor = [UIColor whiteColor];
+    _field.font = [UIFont systemFontOfSize:13];
+    _field.textAlignment = NSTextAlignmentCenter;
+    _field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _field.autocorrectionType = UITextAutocorrectionTypeNo;
+    _field.attributedPlaceholder =
+        [[NSAttributedString alloc] initWithString:@"粘贴或输入卡密"
+                                        attributes:@{NSForegroundColorAttributeName:
+                                                     [UIColor colorWithWhite:1.0 alpha:0.30]}];
+    [card addSubview:_field];
+
+    _tip = [[UILabel alloc] initWithFrame:CGRectMake(16, 114, 260, 40)];
+    _tip.numberOfLines = 2;
+    _tip.textAlignment = NSTextAlignmentCenter;
+    _tip.textColor = [UIColor colorWithRed:0.95 green:0.62 blue:0.35 alpha:1.0];
+    _tip.font = [UIFont systemFontOfSize:11];
+    _tip.text = @"正在校验…";
+    [card addSubview:_tip];
+
+    _goBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _goBtn.frame = CGRectMake(18, 158, 256, 42);
+    _goBtn.backgroundColor = [UIColor colorWithRed:0.20 green:0.55 blue:1.0 alpha:1.0];
+    _goBtn.layer.cornerRadius = 10.0;
+    [_goBtn setTitle:@"激 活" forState:UIControlStateNormal];
+    [_goBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _goBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    [_goBtn addTarget:self action:@selector(onActivateTap:)
+     forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:_goBtn];
+
+    buy = [UIButton buttonWithType:UIButtonTypeCustom];
+    buy.frame = CGRectMake(18, 208, 124, 30);
+    buy.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    buy.layer.cornerRadius = 9.0;
+    [buy setTitle:@"购买卡密" forState:UIControlStateNormal];
+    [buy setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.70] forState:UIControlStateNormal];
+    buy.titleLabel.font = [UIFont systemFontOfSize:12];
+    [buy addTarget:self action:@selector(onBuyTap:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:buy];
+
+    skip = [UIButton buttonWithType:UIButtonTypeCustom];
+    skip.frame = CGRectMake(150, 208, 124, 30);
+    skip.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    skip.layer.cornerRadius = 9.0;
+    [skip setTitle:@"暂不使用" forState:UIControlStateNormal];
+    [skip setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.40] forState:UIControlStateNormal];
+    skip.titleLabel.font = [UIFont systemFontOfSize:12];
+    [skip addTarget:self action:@selector(onSkipTap:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:skip];
+
+    tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onGateBgTap:)];
+    [_mask addGestureRecognizer:tap];
+}
+
+/* 挂到宿主窗口最上层；宿主窗口还没建好就等下一拍再来 */
+- (void)ensureMask
+{
+    UIWindow *hw = [self hostWindow];
+
+    if (!hw) return;
+    if (!_mask) [self buildMask];
+
+    if (_mask.superview != hw) {
+        _mask.frame = hw.bounds;
+        [hw addSubview:_mask];
+    }
+    [hw bringSubviewToFront:_mask];
+}
+
+- (void)showGateWithTip:(NSString *)text
+{
+    if (!_mask) [self buildMask];
+
+    [self tip:text];
+    [self ensureMask];
+
+    /* 每 0.7 秒顶一次：宿主换页 / 重排 / 弹了自己的窗口都能抢回来 */
+    if (!_keepFront) {
+        _keepFront = [NSTimer timerWithTimeInterval:0.7
+                                             repeats:YES
+                                               block:^(NSTimer *t) {
+            if (self->_passed || !self->_mask) { [t invalidate]; return; }
+            [self ensureMask];
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:_keepFront forMode:NSRunLoopCommonModes];
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (self->_field && !self->_passed) [self->_field becomeFirstResponder];
+    });
+}
+
+- (void)closeGate
+{
+    [_field resignFirstResponder];
+
+    [_keepFront invalidate];
+    _keepFront = nil;
+
+    [_mask removeFromSuperview];
+    _mask = nil;
+    _field = nil;
+    _tip = nil;
+    _goBtn = nil;
+}
+
+- (void)onGateBgTap:(UITapGestureRecognizer *)g
+{
+    [_field resignFirstResponder];
+}
+
+- (void)onActivateTap:(UIButton *)b
+{
+    NSString *code;
+
+    if (_busy) return;
+
+    [_field resignFirstResponder];
+
+    code = [_field.text stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!code.length) {
+        [self tip:@"先把卡密填进去"];
+        return;
+    }
+
+    _busy = YES;
+    [self tip:@"正在验证…"];
+    [self doActivate:code];
+}
+
+/* 购买链接由后台下发；没配就走客服链接，再没有才回官网 */
+- (void)onBuyTap:(UIButton *)b
+{
+    NSString *str = _buyLink.length ? _buyLink : (_contactLink.length ? _contactLink
+                                                                   : @"https://www.1108.top");
+    NSURL *u = [NSURL URLWithString:str];
+
+    if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+- (void)onSkipTap:(UIButton *)b
+{
+    _passed = YES;          /* 别让常驻定时器把它又顶回来 */
+    [self closeGate];
+}
+
+- (void)begin
+{
+    NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_card"];
+
+    _cardCode = [saved copy];
+    _passed = NO;
+    _busy = NO;
+
+    [self showGateWithTip:(_cardCode.length ? @"正在校验已保存的卡密…"
+                                           : @"首次使用请输入卡密激活")];
+
+    [self doInit];
+}
+
+@end
+
 #pragma mark - 入口
+
+static void ACBootOverlay(void)
+{
+    static int tries = 0;
+    ACManager *m = [ACManager shared];
+
+    [m setup];
+
+    if (m.window) {
+        m.window.hidden = NO;
+        [m raiseOverlay];
+        return;
+    }
+
+    if (tries++ < 6) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            ACBootOverlay();
+        });
+    }
+}
 
 __attribute__((constructor))
 static void AutoClickerInit(void)
 {
-    static int tries = 0;
-
     /* 反调试：有调试器 attach 上来就让进程自己退出，挡掉动态分析 */
     ptrace(PT_DENY_ATTACH, 0, 0, 0);
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        ACManager *m = [ACManager shared];
-        [m setup];
-        if (!m.window && tries++ < 6) {
-            AutoClickerInit();
-        }
+        ACAuth *a = [ACAuth shared];
+
+        /* 验证通过才建悬浮窗；心跳失效就把连点器整体收掉 */
+        a.onPass = ^{
+            ACBootOverlay();
+        };
+        a.onRevoke = ^(NSString *why) {
+            [[ACManager shared] lockDown];
+        };
+
+        [a begin];
     });
 }
