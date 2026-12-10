@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"8.0";
+static NSString * const kACVersion     = @"8.5";
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -414,6 +414,8 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"click"]  = @YES;
         d[@"ok"]     = [NSMutableArray array];
         d[@"fail"]   = [NSMutableArray array];
+        d[@"retry"]  = @(1);      /* 未找到：隔几秒重试 */
+        d[@"retryCnt"] = @(0);    /* 未找到：重复几次，0 = 一直重复 */
     } else if ([type isEqualToString:@"tap"]) {
         d[@"x"] = @0;
         d[@"y"] = @0;
@@ -576,49 +578,75 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
     NSString *image = step[@"image"];
     double thresh = step[@"thresh"] ? [step[@"thresh"] doubleValue] : kDefaultThreshold;
     BOOL clickAfter = step[@"click"] ? [step[@"click"] boolValue] : YES;
-    UIImage *shot;
-    UIImage *timg;
-    uint8_t *sbuf = NULL, *tbuf = NULL;
-    int sw = 0, sh = 0, tw = 0, th = 0;
-    MatchHit hits[8];
-    int n = 0;
+    double retrySec = step[@"retry"] ? [step[@"retry"] doubleValue] : 1.0;
+    NSInteger retryCnt = step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0;
+    NSInteger attempt = 0;
     BOOL hitOK = NO;
+
+    if (retrySec < 1) retrySec = 1;
+    if (retrySec > 60) retrySec = 60;
+    if (retryCnt < 0) retryCnt = 0;
+    if (retryCnt > 99) retryCnt = 99;
 
     if (![image isKindOfClass:[NSString class]] || image.length == 0) {
         ACNotify(@"识图：未绑定图片，走失败分支");
     } else {
-        shot = ACSnapshotSync();
-        timg = [UIImage imageWithContentsOfFile:[ACDir() stringByAppendingPathComponent:image]];
+        for (;;) {
+            UIImage *shot = nil;
+            UIImage *timg = nil;
+            uint8_t *sbuf = NULL, *tbuf = NULL;
+            int sw = 0, sh = 0, tw = 0, th = 0;
+            MatchHit hits[8];
+            int n = 0;
 
-        if (timg) {
-            CGFloat f = ACTemplateScaleForStep(step);
-            if (f != 1.0) timg = ACScaleImage(timg, f);
-        }
+            attempt++;
+            hitOK = NO;
 
-        if (shot && timg) {
-            sbuf = ACGrayBuffer(shot, &sw, &sh);
-            tbuf = ACGrayBuffer(timg, &tw, &th);
-        }
-        if (sbuf && tbuf && tw > 2 && th > 2) {
-            n = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, thresh, hits, 8);
-            hitOK = (n > 0);
-            if (hitOK && clickAfter) {
-                CGFloat s = ACScreenScale();
-                CGPoint p = CGPointMake((hits[0].x + tw / 2.0) / s,
-                                        (hits[0].y + th / 2.0) / s);
-                ACDoClick(p);
-                ACNotify([NSString stringWithFormat:@"识图命中 %.2f → 点击 (%.0f,%.0f)",
-                          hits[0].score, p.x, p.y]);
-            } else if (hitOK) {
-                ACNotify([NSString stringWithFormat:@"识图命中 %.2f", hits[0].score]);
-            } else {
-                ACNotify([NSString stringWithFormat:@"识图未命中（阈值 %.2f）", thresh]);
+            shot = ACSnapshotSync();
+            timg = [UIImage imageWithContentsOfFile:
+                    [ACDir() stringByAppendingPathComponent:image]];
+
+            if (timg) {
+                CGFloat f = ACTemplateScaleForStep(step);
+                if (f != 1.0) timg = ACScaleImage(timg, f);
             }
-        } else {
-            ACNotify(@"识图：截图或模板读取失败");
+
+            if (shot && timg) {
+                sbuf = ACGrayBuffer(shot, &sw, &sh);
+                tbuf = ACGrayBuffer(timg, &tw, &th);
+            }
+
+            if (sbuf && tbuf && tw > 2 && th > 2) {
+                n = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, thresh, hits, 8);
+                hitOK = (n > 0);
+                if (hitOK && clickAfter) {
+                    CGFloat s2 = ACScreenScale();
+                    CGPoint cp = CGPointMake((hits[0].x + tw / 2.0) / s2,
+                                             (hits[0].y + th / 2.0) / s2);
+                    ACDoClick(cp);
+                    ACNotify([NSString stringWithFormat:@"识图命中 %.2f → 点击 (%.0f,%.0f)",
+                              hits[0].score, cp.x, cp.y]);
+                } else if (hitOK) {
+                    ACNotify([NSString stringWithFormat:@"识图命中 %.2f", hits[0].score]);
+                } else if (attempt == 1) {
+                    ACNotify([NSString stringWithFormat:@"识图未命中（阈值 %.2f）", thresh]);
+                }
+            } else {
+                ACNotify(@"识图：截图或模板读取失败");
+            }
+
+            if (sbuf) free(sbuf);
+            if (tbuf) free(tbuf);
+
+            if (hitOK) break;
+            if (!gRunning) return NO;
+            /* 重复次数 0 = 不重复；N = 未找到时最多再重复 N 次 */
+            if (attempt > retryCnt) break;
+
+            ACNotify([NSString stringWithFormat:@"识图未命中 → %@后重试（第 %ld 次）",
+                      ACDurText(retrySec), (long)attempt]);
+            if (!ACWait((int)(retrySec * 1000.0))) return NO;
         }
-        if (sbuf) free(sbuf);
-        if (tbuf) free(tbuf);
     }
 
     if (depth >= kMaxDepth) return gRunning;
@@ -1149,24 +1177,50 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         [_panel addGestureRecognizer:pinch];
     }
 
-    /* 左上角设置：圆角方形按钮 + 四宫格 */
+    /* 左上角：圆形玻璃按钮 + 网格图标 */
     setBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    setBtn.frame = CGRectMake(14, 10, 38, 38);
-    setBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
-    setBtn.layer.cornerRadius = 12;
+    setBtn.frame = CGRectMake(13, 9, 37, 37);
+    setBtn.backgroundColor = [ACCyan() colorWithAlphaComponent:0.15];
+    setBtn.layer.cornerRadius = 18.5;
     setBtn.layer.borderWidth = 1.0;
-    setBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    setBtn.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.35].CGColor;
     [setBtn addTarget:self action:@selector(onSettings) forControlEvents:UIControlEventTouchUpInside];
     [_panelHeader addSubview:setBtn];
 
-    grid = [[UIView alloc] initWithFrame:CGRectMake(10, 10, 18, 18)];
-    grid.userInteractionEnabled = NO;
-    [setBtn addSubview:grid];
-    for (i = 0; i < 4; i++) {
-        UIView *sq = [[UIView alloc] initWithFrame:CGRectMake((i % 2) * 10, (i / 2) * 10, 8, 8)];
-        sq.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-        sq.layer.cornerRadius = 2.5;
-        [grid addSubview:sq];
+    {
+        UIImage *ic = nil;
+        NSArray *names = @[@"circle.grid.2x2.fill", @"square.grid.2x2.fill",
+                           @"line.3.horizontal", @"square.grid.3x3.fill"];
+
+        for (NSString *nm in names) {
+            if (@available(iOS 13.0, *)) {
+                ic = [UIImage systemImageNamed:nm];
+            }
+            if (ic) break;
+        }
+
+        if (ic) {
+            UIImageView *iv = [[UIImageView alloc] initWithImage:
+                               [ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+
+            iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            iv.userInteractionEnabled = NO;
+            iv.frame = CGRectMake(9.5, 9.5, 18, 18);
+            [setBtn addSubview:iv];
+        } else {
+            /* 没有 SF Symbols 时退回手绘四宫格 */
+            grid = [[UIView alloc] initWithFrame:CGRectMake(10, 10, 17, 17)];
+            grid.userInteractionEnabled = NO;
+            [setBtn addSubview:grid];
+            for (i = 0; i < 4; i++) {
+                UIView *sq = [[UIView alloc] initWithFrame:
+                              CGRectMake((i % 2) * 9.5, (i / 2) * 9.5, 7.5, 7.5)];
+                sq.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+                sq.layer.cornerRadius = 2.2;
+                [grid addSubview:sq];
+            }
+        }
     }
 
     title = [self label:@"Ey苏桑连点器" size:16.5 color:[UIColor whiteColor] bold:YES];
@@ -2245,7 +2299,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     } else if ([type isEqualToString:@"tap"]) {
         [self editTap:step];
     } else if ([type isEqualToString:@"text"]) {
-        [self askText:step];
+        [self editText:step];
     }
 }
 
@@ -2380,7 +2434,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     _editingStep = step;
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"提示" height:196];
+    card = [self sheetCard:@"提示" height:232];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -2389,11 +2443,16 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
                  color:[UIColor colorWithWhite:1.0 alpha:0.13]
                  block:^{ [self askText:step]; }];
 
-    [self sheetRow:card y:y width:w
-             title:[NSString stringWithFormat:@"显示时长 · %@", ACDurText(dur)]
-               sub:@"到点自动隐藏，不暂停脚本"
-             color:[UIColor colorWithWhite:1.0 alpha:0.13]
-             block:^{ [self showTextDur:step]; }];
+    y = [self sheetRow:card y:y width:w
+                 title:[NSString stringWithFormat:@"显示时长 · %@", ACDurText(dur)]
+                   sub:@"到点自动隐藏，不暂停脚本"
+                 color:[UIColor colorWithWhite:1.0 alpha:0.13]
+                 block:^{ [self showTextDur:step]; }];
+
+    [self sheetRow:card y:y + 2 width:w
+             title:@"完成" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.20]
+             block:^{ [self closeSheets]; }];
 }
 
 - (void)showTextDur:(NSMutableDictionary *)step
@@ -2701,7 +2760,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     _editingStep = step;
 
-    card = [self openEditor:@"" height:612];
+    card = [self openEditor:@"" height:708];
     w = card.frame.size.width;
     iw = w - 36;
 
@@ -2831,30 +2890,110 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     b.tag = 102;
     [card addSubview:b];
 
+    /* 未找到：重复本动作 */
+    cap = [self label:@"未找到时继续重复本动作" size:11
+                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, 494, iw, 15);
+    [card addSubview:cap];
+
+    {
+        double rSec = step[@"retry"] ? [step[@"retry"] doubleValue] : 1.0;
+        NSInteger rCnt = step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0;
+        CGFloat cw = (iw - 10) / 2.0;
+
+        b = [self mini:[NSString stringWithFormat:@"隔 %@", ACDurText(rSec)]
+               action:@selector(onFindRetrySec:)];
+        b.frame = CGRectMake(18, 514, cw, 38);
+        b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+        [card addSubview:b];
+
+        b = [self mini:(rCnt <= 0 ? @"不重复" : [NSString stringWithFormat:@"重复 %ld 次", (long)rCnt])
+               action:@selector(onFindRetryCnt:)];
+        b.frame = CGRectMake(28 + cw, 514, cw, 38);
+        b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+        [card addSubview:b];
+    }
+
+    cap = [self label:@"点按钮可改秒数 1~60 / 次数 0~99 · 次数 0 表示不重复"
+                size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 558, iw, 15);
+    [card addSubview:cap];
+
     /* 测一次 */
     b = [self mini:@"判断是否命中（测一次）" action:@selector(onFindTest:)];
-    b.frame = CGRectMake(18, 490, iw, 38);
+    b.frame = CGRectMake(18, 584, iw, 38);
     b.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
     [card addSubview:b];
 
     cap = [self label:@"点上面按钮，对当前画面测一次"
                 size:10 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(18, 534, iw, 15);
+    cap.frame = CGRectMake(18, 628, iw, 15);
     cap.tag = 104;
     [card addSubview:cap];
 
     /* 取消 / 确定 */
     bw = (iw - 10) / 2.0;
     b = [self mini:@"取消" action:@selector(onDone:)];
-    b.frame = CGRectMake(18, 558, bw, 42);
+    b.frame = CGRectMake(18, 652, bw, 42);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     [card addSubview:b];
 
     b = [self mini:@"确定" action:@selector(onDone:)];
-    b.frame = CGRectMake(28 + bw, 558, bw, 42);
+    b.frame = CGRectMake(28 + bw, 652, bw, 42);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.26];
     [card addSubview:b];
+}
+
+/* 未找到：重试间隔（秒） */
+- (void)onFindRetrySec:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self askNumber:@"重复间隔"
+               hint:@"未找到后等几秒再试，1 ~ 60"
+              value:[NSString stringWithFormat:@"%.0f",
+                     (step[@"retry"] ? [step[@"retry"] doubleValue] : 1.0)]
+            decimal:NO minValue:1 maxValue:60
+              apply:^(double v) {
+        step[@"retry"] = @(v);
+        ACSaveScript();
+        [self refreshList];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+    }];
+}
+
+/* 未找到：重复次数，0 = 不限 */
+- (void)onFindRetryCnt:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self askNumber:@"重复次数"
+               hint:@"未找到后最多再试几次，0 ~ 99，0 = 不重复"
+              value:[NSString stringWithFormat:@"%ld",
+                     (long)(step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0)]
+            decimal:NO minValue:0 maxValue:99
+              apply:^(double v) {
+        step[@"retryCnt"] = @((NSInteger)v);
+        ACSaveScript();
+        [self refreshList];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+    }];
 }
 
 - (void)onFindNote:(UIButton *)sender
