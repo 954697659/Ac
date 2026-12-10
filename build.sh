@@ -20,17 +20,35 @@ echo "SDK: $SDK"
 
 MIN_IOS=12.0
 FRAMEWORKS="-framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework Vision"
-CFLAGS="-O2 -fobjc-arc -isysroot $SDK -miphoneos-version-min=$MIN_IOS -I."
+# -fvisibility=hidden：不把内部符号导出去，别人 nm 列不出类名/方法名
+# 不影响源码可读性和后续加功能，只是让产物更难逆
+CFLAGS="-O2 -fobjc-arc -fvisibility=hidden -fvisibility-inlines-hidden -DAC_RELEASE=1 -isysroot $SDK -miphoneos-version-min=$MIN_IOS -I."
+LDFLAGS="-Wl,-dead_strip -Wl,-x"
 
-rm -f *.o AutoClicker_*.dylib AutoClicker.dylib
+rm -f *.o AutoClicker_*.dylib AutoClicker.dylib Tweak.obf.m
+
+# 标识符混淆：编译前把类名 / 函数名 / 全局变量名换掉，源码本身不动
+# 想临时关掉就把下面这个 1 改成 0
+OBFUSCATE=1
+SRC="Tweak.m"
+if [ "$OBFUSCATE" = "1" ]; then
+  echo "==> 混淆标识符"
+  if ! python3 obfuscate.py Tweak.m Tweak.obf.m; then
+    echo ""
+    echo "混淆脚本校验没通过，为免产出有问题的包，本次直接中断。"
+    echo "要临时跳过：把 build.sh 里 OBFUSCATE=1 改成 OBFUSCATE=0 再跑。"
+    exit 1
+  fi
+  SRC="Tweak.obf.m"
+fi
 
 # 每个架构：先分别编译目标文件，再链接成该架构的 dylib
 for ARCH in arm64 arm64e; do
   echo "==> 编译 $ARCH"
   clang -c Matcher.c $CFLAGS -arch $ARCH -o "Matcher_$ARCH.o"
-  clang -c Tweak.m   $CFLAGS -arch $ARCH -o "Tweak_$ARCH.o"
+  clang -c "$SRC"    $CFLAGS -arch $ARCH -o "Tweak_$ARCH.o"
   clang -dynamiclib "Matcher_$ARCH.o" "Tweak_$ARCH.o" \
-        $CFLAGS $FRAMEWORKS -arch $ARCH \
+        $CFLAGS $LDFLAGS $FRAMEWORKS -arch $ARCH \
         -install_name @executable_path/AutoClicker.dylib \
         -o "AutoClicker_$ARCH.dylib"
 done
@@ -38,7 +56,11 @@ done
 echo "==> 合并双架构"
 lipo -create AutoClicker_arm64.dylib AutoClicker_arm64e.dylib -output AutoClicker.dylib
 
-rm -f *.o AutoClicker_arm64.dylib AutoClicker_arm64e.dylib
+rm -f *.o AutoClicker_arm64.dylib AutoClicker_arm64e.dylib Tweak.obf.m
+
+echo "==> 剥离符号"
+# 去掉本地符号和调试符号，产物里不再带函数名表
+xcrun strip -S -x AutoClicker.dylib || true
 
 echo "==> 自签名"
 if command -v ldid >/dev/null 2>&1; then

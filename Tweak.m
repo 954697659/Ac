@@ -23,6 +23,13 @@
 #import <stdlib.h>
 #import <math.h>
 #import <string.h>
+#import <sys/ptrace.h>
+
+/* 正式包（build.sh 里带 -DAC_RELEASE）不打日志：
+   日志里会带类名、动作流程和文件路径，别人接 console 就能顺出来 */
+#ifdef AC_RELEASE
+#define NSLog(...) do {} while (0)
+#endif
 
 #import "Matcher.h"
 
@@ -45,7 +52,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.38";
+static NSString * const kACVersion     = @"9.39";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -6482,6 +6489,9 @@ __attribute__((constructor))
 static void AutoClickerInit(void)
 {
     static int tries = 0;
+
+    /* 反调试：有调试器 attach 上来就让进程自己退出，挡掉动态分析 */
+    ptrace(PT_DENY_ATTACH, 0, 0, 0);
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
