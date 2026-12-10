@@ -19,6 +19,7 @@
 #import <unistd.h>
 #import <stdlib.h>
 #import <math.h>
+#import <string.h>
 
 #import "Matcher.h"
 
@@ -41,7 +42,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"5.1";
+static NSString * const kACVersion     = @"5.2";
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
 
@@ -72,41 +73,15 @@ static CGFloat ACScreenScale(void)
     return s > 0 ? s : 2.0;
 }
 
-#pragma mark - 分辨率自适应
+#pragma mark - 换机自动换算
 
-/* 「分辨率」设置存的是「屏幕像素分辨率」（例如 1170x2532），
-   不是布局尺寸。auto 表示按每条动作自己记录的信息换算；
-   指定一个像素分辨率，就是把脚本当成在那块屏幕上录的 */
+/* 每条动作创建时都记下了当时的屏幕点尺寸与缩放，换手机后按比例换算，
+   所以不再需要用户手填「分辨率」 */
 static BOOL ACManualBase(CGSize *size, CGFloat *scale)
 {
-    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
-    NSArray *p;
-    CGFloat w, h, sc;
-
-    if (![s isKindOfClass:[NSString class]] || s.length < 3) return NO;
-    if ([s isEqualToString:@"auto"]) return NO;
-
-    p = [s componentsSeparatedByString:@"x"];
-    if (p.count != 2) return NO;
-
-    w = [p[0] doubleValue];
-    h = [p[1] doubleValue];
-    if (w < 200.0 || h < 300.0) return NO;
-
-    if (w < 500.0) {
-        /* 旧版本存的是点尺寸（375x667 这种），按老逻辑兼容 */
-        size->width  = w;
-        size->height = h;
-        if (scale) *scale = (w < 380.0) ? 2.0 : 3.0;
-        return YES;
-    }
-
-    /* 像素分辨率 → 屏幕点尺寸 + 缩放倍数 */
-    sc = (w <= 820.0) ? 2.0 : 3.0;
-    size->width  = w / sc;
-    size->height = h / sc;
-    if (scale) *scale = sc;
-    return YES;
+    (void)size;
+    (void)scale;
+    return NO;
 }
 
 /* 返回这条动作「录制时」的屏幕点尺寸；拿不到就返回 root，表示不换算 */
@@ -320,7 +295,7 @@ static void ACShowBadgeDur(NSString *text, double dur)
 /* 时长文案 */
 static NSString *ACDurText(double d)
 {
-    if (d <= 0) return @"一直显示";
+    if (d <= 0) return @"常显";
     if (d == (double)(long)d) return [NSString stringWithFormat:@"%ld 秒", (long)d];
     return [NSString stringWithFormat:@"%.1f 秒", d];
 }
@@ -479,7 +454,11 @@ static id ACDeepMutable(id obj)
 static void ACSaveScript(void)
 {
     if (!gScript) return;
+
+    /* 双份保存：文件 + NSUserDefaults 备份，
+       即使文件被杀进程写坏 / 被清理，下次打开也能把步骤找回来 */
     [gScript writeToFile:ACScriptPath() atomically:YES];
+    [[NSUserDefaults standardUserDefaults] setObject:gScript forKey:@"AC_script_backup"];
 }
 
 static void ACLoadScript(void)
@@ -488,7 +467,15 @@ static void ACLoadScript(void)
     NSMutableArray *out;
 
     if (gScript) return;
+
     raw = ACDeepMutable([NSArray arrayWithContentsOfFile:ACScriptPath()]);
+    if (raw == nil) {
+        /* 文件读不到就退回备份（首次安装时两边都没有，保持空脚本） */
+        id bk = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_script_backup"];
+        if ([bk isKindOfClass:[NSArray class]]) {
+            raw = ACDeepMutable(bk);
+        }
+    }
     out = [NSMutableArray array];
 
     if ([raw isKindOfClass:[NSArray class]]) {
@@ -671,6 +658,23 @@ static BOOL gAllowWindowKey = NO;
 }
 @end
 
+/* 文件选择器代理：选完文件后回调，同时把 key window 还给 App */
+@interface ACPickDelegate : NSObject <UIDocumentPickerDelegate>
+@property (nonatomic, copy) void (^handler)(NSURL *url);
+@end
+
+@implementation ACPickDelegate
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
+{
+    if (self.handler) self.handler(urls.firstObject);
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller
+{
+    if (self.handler) self.handler(nil);
+}
+@end
+
 #pragma mark - 主控制器
 
 @interface ACManager : NSObject
@@ -683,6 +687,10 @@ static BOOL gAllowWindowKey = NO;
     UIView        *_ball;
     UIImageView   *_ballIcon;
     UIView        *_panel;
+    UIView        *_panelHeader;
+    CGFloat        _panelScale;
+    CGPoint        _dragStartCenter;
+    CGFloat        _pinchStartScale;
     UIButton      *_delBtn;
     UIView        *_badge;
     UILabel       *_badgeLabel;
@@ -699,6 +707,7 @@ static BOOL gAllowWindowKey = NO;
     UIView        *_tapCard;
     UILabel       *_tapPos;
     id             _tapDone;
+    id             _docPicker;
     CGPoint        _tapPoint;
     double         _tapStep;
     UIImageView   *_pickPreview;
@@ -727,6 +736,18 @@ static BOOL gAllowWindowKey = NO;
 
     gUI = self;
     ACLoadScript();
+
+    {
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(onAppWantSave:)
+                   name:UIApplicationWillTerminateNotification object:nil];
+        [nc addObserver:self selector:@selector(onAppWantSave:)
+                   name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [nc addObserver:self selector:@selector(onAppWantSave:)
+                   name:UIApplicationWillResignActiveNotification object:nil];
+        [nc addObserver:self selector:@selector(onAppWantSave:)
+                   name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    }
 
     [self buildBall];
     [self buildPanel];
@@ -890,6 +911,19 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 54)];
     header.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
     [_panel addSubview:header];
+    _panelHeader = header;
+
+    {
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                             action:@selector(onPanelPan:)];
+        pan.cancelsTouchesInView = NO;
+        [header addGestureRecognizer:pan];
+
+        UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self
+                                                                                   action:@selector(onPanelPinch:)];
+        pinch.cancelsTouchesInView = NO;
+        [_panel addGestureRecognizer:pinch];
+    }
 
     setBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     setBtn.frame = CGRectMake(4, 7, 46, 40);
@@ -964,11 +998,109 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
 
 - (void)layoutPanel
 {
+    [self applyPanelGeometry];
+}
+
+#pragma mark 面板拖动 / 缩放
+
+- (CGPoint)clampPanelCenter:(CGPoint)c
+{
     CGRect sb = [UIScreen mainScreen].bounds;
-    CGRect f = _panel.frame;
-    f.origin.x = (sb.size.width - f.size.width) / 2;
-    f.origin.y = (sb.size.height - f.size.height) / 2;
-    _panel.frame = f;
+    CGSize sz = _panel.bounds.size;
+    CGFloat hw = sz.width * _panelScale / 2.0;
+    CGFloat hh = sz.height * _panelScale / 2.0;
+    CGFloat minX, maxX, minY, maxY;
+
+    minX = 8 + hw;
+    maxX = sb.size.width - 8 - hw;
+    if (minX > maxX) minX = maxX = sb.size.width / 2.0;
+
+    minY = 44 + hh * 0.2;
+    maxY = sb.size.height - 44 - hh * 0.2;
+    if (minY > maxY) minY = maxY = sb.size.height / 2.0;
+
+    c.x = MAX(minX, MIN(maxX, c.x));
+    c.y = MAX(minY, MIN(maxY, c.y));
+    return c;
+}
+
+- (void)applyPanelGeometry
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    double saved = [ud doubleForKey:@"AC_panel_scale"];
+    NSString *c = [ud stringForKey:@"AC_panel_center"];
+    CGPoint center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
+
+    _panelScale = (saved >= 0.6 && saved <= 1.6) ? (CGFloat)saved : 1.0;
+    _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
+
+    if ([c isKindOfClass:[NSString class]] && c.length > 2) {
+        NSArray *p = [c componentsSeparatedByString:@","];
+        if (p.count == 2) {
+            center = CGPointMake([p[0] doubleValue], [p[1] doubleValue]);
+        }
+    }
+    _panel.center = [self clampPanelCenter:center];
+}
+
+- (void)savePanelGeometry
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+    [ud setDouble:_panelScale forKey:@"AC_panel_scale"];
+    [ud setObject:[NSString stringWithFormat:@"%.1f,%.1f", _panel.center.x, _panel.center.y]
+           forKey:@"AC_panel_center"];
+    [ud synchronize];
+}
+
+- (void)resetPanelGeometry
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+    [ud removeObjectForKey:@"AC_panel_scale"];
+    [ud removeObjectForKey:@"AC_panel_center"];
+    [ud synchronize];
+
+    _panelScale = 1.0;
+    _panel.transform = CGAffineTransformIdentity;
+    [self applyPanelGeometry];
+    [self setHUD:@"面板已恢复默认大小和位置"];
+}
+
+/* 按住标题栏拖动 */
+- (void)onPanelPan:(UIPanGestureRecognizer *)g
+{
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _dragStartCenter = _panel.center;
+    } else if (g.state == UIGestureRecognizerStateChanged) {
+        CGPoint t = [g translationInView:_panel.superview];
+        _panel.center = [self clampPanelCenter:CGPointMake(_dragStartCenter.x + t.x,
+                                                           _dragStartCenter.y + t.y)];
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled) {
+        [self savePanelGeometry];
+    }
+}
+
+/* 双指捏合缩放面板 */
+- (void)onPanelPinch:(UIPinchGestureRecognizer *)g
+{
+    if (g.numberOfTouches < 2 && g.state == UIGestureRecognizerStateBegan) return;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _pinchStartScale = _panelScale;
+    } else if (g.state == UIGestureRecognizerStateChanged) {
+        CGFloat sc = _pinchStartScale * g.scale;
+        sc = MAX(0.70, MIN(1.50, sc));
+        _panelScale = sc;
+        _panel.transform = CGAffineTransformMakeScale(sc, sc);
+        _panel.center = [self clampPanelCenter:_panel.center];
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled) {
+        [self savePanelGeometry];
+        [self setHUD:[NSString stringWithFormat:@"面板缩放 %.0f%%", _panelScale * 100]];
+    }
 }
 
 - (void)togglePanel
@@ -981,7 +1113,15 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         _deleteMode = NO;
         _delBtn.backgroundColor = ACOrange();
         [self closeSheets];
+        ACSaveScript();
     }
+}
+
+/* 切后台 / 被系统杀掉前，把当前步骤落盘 */
+- (void)onAppWantSave:(NSNotification *)n
+{
+    ACSaveScript();
+    [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
 - (void)setHUD:(NSString *)text
@@ -1102,6 +1242,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         NSNumber *dn = step[@"dur"];
         double dur = dn ? [dn doubleValue] : 2.0;
         if (![t isKindOfClass:[NSString class]] || t.length == 0) t = @"（未填写）";
+        if (dur <= 0) return [NSString stringWithFormat:@"%@ · 常显", t];
         return [NSString stringWithFormat:@"%@ · 显示 %@", t, ACDurText(dur)];
     }
     return [NSString stringWithFormat:@"%ld 毫秒", (long)[step[@"ms"] integerValue]];
@@ -1480,7 +1621,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
 
     [self sheetRow:card y:y width:w
              title:[NSString stringWithFormat:@"显示时长 · %@", ACDurText(dur)]
-               sub:@"只控制显示多久，不暂停脚本"
+               sub:@"到点自动隐藏，不暂停脚本"
              color:[UIColor colorWithWhite:1.0 alpha:0.13]
              block:^{ [self showTextDur:step]; }];
 }
@@ -2030,24 +2171,258 @@ static NSString *ACFileStamp(void)
     return [f stringFromDate:[NSDate date]];
 }
 
-static NSArray *ACListConfigs(void)
+#pragma mark 导出加密
+
+/* 导出文件加密：RC4 流 + 校验和，密钥固定在程序里。
+   目的很简单——别人拿到 .eyac 用文本编辑器打不开、也改不了配置。
+   结构： "EYAC1"(5) + 校验(4) + nonce(16) + 密文 */
+static const uint8_t kACSecret[32] = {
+    0x45, 0x79, 0x53, 0x75, 0x53, 0x61, 0x6E, 0x67,
+    0x2D, 0x41, 0x43, 0x2D, 0x32, 0x30, 0x32, 0x36,
+    0x2D, 0x39, 0x35, 0x34, 0x36, 0x39, 0x37, 0x36,
+    0x35, 0x39, 0x2D, 0x4B, 0x45, 0x59, 0x21, 0x21
+};
+
+static void ACRC4(const uint8_t *nonce, const uint8_t *in, size_t n, uint8_t *out)
+{
+    uint8_t s[256];
+    uint8_t k[256];
+    int i;
+    int j = 0;
+    size_t m;
+
+    for (i = 0; i < 256; i++) {
+        s[i] = (uint8_t)i;
+        k[i] = (uint8_t)(kACSecret[i & 31] ^ nonce[i & 15]);
+    }
+    for (i = 0; i < 256; i++) {
+        uint8_t t;
+        j = (j + s[i] + k[i]) & 255;
+        t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+    }
+
+    i = 0;
+    j = 0;
+    for (m = 0; m < n; m++) {
+        uint8_t t;
+        i = (i + 1) & 255;
+        j = (j + s[i]) & 255;
+        t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+        out[m] = (uint8_t)(in[m] ^ s[(s[i] + s[j]) & 255]);
+    }
+}
+
+static uint32_t ACChecksum(const uint8_t *p, size_t n)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static NSData *ACEncryptData(NSData *plain)
+{
+    NSMutableData *out;
+    NSMutableData *body;
+    uint8_t nonce[16];
+    uint8_t head[9];
+    uint32_t sum;
+
+    if (!plain || plain.length == 0) return nil;
+
+    body = [NSMutableData dataWithLength:plain.length];
+    arc4random_buf(nonce, sizeof(nonce));
+    ACRC4(nonce, plain.bytes, plain.length, body.mutableBytes);
+
+    sum = ACChecksum(plain.bytes, plain.length);
+    memcpy(head, "EYAC1", 5);
+    head[5] = (uint8_t)(sum >> 24);
+    head[6] = (uint8_t)(sum >> 16);
+    head[7] = (uint8_t)(sum >> 8);
+    head[8] = (uint8_t)sum;
+
+    out = [NSMutableData dataWithBytes:head length:9];
+    [out appendBytes:nonce length:16];
+    [out appendData:body];
+    return out;
+}
+
+static NSData *ACDecryptData(NSData *raw)
+{
+    const uint8_t *b = raw.bytes;
+    size_t n = raw.length;
+    size_t clen;
+    uint32_t sum;
+    NSMutableData *plain;
+
+    if (!b || n < 26) return nil;
+    if (memcmp(b, "EYAC1", 5) != 0) return nil;
+
+    sum = ((uint32_t)b[5] << 24) | ((uint32_t)b[6] << 16) |
+          ((uint32_t)b[7] << 8) | (uint32_t)b[8];
+    clen = n - 25;
+    plain = [NSMutableData dataWithLength:clen];
+    ACRC4(b + 9, b + 25, clen, plain.mutableBytes);
+    if (ACChecksum(plain.bytes, clen) != sum) return nil;
+    return plain;
+}
+
+/* 把脚本里用到的模板图一起打包，换机器也不会丢图 */
+static void ACCollectTemplates(NSArray *steps, NSMutableDictionary *out)
+{
+    if (![steps isKindOfClass:[NSArray class]]) return;
+
+    for (NSDictionary *st in steps) {
+        NSString *img;
+
+        if (![st isKindOfClass:[NSDictionary class]]) continue;
+        if (![st[@"type"] isEqualToString:@"find"]) continue;
+
+        img = st[@"image"];
+        if ([img isKindOfClass:[NSString class]] && img.length > 0 && !out[img]) {
+            NSData *d = [NSData dataWithContentsOfFile:
+                         [ACDir() stringByAppendingPathComponent:img]];
+            if (d) out[img] = d;
+        }
+
+        ACCollectTemplates(st[@"ok"], out);
+        ACCollectTemplates(st[@"fail"], out);
+    }
+}
+
+static NSString *ACExportDir(void)
+{
+    NSString *d = [ACDir() stringByAppendingPathComponent:@"exports"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:d
+                             withIntermediateDirectories:YES
+                                              attributes:nil
+                                                   error:NULL];
+    return d;
+}
+
+static NSString *ACWriteExportFile(void)
+{
+    NSMutableDictionary *imgs = [NSMutableDictionary dictionary];
+    NSArray *script;
+    NSDictionary *bundle;
+    NSData *plist;
+    NSData *blob;
+    NSString *p;
+
+    ACSaveScript();
+    script = [NSArray arrayWithContentsOfFile:ACScriptPath()];
+    if (![script isKindOfClass:[NSArray class]]) script = @[];
+
+    ACCollectTemplates(script, imgs);
+
+    bundle = @{@"app": @"Ey苏桑连点器",
+               @"ver": kACVersion,
+               @"time": @([[NSDate date] timeIntervalSince1970]),
+               @"script": script,
+               @"images": imgs};
+
+    plist = [NSPropertyListSerialization dataWithPropertyList:bundle
+                                                       format:NSPropertyListBinaryFormat_v1_0
+                                                      options:0
+                                                        error:NULL];
+    blob = ACEncryptData(plist);
+    if (!blob) return nil;
+
+    p = [ACExportDir() stringByAppendingPathComponent:
+         [NSString stringWithFormat:@"Ey苏桑连点器 %@.eyac", ACFileStamp()]];
+
+    if (![blob writeToFile:p atomically:YES]) return nil;
+    return p;
+}
+
+static BOOL ACInstallExportData(NSData *raw)
+{
+    NSData *plain;
+    id plist;
+    NSDictionary *dict;
+    NSArray *script;
+    NSDictionary *imgs;
+    NSData *sp;
+
+    plain = ACDecryptData(raw);
+    if (!plain) return NO;
+
+    plist = [NSPropertyListSerialization propertyListWithData:plain
+                                                      options:NSPropertyListMutableContainers
+                                                       format:NULL
+                                                        error:NULL];
+    if (![plist isKindOfClass:[NSDictionary class]]) return NO;
+
+    dict = plist;
+    script = dict[@"script"];
+    if (![script isKindOfClass:[NSArray class]]) return NO;
+
+    imgs = dict[@"images"];
+    if ([imgs isKindOfClass:[NSDictionary class]]) {
+        for (NSString *name in imgs) {
+            NSData *d = imgs[name];
+
+            if (![name isKindOfClass:[NSString class]] || name.length == 0) continue;
+            if (![d isKindOfClass:[NSData class]]) continue;
+            [d writeToFile:[ACDir() stringByAppendingPathComponent:name] atomically:YES];
+        }
+    }
+
+    sp = [NSPropertyListSerialization dataWithPropertyList:script
+                                                    format:NSPropertyListBinaryFormat_v1_0
+                                                   options:0
+                                                     error:NULL];
+    if (!sp || ![sp writeToFile:ACScriptPath() atomically:YES]) return NO;
+
+    gScript = nil;
+    gEditTarget = nil;
+    gEditTargetName = nil;
+    ACLoadScript();
+    return (gScript != nil);
+}
+
+static BOOL ACLoadExportFile(NSString *path)
+{
+    NSData *raw = [NSData dataWithContentsOfFile:path];
+
+    if (!raw) return NO;
+    return ACInstallExportData(raw);
+}
+
+static void ACScanConfigDir(NSString *dir, NSString *ext,
+                            NSInteger kind, NSMutableArray *out)
 {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray *files = [fm contentsOfDirectoryAtPath:ACConfigDir() error:NULL];
-    NSMutableArray *out = [NSMutableArray array];
 
-    for (NSString *f in files) {
+    for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
         NSString *p;
         NSDictionary *attr;
 
-        if (![[f pathExtension] isEqualToString:@"plist"]) continue;
-        p = [ACConfigDir() stringByAppendingPathComponent:f];
+        if (![[f pathExtension] isEqualToString:ext]) continue;
+        p = [dir stringByAppendingPathComponent:f];
         attr = [fm attributesOfItemAtPath:p error:NULL];
 
         [out addObject:@{@"path": p,
                          @"name": [f stringByDeletingPathExtension],
+                         @"kind": @(kind),
                          @"time": attr[NSFileModificationDate] ?: [NSDate date]}];
     }
+}
+
+static NSArray *ACListConfigs(void)
+{
+    NSMutableArray *out = [NSMutableArray array];
+
+    ACScanConfigDir(ACConfigDir(), @"plist", 0, out);
+    ACScanConfigDir(ACExportDir(), @"eyac", 1, out);
 
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [b[@"time"] compare:a[@"time"]];
@@ -2069,8 +2444,13 @@ static NSString *ACSaveConfigFile(void)
 
 static BOOL ACLoadConfigFile(NSString *path)
 {
-    NSData *d = [NSData dataWithContentsOfFile:path];
+    NSData *d;
 
+    if ([[path pathExtension] isEqualToString:@"eyac"]) {
+        return ACLoadExportFile(path);
+    }
+
+    d = [NSData dataWithContentsOfFile:path];
     if (!d) return NO;
     if (![d writeToFile:ACScriptPath() atomically:YES]) return NO;
 
@@ -2193,7 +2573,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"设置" height:530];
+    card = [self sheetCard:@"设置" height:466];
 
     /* 欢迎卡片 */
     info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, w - 24, 152)];
@@ -2229,12 +2609,6 @@ static BOOL ACLoadConfigFile(NSString *path)
                  block:^{ [self showHelp]; }];
 
     y = [self sheetRow:card y:y width:w
-                 title:@"屏幕分辨率"
-                   sub:[self resolutionDesc]
-                 color:[UIColor colorWithWhite:1.0 alpha:0.09]
-                 block:^{ [self showResolution]; }];
-
-    y = [self sheetRow:card y:y width:w
                  title:@"联系作者"
                    sub:@"点击跳转 QQ，反馈问题或提需求"
                  color:nil
@@ -2248,65 +2622,6 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     [self sheetRow:card y:y width:w
              title:@"完成" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
-}
-
-- (NSString *)resolutionDesc
-{
-    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
-    CGRect sb = [UIScreen mainScreen].bounds;
-    CGFloat sc = ACScreenScale();
-
-    if (![s isKindOfClass:[NSString class]] || s.length == 0 || [s isEqualToString:@"auto"]) {
-        return [NSString stringWithFormat:@"屏幕像素 自适应 · 本机 %.0f×%.0f",
-                sb.size.width * sc, sb.size.height * sc];
-    }
-    return [NSString stringWithFormat:@"屏幕像素 %@（固定）",
-            [s stringByReplacingOccurrencesOfString:@"x" withString:@"×"]];
-}
-
-- (void)showResolution
-{
-    UIView *card;
-    CGFloat w, y;
-    NSArray *titles = @[@"自动 · 按脚本记录换算（推荐）",
-                        @"SE2 / SE3 / 8 · 750×1334",
-                        @"12 mini / 13 mini · 1080×2340",
-                        @"13 / 14 / 15 · 1170×2532",
-                        @"14 Pro / 15 Pro · 1176×2556",
-                        @"13 Pro Max / 14 Plus · 1284×2778",
-                        @"14 Pro Max / 15 Plus · 1290×2796",
-                        @"16 Pro Max · 1320×2868"];
-    NSArray *values = @[@"auto", @"750x1334", @"1080x2340", @"1170x2532",
-                        @"1176x2556", @"1284x2778", @"1290x2796", @"1320x2868"];
-    NSString *cur = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
-    NSUInteger i;
-
-    if (![cur isKindOfClass:[NSString class]] || cur.length == 0) cur = @"auto";
-
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"屏幕分辨率" height:(52 + titles.count * 54 + 62)];
-
-    y = 52;
-    for (i = 0; i < titles.count; i++) {
-        NSString *val = values[i];
-        NSString *label = [NSString stringWithFormat:@"%@%@",
-                           [val isEqualToString:cur] ? @"✓ " : @"", titles[i]];
-
-        y = [self sheetRow:card y:y width:w
-                     title:label sub:nil
-                     color:[UIColor colorWithWhite:1.0 alpha:([val isEqualToString:cur] ? 0.18 : 0.07)]
-                     block:^{
-            [[NSUserDefaults standardUserDefaults] setObject:val forKey:@"AC_base_res"];
-            [[NSUserDefaults standardUserDefaults] synchronize];
-            [self setHUD:[NSString stringWithFormat:@"屏幕分辨率：%@",
-                          [val isEqualToString:@"auto"] ? @"自适应" : val]];
-            [self showResolution];
-        }];
-    }
-
-    [self sheetRow:card y:y + 4 width:w
-             title:@"关闭" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
@@ -2398,18 +2713,20 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"5. 「−」进入删除模式，点哪条删哪条\n"
     @"6. 识图弹层里有「判断是否命中」，可当场测一次\n"
     @"7. 「提示」会在屏幕顶部显示文字，默认显示 2 秒、不暂停脚本\n"
-    @"8. 「•••」里可导出 / 导入 / 管理配置\n"
-    @"9. 「▶」开始运行，整条跑完自动循环";
+    @"8. 「•••」导出的是加密 .eyac 文件，别人改不了；\n"
+    @"    也能从「文件」里选 .eyac 导进来\n"
+    @"9. 「▶」开始运行，整条跑完自动循环\n"
+    @"10. 双指捏合缩放面板，按住标题栏可拖动位置";
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"使用说明" height:372];
+    card = [self sheetCard:@"使用说明" height:412];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
-    t.frame = CGRectMake(18, 50, w - 36, 250);
+    t.frame = CGRectMake(18, 50, w - 36, 288);
     [card addSubview:t];
 
-    [self sheetRow:card y:310 width:w
+    [self sheetRow:card y:350 width:w
              title:@"知道了" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -2443,7 +2760,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     y = [self sheetRow:card y:y width:w
                  title:@"提示"
-                   sub:@"在屏幕顶部打一行字，看脚本跑到哪了"
+                   sub:@"屏幕顶部显示一行字，不暂停脚本"
                  color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
                  block:^{ [self addText]; }];
 }
@@ -2461,7 +2778,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"功能" height:296];
+    card = [self sheetCard:@"功能" height:360];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -2481,6 +2798,12 @@ static BOOL ACLoadConfigFile(NSString *path)
                    sub:@"查看 / 切换 / 删除所有配置"
                  color:nil
                  block:^{ [self showConfigs:YES]; }];
+
+    [self sheetRow:card y:y width:w
+             title:@"面板大小 / 位置"
+               sub:@"双指缩放、按住标题栏拖动；点这里恢复默认"
+             color:[UIColor colorWithWhite:1.0 alpha:0.13]
+             block:^{ [self resetPanelGeometry]; }];
 }
 
 #pragma mark 导出 / 导入 / 配置管理
@@ -2500,10 +2823,90 @@ static BOOL ACLoadConfigFile(NSString *path)
     act.popoverPresentationController.sourceRect = CGRectMake(vc.view.bounds.size.width / 2.0,
                                                               vc.view.bounds.size.height / 2.0, 1, 1);
 
+    {
+        UIWindow *appWin = [self appKeyWindow];
+
+        /* 分享面板要挂在能成为 key 的窗口上才正常显示 */
+        act.completionWithItemsHandler = ^(UIActivityType t, BOOL done,
+                                           NSArray *items, NSError *err) {
+            gAllowWindowKey = NO;
+            if (appWin) [appWin makeKeyWindow];
+        };
+        gAllowWindowKey = YES;
+        [self.window makeKeyWindow];
+    }
+
     @try {
         [vc presentViewController:act animated:YES completion:nil];
     } @catch (NSException *e) {
+        gAllowWindowKey = NO;
         [self setHUD:[NSString stringWithFormat:@"分享失败：%@", [e reason]]];
+    }
+}
+
+- (void)onImportFile
+{
+    UIDocumentPickerViewController *dp;
+    ACPickDelegate *dg;
+    UIViewController *host;
+    UIWindow *appWin;
+
+    [self closeSheets];
+    [self stopIfRunning];
+
+    appWin = [self appKeyWindow];
+
+    dg = [[ACPickDelegate alloc] init];
+    dg.handler = ^(NSURL *u) {
+        NSData *raw = nil;
+        BOOL ok = NO;
+
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+
+        if (u && [u startAccessingSecurityScopedResource]) {
+            raw = [NSData dataWithContentsOfURL:u];
+            [u stopAccessingSecurityScopedResource];
+            ok = raw ? ACInstallExportData(raw) : NO;
+        }
+
+        if (ok) {
+            [self refreshList];
+            [self setHUD:@"已导入加密脚本"];
+        } else if (u) {
+            [self setHUD:@"导入失败：不是有效的加密脚本"];
+        }
+        _docPicker = nil;
+    };
+
+    _docPicker = dg;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    dp = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"]
+                                                                inMode:UIDocumentPickerModeImport];
+#pragma clang diagnostic pop
+    dp.delegate = dg;
+    dp.allowsMultipleSelection = NO;
+
+    /* 悬浮窗默认不是 key window，文件选择器弹不出来，临时抢一下 */
+    gAllowWindowKey = YES;
+    [self.window makeKeyWindow];
+
+    host = [self topVC:self.window.rootViewController];
+    if (!host) {
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+        [self setHUD:@"拿不到窗口，无法选文件"];
+        return;
+    }
+
+    @try {
+        [host presentViewController:dp animated:YES completion:nil];
+    } @catch (NSException *e) {
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+        [self setHUD:@"打不开文件选择器"];
     }
 }
 
@@ -2512,7 +2915,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     NSString *p;
 
     [self stopIfRunning];
-    p = ACSaveConfigFile();
+    p = ACWriteExportFile();
 
     if (!p) {
         [self setHUD:@"导出失败"];
@@ -2539,8 +2942,11 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    hh = 52 + (manage ? 64 : 0) + items.count * 64 + 62;
+    hh = 52 + (manage ? 64 : 0) + 64 + items.count * 64 + 62;
     if (items.count == 0) hh += 44;
+    if (hh > [UIScreen mainScreen].bounds.size.height - 60) {
+        hh = [UIScreen mainScreen].bounds.size.height - 60;
+    }
 
     card = [self sheetCard:(manage ? @"配置管理" : @"导入配置") height:hh];
 
@@ -2556,6 +2962,12 @@ static BOOL ACLoadConfigFile(NSString *path)
             [self showConfigs:YES];
         }];
     }
+
+    y = [self sheetRow:card y:y width:w
+                 title:@"从文件导入"
+                   sub:@"选一个 .eyac 加密脚本（QQ / 微信存到「文件」）"
+                 color:[ACBlue() colorWithAlphaComponent:0.85]
+                 block:^{ [self onImportFile]; }];
 
     if (items.count == 0) {
         e = [self label:@"还没有配置，先点「导出」存一份"
@@ -2599,7 +3011,9 @@ static BOOL ACLoadConfigFile(NSString *path)
     n1.userInteractionEnabled = NO;
     [row addSubview:n1];
 
-    n2 = [self label:[NSString stringWithFormat:@"%@ · 点一下加载", [f stringFromDate:item[@"time"]]]
+    n2 = [self label:[NSString stringWithFormat:@"%@ · %@",
+                      [f stringFromDate:item[@"time"]],
+                      ([item[@"kind"] integerValue] == 1) ? @"加密脚本" : @"点一下加载"]
                 size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.5] bold:NO];
     n2.frame = CGRectMake(14, 30, rw - 60, 16);
     n2.userInteractionEnabled = NO;
