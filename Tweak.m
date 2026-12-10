@@ -9123,7 +9123,7 @@ static NSString *ACAuthDeviceID(void)
     _mask.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _mask.tag = 9460;
 
-    card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 292, 286)];
+    card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 292, 292)];
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                             UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     card.center = CGPointMake(_mask.bounds.size.width / 2.0, _mask.bounds.size.height / 2.0 - 24.0);
@@ -9134,20 +9134,21 @@ static NSString *ACAuthDeviceID(void)
     [_mask addSubview:card];
 
     title = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, 260, 24)];
-    title.text = @"卡密验证";
+    title.text = @"网络验证";
     title.textAlignment = NSTextAlignmentCenter;
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     [card addSubview:title];
 
-    sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 42, 260, 16)];
-    sub.text = @"输入卡密后点激活 · v1.1";
+    sub = [[UILabel alloc] initWithFrame:CGRectMake(10, 40, 272, 32)];
+    sub.text = @"The Ghost鬼魂广告加速+全自动开箱简易脚本v1.0";
+    sub.numberOfLines = 2;
     sub.textAlignment = NSTextAlignmentCenter;
     sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.45];
     sub.font = [UIFont systemFontOfSize:11];
     [card addSubview:sub];
 
-    _field = [[UITextField alloc] initWithFrame:CGRectMake(18, 70, 256, 38)];
+    _field = [[UITextField alloc] initWithFrame:CGRectMake(18, 76, 256, 38)];
     _field.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     _field.layer.cornerRadius = 9.0;
     _field.layer.borderWidth = 1.0;
@@ -9165,7 +9166,7 @@ static NSString *ACAuthDeviceID(void)
                                                      [UIColor colorWithWhite:1.0 alpha:0.30]}];
     [card addSubview:_field];
 
-    _tip = [[UILabel alloc] initWithFrame:CGRectMake(16, 114, 260, 40)];
+    _tip = [[UILabel alloc] initWithFrame:CGRectMake(16, 120, 260, 40)];
     _tip.numberOfLines = 2;
     _tip.textAlignment = NSTextAlignmentCenter;
     _tip.textColor = [UIColor colorWithRed:0.95 green:0.62 blue:0.35 alpha:1.0];
@@ -9174,7 +9175,7 @@ static NSString *ACAuthDeviceID(void)
     [card addSubview:_tip];
 
     _goBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    _goBtn.frame = CGRectMake(18, 158, 256, 42);
+    _goBtn.frame = CGRectMake(18, 164, 256, 42);
     _goBtn.backgroundColor = [UIColor colorWithRed:0.20 green:0.55 blue:1.0 alpha:1.0];
     _goBtn.layer.cornerRadius = 10.0;
     [_goBtn setTitle:@"激 活" forState:UIControlStateNormal];
@@ -9185,7 +9186,7 @@ static NSString *ACAuthDeviceID(void)
     [card addSubview:_goBtn];
 
     buy = [UIButton buttonWithType:UIButtonTypeCustom];
-    buy.frame = CGRectMake(18, 208, 124, 30);
+    buy.frame = CGRectMake(18, 214, 124, 30);
     buy.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     buy.layer.cornerRadius = 9.0;
     [buy setTitle:@"购买卡密" forState:UIControlStateNormal];
@@ -9195,7 +9196,7 @@ static NSString *ACAuthDeviceID(void)
     [card addSubview:buy];
 
     contact = [UIButton buttonWithType:UIButtonTypeCustom];
-    contact.frame = CGRectMake(150, 208, 124, 30);
+    contact.frame = CGRectMake(150, 214, 124, 30);
     contact.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     contact.layer.cornerRadius = 9.0;
     [contact setTitle:@"联系作者" forState:UIControlStateNormal];
@@ -9206,7 +9207,7 @@ static NSString *ACAuthDeviceID(void)
     [card addSubview:contact];
 
     skip = [UIButton buttonWithType:UIButtonTypeCustom];
-    skip.frame = CGRectMake(18, 244, 256, 30);
+    skip.frame = CGRectMake(18, 250, 256, 30);
     skip.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
     skip.layer.cornerRadius = 9.0;
     [skip setTitle:@"暂不使用" forState:UIControlStateNormal];
@@ -9336,6 +9337,12 @@ static NSString *ACAuthDeviceID(void)
 {
     _passed = YES;          /* 别让常驻定时器把它又顶回来 */
     [self closeGate];
+
+    /* 暂不使用 = 不激活，直接关掉宿主 App */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        exit(0);
+    });
 }
 
 - (void)begin
