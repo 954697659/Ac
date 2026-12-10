@@ -217,63 +217,83 @@ static BOOL ACSetKey(id obj, NSString *key, id value)
     }
 }
 
-static void ACUIKitSendTouch(UIWindow *win, CGPoint p, UITouchPhase phase)
+/* 打一次点击，并返回一句诊断，用来看清是哪一环断的。
+   依次尝试三条通道：
+   1) 命中视图或祖先里有 UIControl（按钮/开关/滑块）→ 直接派发 action，最可靠
+   2) 直接把 touchesBegan / touchesEnded 投给命中视图
+   3) 命中视图是容器时，往父视图再投一次 */
+static NSString *ACInjectTapAt(CGPoint p)
 {
-    UIView *hit = [win hitTest:p withEvent:nil];
+    UIWindow *win = ACKeyWindow();
+    UIView *hit;
+    UIView *v;
+    UIControl *ctrl = nil;
     UITouch *t;
     UIEvent *ev;
-    NSValue *loc;
+    NSSet *tset;
+    NSValue *loc = [NSValue valueWithCGPoint:p];
     BOOL located = NO;
+    NSMutableString *diag = [NSMutableString string];
 
-    if (!win) return;
-    if (!hit) hit = win;
+    if (!win) return @"诊断：拿不到 App 窗口";
+
+    hit = [win hitTest:p withEvent:nil];
+    if (!hit) return @"诊断：坐标处没有视图";
+
+    [diag appendFormat:@"命中 %@", NSStringFromClass([hit class])];
+
+    for (v = hit; v; v = v.superview) {
+        if ([v isKindOfClass:[UIControl class]]) { ctrl = (UIControl *)v; break; }
+    }
+    if (ctrl) {
+        @try {
+            [ctrl sendActionsForControlEvents:UIControlEventTouchDown];
+            [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+        } @catch (NSException *e) { }
+        [diag appendFormat:@" → 已派发 %@", NSStringFromClass([ctrl class])];
+        return diag;
+    }
 
     t = [[UITouch alloc] init];
-    loc = [NSValue valueWithCGPoint:p];
-
     ACSetKey(t, @"window", win);
     ACSetKey(t, @"view", hit);
-    /* 位置字段在不同系统版本上名字不同，挨个试 */
     if (ACSetKey(t, @"locationInWindow", loc)) located = YES;
     if (ACSetKey(t, @"previousLocationInWindow", loc)) located = YES;
     if (!located && ACSetKey(t, @"location", loc)) located = YES;
-
     ACSetKey(t, @"tapCount", @(1));
     ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
-    ACSetKey(t, @"phase", @(phase));
-
-    if (!located) {
-        NSLog(@"[AutoClicker] 无法写入触摸坐标，请改用 HID 注入");
-        return;
-    }
+    ACSetKey(t, @"phase", @(UITouchPhaseBegan));
 
     ev = [[UIEvent alloc] init];
-    ACSetKey(ev, @"touches", [NSSet setWithObject:t]);
-    ACSetKey(ev, @"_touches", [NSSet setWithObject:t]);
+    tset = [NSSet setWithObject:t];
+    ACSetKey(ev, @"touches", tset);
+    ACSetKey(ev, @"_touches", tset);
     ACSetKey(ev, @"hitTestWindow", win);
 
-    /* iOS 13 之后 [window sendEvent:] 对伪造事件基本无效（没有事件源，触摸会被
-       _UIGestureEnvironment 丢弃）。这里绕开事件系统，直接把触摸回调投给命中视图，
-       UIControl 正是靠 touchesBegan/touchesEnded 自己算点击的。 */
-    NSSet *tset = [NSSet setWithObject:t];
-    @try {
-        if (phase == UITouchPhaseBegan) {
-            [hit touchesBegan:tset withEvent:ev];
-        } else {
-            [hit touchesEnded:tset withEvent:ev];
+    @try { [hit touchesBegan:tset withEvent:ev]; } @catch (NSException *e) { }
+
+    usleep(35 * 1000);
+
+    ACSetKey(t, @"phase", @(UITouchPhaseEnded));
+    @try { [hit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+
+    {
+        UIView *up = hit.superview;
+        if (up) {
+            @try {
+                [up touchesBegan:tset withEvent:ev];
+                [up touchesEnded:tset withEvent:ev];
+            } @catch (NSException *e) { }
         }
-    } @catch (NSException *e) {
-        NSLog(@"[AutoClicker] 投递触摸失败：%@", e);
     }
+
+    [diag appendFormat:@" → 投递%@", located ? @"(有坐标)" : @"(坐标未写入)"];
+    return diag;
 }
 
 static void ACUIKitTapAt(CGPoint p)
 {
-    UIWindow *win = ACKeyWindow();
-    if (!win) return;
-    ACUIKitSendTouch(win, p, UITouchPhaseBegan);
-    usleep(30 * 1000);
-    ACUIKitSendTouch(win, p, UITouchPhaseEnded);
+    (void)ACInjectTapAt(p);
 }
 
 #pragma mark - 统一点击入口
@@ -644,8 +664,7 @@ static void ACDoClick(CGPoint p)
 - (void)onTestTap
 {
     CGPoint p;
-    UIWindow *win;
-    UIView *hit;
+    NSString *diag;
 
     if (gPoints.count > 0) {
         p = [(NSValue *)gPoints[0] CGPointValue];
@@ -654,11 +673,10 @@ static void ACDoClick(CGPoint p)
         p = CGPointMake(sb.size.width / 2, sb.size.height / 2);
     }
 
-    win = ACKeyWindow();
-    hit = win ? [win hitTest:p withEvent:nil] : nil;
-    [self flashHud:[NSString stringWithFormat:@"命中 %@  %.0f,%.0f",
-                    hit ? NSStringFromClass([hit class]) : @"nil", p.x, p.y]];
-    ACDoClick(p);
+    diag = ACInjectTapAt(p);
+    self->_hud.text = [NSString stringWithFormat:@"%.0f,%.0f\n%@", p.x, p.y, diag];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [self updateUI]; });
 }
 
 #pragma mark 取点
