@@ -3609,7 +3609,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         if (sec < 1) sec = 1;
         if (sec > 999) sec = 999;
-        return [NSString stringWithFormat:@"暂停 %.0f 秒", sec];
+        return [NSString stringWithFormat:@"等待 %.0f 秒后继续下一步", sec];
     }
     if ([type isEqualToString:@"text"]) {
         NSString *t = step[@"text"];
@@ -4303,7 +4303,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     w = card.frame.size.width;
     iw = w - 36;
 
-    cap = [self label:@"执行到这一步时暂停，时间到自动继续"
+    cap = [self label:@"到这一步先等待，时间到自动执行下一步"
                 size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
     cap.frame = CGRectMake(18, 50, iw, 15);
@@ -4344,7 +4344,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!step) return;
 
     [self askNumber:@"等待时长"
-               hint:@"暂停多少秒，1 ~ 999"
+               hint:@"等待多少秒，1 ~ 999"
               value:[NSString stringWithFormat:@"%.0f",
                      (step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0)]
             decimal:NO minValue:1 maxValue:999
@@ -6883,7 +6883,7 @@ completionHandler:^(BOOL ok) {
               block:^{ [self addText]; }];
 
     [self actionRow:card rect:CGRectMake(12, 206, iw, 46)
-              title:@"等待" sub:@"暂停 N 秒"
+              title:@"等待" sub:@"等待 N 秒继续执行下一步"
               color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
               block:^{ [self addWait]; }];
 }
