@@ -42,7 +42,8 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"5.3";
+static NSString * const kACVersion     = @"5.6";
+static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
 
@@ -722,6 +723,13 @@ static BOOL gAllowWindowKey = NO;
     CGRect         _pickRect;
     CGPoint        _dragStart;
     BOOL           _panelOpen;
+    NSMutableArray *_dragArr;
+    UIView         *_dragCard;
+    UIView         *_dragGhost;
+    UIView         *_dragLine;
+    NSInteger       _dragFrom;
+    NSInteger       _dragTo;
+    CGFloat         _dragGrab;
     BOOL           _pickingRect;
     NSMutableDictionary *_editingStep;
 }
@@ -1005,7 +1013,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 {
     CGRect sb = [UIScreen mainScreen].bounds;
     CGFloat w, h;
-    UIView *setBtn, *grid, *shade, *closeRing;
+    UIButton *setBtn;
+    UIView *grid, *shade, *closeRing;
     UILabel *title, *sub;
     UIVisualEffectView *blur;
     int i;
@@ -1553,13 +1562,15 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     } else if (gEditTargetName) {
         _tip.text = [NSString stringWithFormat:@"下一个动作 → %@", gEditTargetName];
     } else {
-        _tip.text = gRunning ? @"运行中，循环执行" : @"点「+」添加动作";
+        _tip.text = gRunning ? @"运行中，循环执行" : @"点「+」添加动作 · 长按排序 · 左滑删除";
     }
 }
 
 - (CGFloat)renderSteps:(NSArray *)steps depth:(int)depth y:(CGFloat)y width:(CGFloat)w
 {
     NSInteger i;
+
+    NSMutableArray *rects = [NSMutableArray array];
 
     if (![steps isKindOfClass:[NSArray class]]) return y;
     if (depth > kMaxDepth) return y;
@@ -1591,6 +1602,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         }
         card.tag = (NSInteger)(1000 + i);
         [_holder addSubview:card];
+        [rects addObject:[NSValue valueWithCGRect:card.frame]];
 
         dot = [self gradBadge:CGRectMake(14, (cardH - 44) / 2.0, 44, 44)
                          text:[self badgeForType:type]
@@ -1622,6 +1634,21 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
             objc_setAssociatedObject(card, "idx", @(i), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
+        {
+            UILongPressGestureRecognizer *lp =
+                [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onCardLongPress:)];
+            UISwipeGestureRecognizer *sw =
+                [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipeDelete:)];
+
+            lp.minimumPressDuration = 0.30;
+            lp.cancelsTouchesInView = NO;
+            [card addGestureRecognizer:lp];
+
+            sw.direction = UISwipeGestureRecognizerDirectionLeft;
+            sw.cancelsTouchesInView = NO;
+            [card addGestureRecognizer:sw];
+        }
+
         y += cardH + 8;
         yAfter = y - 4;
 
@@ -1641,8 +1668,12 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
                              glyph:@"否则" color:[UIColor colorWithRed:0.55 green:0.36 blue:0.90 alpha:1.0]
                                  y:y width:w depth:depth branchKey:@"fail"];
 
-            line.frame = CGRectMake(indent + 8, top, 2, MAX(0.0, y - top - 10));
+            line.frame = CGRectMake(indent + 10, top, 2, MAX(0.0, y - top - 10));
         }
+    }
+
+    if ([steps isKindOfClass:[NSMutableArray class]]) {
+        objc_setAssociatedObject(steps, &kACRectsKey, rects, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return y;
 }
@@ -1700,6 +1731,146 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 
     (void)key;
     return [self renderSteps:branch depth:depth + 1 y:y width:w];
+}
+
+
+#pragma mark 拖动排序 / 左滑删除
+
+- (void)dragGhostToY:(CGFloat)py
+{
+    NSArray *rects = objc_getAssociatedObject(_dragArr, &kACRectsKey);
+    CGFloat y = py - _dragGrab;
+    CGFloat lineY;
+    NSInteger slot = 0;
+
+    _dragGhost.center = CGPointMake(_dragGhost.center.x, y);
+
+    if ([rects isKindOfClass:[NSArray class]] && rects.count > 0) {
+        NSUInteger k;
+
+        for (k = 0; k < rects.count; k++) {
+            CGRect r = [(NSValue *)rects[k] CGRectValue];
+
+            if (y > CGRectGetMidY(r)) slot = (NSInteger)k + 1;
+        }
+
+        if (slot <= 0) {
+            lineY = CGRectGetMinY([(NSValue *)rects[0] CGRectValue]) - 3;
+        } else if (slot >= (NSInteger)rects.count) {
+            lineY = CGRectGetMaxY([(NSValue *)rects[rects.count - 1] CGRectValue]) - 2;
+        } else {
+            lineY = CGRectGetMinY([(NSValue *)rects[(NSUInteger)slot] CGRectValue]) - 3;
+        }
+
+        _dragTo = slot;
+        _dragLine.frame = CGRectMake(_dragLine.frame.origin.x, lineY,
+                                     _dragLine.frame.size.width, 3);
+        _dragLine.hidden = NO;
+    }
+}
+
+- (void)onCardLongPress:(UILongPressGestureRecognizer *)g
+{
+    UIView *card = g.view;
+    NSMutableArray *arr = objc_getAssociatedObject(card, "arr");
+    NSNumber *idx = objc_getAssociatedObject(card, "idx");
+    CGPoint p = [g locationInView:_holder];
+
+    if (![arr isKindOfClass:[NSMutableArray class]]) return;
+    if (![idx isKindOfClass:[NSNumber class]]) return;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        UIView *snap = [card snapshotViewAfterScreenUpdates:NO];
+
+        _dragArr = arr;
+        _dragCard = card;
+        _dragFrom = idx.integerValue;
+        _dragTo = _dragFrom;
+        _dragGrab = p.y - CGRectGetMidY(card.frame);
+        _scroll.scrollEnabled = NO;
+
+        _dragGhost = [[UIView alloc] initWithFrame:card.frame];
+        _dragGhost.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        _dragGhost.layer.cornerRadius = 16;
+        _dragGhost.layer.masksToBounds = YES;
+        _dragGhost.layer.borderWidth = 1.0;
+        _dragGhost.layer.borderColor = ACCyan().CGColor;
+        _dragGhost.alpha = 0.97;
+        _dragGhost.userInteractionEnabled = NO;
+        if (snap) {
+            snap.frame = _dragGhost.bounds;
+            snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [_dragGhost addSubview:snap];
+        }
+        [_holder addSubview:_dragGhost];
+
+        _dragLine = [[UIView alloc] initWithFrame:CGRectMake(card.frame.origin.x, 0,
+                                                             card.frame.size.width, 3)];
+        _dragLine.backgroundColor = ACCyan();
+        _dragLine.layer.cornerRadius = 1.5;
+        _dragLine.hidden = YES;
+        _dragLine.userInteractionEnabled = NO;
+        [_holder addSubview:_dragLine];
+
+        card.alpha = 0.20;
+        [self setHUD:@"拖到目标位置松手，即可调整顺序"];
+    } else if (g.state == UIGestureRecognizerStateChanged) {
+        [self dragGhostToY:p.y];
+    } else {
+        if (_dragArr && _dragCard) {
+            if (_dragTo != _dragFrom) {
+                id obj = _dragArr[(NSUInteger)_dragFrom];
+                NSInteger ins = (_dragTo > _dragFrom) ? (_dragTo - 1) : _dragTo;
+
+                [_dragArr removeObjectAtIndex:(NSUInteger)_dragFrom];
+                ins = MAX(0, MIN(ins, (NSInteger)_dragArr.count));
+                [_dragArr insertObject:obj atIndex:(NSUInteger)ins];
+                ACSaveScript();
+                [self setHUD:@"顺序已调整"];
+            } else {
+                [self setHUD:@"位置未变"];
+            }
+            _dragCard.alpha = 1.0;
+        }
+
+        [_dragGhost removeFromSuperview];
+        [_dragLine removeFromSuperview];
+        _dragGhost = nil;
+        _dragLine = nil;
+        _dragCard = nil;
+        _dragArr = nil;
+        _scroll.scrollEnabled = YES;
+        [self refreshList];
+    }
+}
+
+/* 左滑删除这一条 */
+- (void)onSwipeDelete:(UISwipeGestureRecognizer *)g
+{
+    UIView *card = g.view;
+    NSMutableArray *arr = objc_getAssociatedObject(card, "arr");
+    NSNumber *idx = objc_getAssociatedObject(card, "idx");
+    NSInteger i;
+
+    if (![arr isKindOfClass:[NSMutableArray class]]) return;
+    if (![idx isKindOfClass:[NSNumber class]]) return;
+
+    i = idx.integerValue;
+    if (i < 0 || i >= (NSInteger)arr.count) return;
+
+    {
+        __weak UIView *wc = card;
+
+        [UIView animateWithDuration:0.16 animations:^{
+            wc.alpha = 0.0;
+            wc.transform = CGAffineTransformMakeTranslation(-40, 0);
+        } completion:^(BOOL done) {
+            [arr removeObjectAtIndex:(NSUInteger)i];
+            ACSaveScript();
+            [self refreshList];
+            [self setHUD:@"已删除该动作"];
+        }];
+    }
 }
 
 #pragma mark 行的交互
@@ -2947,17 +3118,18 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"    也能从「文件」里选 .eyac 导进来\n"
     @"9. 「▶」开始运行，整条跑完自动循环\n"
     @"10. 双指捏合缩放面板，按住标题栏可拖动位置\n"
-    @"11. 设置 →「按键位置」，四个按键可换到上 / 左 / 右";
+    @"11. 设置 →「按键位置」，四个按键可换到上 / 左 / 右\n"
+    @"12. 长按卡片可上下拖动排序，向左滑一条就是删除";
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"使用说明" height:432];
+    card = [self sheetCard:@"使用说明" height:452];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
-    t.frame = CGRectMake(18, 52, w - 36, 306);
+    t.frame = CGRectMake(18, 52, w - 36, 324);
     [card addSubview:t];
 
-    [self sheetRow:card y:370 width:w
+    [self sheetRow:card y:388 width:w
              title:@"知道了" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -2968,7 +3140,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"添加动作" height:328];
+    card = [self sheetCard:@"添加动作" height:264];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -2982,12 +3154,6 @@ static BOOL ACLoadConfigFile(NSString *path)
                    sub:@"在屏幕上点一下，记录这个坐标"
                  color:[ACBlue() colorWithAlphaComponent:0.85]
                  block:^{ [self addTap]; }];
-
-    y = [self sheetRow:card y:y width:w
-                 title:@"等待"
-                   sub:@"停顿若干毫秒再继续"
-                 color:[ACOrange() colorWithAlphaComponent:0.85]
-                 block:^{ [self addWait]; }];
 
     y = [self sheetRow:card y:y width:w
                  title:@"提示"
