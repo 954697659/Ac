@@ -16,6 +16,8 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import <dlfcn.h>
 #import <unistd.h>
 #import <stdlib.h>
 #import <math.h>
@@ -42,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"5.9";
+static NSString * const kACVersion     = @"6.2";
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -308,7 +310,7 @@ static NSString *ACDurText(double d)
    2) 合成触摸直接投递给命中视图
    3) 再往父视图投一次
    返回一句诊断，便于排查。 */
-static NSString *ACInjectTapAt(CGPoint p)
+static NSString *ACInjectTapAt(CGPoint p, int holdMs)
 {
     UIWindow *win = ACKeyWindow();
     UIView *hit;
@@ -337,6 +339,7 @@ static NSString *ACInjectTapAt(CGPoint p)
     if (ctrl) {
         @try {
             [ctrl sendActionsForControlEvents:UIControlEventTouchDown];
+            if (holdMs > 0) usleep((useconds_t)holdMs * 1000);
             [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
         } @catch (NSException *e) { }
         [diag appendFormat:@" → 已派发 %@", NSStringFromClass([ctrl class])];
@@ -362,7 +365,7 @@ static NSString *ACInjectTapAt(CGPoint p)
 
     @try { [hit touchesBegan:tset withEvent:ev]; } @catch (NSException *e) { }
 
-    usleep(35 * 1000);
+    usleep((useconds_t)(holdMs > 0 ? holdMs : 35) * 1000);
 
     ACSetKey(t, @"phase", @(UITouchPhaseEnded));
     @try { [hit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
@@ -381,7 +384,7 @@ static NSString *ACInjectTapAt(CGPoint p)
 static void ACDoClick(CGPoint p)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        (void)ACInjectTapAt(p);
+        (void)ACInjectTapAt(p, 30);
     });
 }
 
@@ -414,6 +417,9 @@ static NSMutableDictionary *ACNewStep(NSString *type)
     } else if ([type isEqualToString:@"tap"]) {
         d[@"x"] = @0;
         d[@"y"] = @0;
+        d[@"note"] = @"";
+        d[@"dur"] = @(30);
+        d[@"times"] = @(1);
     } else if ([type isEqualToString:@"wait"]) {
         d[@"ms"] = @500;
     } else if ([type isEqualToString:@"text"]) {
@@ -510,9 +516,33 @@ static BOOL ACExecSteps(NSArray *steps, int depth);
 static void ACExecTap(NSDictionary *step)
 {
     CGPoint p = CGPointMake([step[@"x"] doubleValue], [step[@"y"] doubleValue]);
+    NSInteger times = [step[@"times"] integerValue];
+    double durMs = [step[@"dur"] doubleValue];
+    int hold;
 
     p = ACScalePointForStep(step, p);
-    ACDoClick(p);
+
+    if (times < 1) times = 1;
+    if (times > 999) times = 999;
+    if (durMs <= 0) durMs = 30;
+    hold = (int)durMs;
+    if (hold < 1) hold = 1;
+    if (hold > 600) hold = 600;
+
+    {
+        NSInteger k;
+
+        for (k = 0; k < times; k++) {
+            if (!gRunning) return;
+
+            /* 同步注入，保证多次点击之间顺序不错乱 */
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                (void)ACInjectTapAt(p, hold);
+            });
+
+            if (k + 1 < times && !ACWait(MAX(20, hold))) return;
+        }
+    }
 }
 
 static BOOL ACExecFind(NSDictionary *step, int depth)
@@ -723,6 +753,8 @@ static BOOL gAllowWindowKey = NO;
     CGRect         _pickRect;
     CGPoint        _dragStart;
     BOOL           _panelOpen;
+    id              _volSession;
+    CGFloat         _volLast;
     UIView         *_openSwipeCard;
     NSMutableArray *_dragArr;
     UIView         *_dragCard;
@@ -766,6 +798,7 @@ static BOOL gAllowWindowKey = NO;
     [self buildBall];
     [self buildPanel];
     [self refreshList];
+    [self volumeKeys:[self volKeysOn]];
 
     NSLog(@"[AutoClicker] 已加载");
 }
@@ -958,7 +991,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     g.endPoint = CGPointMake(0.85, 1.0);
     [v.layer addSublayer:g];
 
-    l = [self label:txt size:12.5 color:[UIColor whiteColor] bold:YES];
+    l = [self label:txt size:MAX(8.0, f.size.width * 0.33) color:[UIColor whiteColor] bold:YES];
     l.textAlignment = NSTextAlignmentCenter;
     l.frame = CGRectMake(0, 0, f.size.width, f.size.height);
     l.userInteractionEnabled = NO;
@@ -1511,8 +1544,16 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 {
     NSString *type = step[@"type"];
 
-    if ([type isEqualToString:@"find"]) return @"识图动作";
-    if ([type isEqualToString:@"tap"])  return @"点击动作";
+    if ([type isEqualToString:@"find"]) {
+        NSString *note = step[@"note"];
+        if ([note isKindOfClass:[NSString class]] && note.length > 0) return note;
+        return @"识图动作";
+    }
+    if ([type isEqualToString:@"tap"]) {
+        NSString *note = step[@"note"];
+        if ([note isKindOfClass:[NSString class]] && note.length > 0) return note;
+        return @"点击动作";
+    }
     if ([type isEqualToString:@"text"]) return @"提示";
     return @"等待动作";
 }
@@ -1531,8 +1572,13 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
                 has ? @"已选图" : @"未选图"];
     }
     if ([type isEqualToString:@"tap"]) {
-        return [NSString stringWithFormat:@"坐标 (%.0f, %.0f)",
-                [step[@"x"] doubleValue], [step[@"y"] doubleValue]];
+        double dur = step[@"dur"] ? [step[@"dur"] doubleValue] : 30;
+        NSInteger times = step[@"times"] ? [step[@"times"] integerValue] : 1;
+
+        if (dur <= 0) dur = 30;
+        if (times < 1) times = 1;
+        return [NSString stringWithFormat:@"按下 %.0fms · %ld 次 · (%.0f, %.0f)",
+                dur, (long)times, [step[@"x"] doubleValue], [step[@"y"] doubleValue]];
     }
     if ([type isEqualToString:@"text"]) {
         NSString *t = step[@"text"];
@@ -1587,7 +1633,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         UILabel *arrow;
         CGFloat indent;
         CGFloat cardW;
-        CGFloat cardH = 62;
+        CGFloat cardH = 52;
         CGFloat yAfter;
 
         if (![step isKindOfClass:[NSDictionary class]]) continue;
@@ -1596,7 +1642,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         indent = 10 + depth * 18.0;
         cardW = w - indent - 10;
 
-        card = [self glassCard:CGRectMake(indent, y, cardW, cardH) radius:14
+        card = [self glassCard:CGRectMake(indent, y, cardW, cardH) radius:12
                           tint:[self colorForType:type]];
         if (_deleteMode) {
             card.backgroundColor = [UIColor colorWithRed:0.55 green:0.16 blue:0.16 alpha:0.50];
@@ -1609,9 +1655,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         {
             UIButton *del = [UIButton buttonWithType:UIButtonTypeCustom];
 
-            del.frame = CGRectMake(indent + cardW - 78, y, 78, cardH);
+            del.frame = CGRectMake(indent + cardW - 70, y, 70, cardH);
             del.backgroundColor = [UIColor colorWithRed:0.80 green:0.21 blue:0.24 alpha:0.96];
-            del.layer.cornerRadius = 14;
+            del.layer.cornerRadius = 12;
             [del setTitle:@"删除" forState:UIControlStateNormal];
             [del setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
             del.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
@@ -1625,23 +1671,23 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
             objc_setAssociatedObject(card, "delBtn", del, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
-        dot = [self gradBadge:CGRectMake(11, (cardH - 34) / 2.0, 34, 34)
+        dot = [self gradBadge:CGRectMake(9, (cardH - 28) / 2.0, 28, 28)
                          text:[self badgeForType:type]
                         color:[self colorForType:type]];
         [card addSubview:dot];
 
-        head = [self label:[self headingForStep:step] size:13.5 color:[UIColor whiteColor] bold:YES];
-        head.frame = CGRectMake(54, 11, cardW - 84, 18);
+        head = [self label:[self headingForStep:step] size:12.5 color:[UIColor whiteColor] bold:YES];
+        head.frame = CGRectMake(45, 8, cardW - 68, 17);
         head.userInteractionEnabled = NO;
         [card addSubview:head];
 
-        detail = [self label:[self detailForStep:step] size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
-        detail.frame = CGRectMake(54, 30, cardW - 84, 15);
+        detail = [self label:[self detailForStep:step] size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+        detail.frame = CGRectMake(45, 25, cardW - 68, 14);
         detail.userInteractionEnabled = NO;
         [card addSubview:detail];
 
-        arrow = [self label:@"›" size:16 color:[UIColor colorWithWhite:1.0 alpha:0.20] bold:NO];
-        arrow.frame = CGRectMake(cardW - 20, 19, 10, 20);
+        arrow = [self label:@"›" size:14 color:[UIColor colorWithWhite:1.0 alpha:0.18] bold:NO];
+        arrow.frame = CGRectMake(cardW - 17, 15, 10, 18);
         arrow.userInteractionEnabled = NO;
         [card addSubview:arrow];
 
@@ -1678,8 +1724,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
             }
         }
 
-        y += cardH + 6;
-        yAfter = y - 3;
+        y += cardH + 5;
+        yAfter = y - 2;
 
         if ([type isEqualToString:@"find"]) {
             UIView *line;
@@ -1922,7 +1968,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     _openSwipeCard = card;
     b.alpha = 1.0;
     [UIView animateWithDuration:0.18 animations:^{
-        card.transform = CGAffineTransformMakeTranslation(-76, 0);
+        card.transform = CGAffineTransformMakeTranslation(-68, 0);
     }];
     [self setHUD:@"点「删除」才会删，点卡片可取消"];
 }
@@ -2228,6 +2274,75 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     return vc;
 }
 
+- (void)askNote:(NSMutableDictionary *)step isFind:(BOOL)isFind
+{
+    UIAlertController *al;
+    UIWindow *appWin;
+    UIViewController *host;
+    __block UITextField *field = nil;
+
+    if (!self.window) return;
+
+    al = [UIAlertController alertControllerWithTitle:@"备注"
+                                             message:@"给这一步起个名字，列表里就直接显示它"
+                                      preferredStyle:UIAlertControllerStyleAlert];
+    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        NSString *n = step[@"note"];
+        tf.text = ([n isKindOfClass:[NSString class]] ? n : @"");
+        tf.placeholder = @"例如：点登录";
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        tf.returnKeyType = UIReturnKeyDone;
+        field = tf;
+    }];
+
+    [al addAction:[UIAlertAction actionWithTitle:@"取消"
+                                          style:UIAlertActionStyleCancel
+                                        handler:^(UIAlertAction *a) {
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (isFind) [self editFind:step]; else [self editTap:step];
+        });
+    }]];
+    [al addAction:[UIAlertAction actionWithTitle:@"确定"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        step[@"note"] = (field.text ?: @"");
+        ACSaveScript();
+        [self refreshList];
+
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (isFind) [self editFind:step]; else [self editTap:step];
+        });
+    }]];
+
+    appWin = [self appKeyWindow];
+
+    gAllowWindowKey = YES;
+    [self.window makeKeyWindow];
+
+    host = self.window.rootViewController;
+    if (host) host = [self topVC:host];
+
+    if (!host) {
+        gAllowWindowKey = NO;
+        [self setHUD:@"拿不到窗口，键盘无法弹出"];
+        return;
+    }
+
+    @try {
+        [host presentViewController:al animated:YES completion:nil];
+    } @catch (NSException *e) {
+        gAllowWindowKey = NO;
+        [self setHUD:@"键盘不可用"];
+    }
+}
+
 - (void)askText:(NSMutableDictionary *)step
 {
     UIAlertController *al;
@@ -2390,67 +2505,189 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 - (void)editFind:(NSMutableDictionary *)step
 {
     UIView *card;
-    CGFloat w;
-    UILabel *val;
+    CGFloat w, iw, bw;
     UILabel *cap;
-    UIButton *minus;
-    UIButton *plus;
-    UIButton *clickBtn;
-    UIButton *reimg;
-    UIButton *test;
-    UIButton *done;
-    UILabel *res;
+    UILabel *val;
+    UILabel *pickCap;
+    UIButton *b;
+    UIButton *close;
+    NSArray *presets = @[@0.70, @0.75, @0.80, @0.85, @0.90];
+    NSString *img = step[@"image"];
+    BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
+    NSUInteger i;
 
     _editingStep = step;
-    card = [self openEditor:@"识图动作" height:344];
+
+    card = [self openEditor:@"" height:612];
     w = card.frame.size.width;
+    iw = w - 36;
+
+    /* 标题 + 关闭 */
+    cap = [self label:@"识图动作" size:16 color:[UIColor whiteColor] bold:YES];
+    cap.frame = CGRectMake(18, 0, w - 70, 52);
+    [card addSubview:cap];
+
+    close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setTitle:@"✕" forState:UIControlStateNormal];
+    [close setTitleColor:[UIColor colorWithWhite:0.10 alpha:1.0] forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+    close.layer.cornerRadius = 16;
+    close.frame = CGRectMake(w - 48, 11, 32, 32);
+    [close addTarget:self action:@selector(onDone:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:close];
+
+    /* 备注 */
+    cap = [self label:@"备注" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, 60, iw, 16);
+    [card addSubview:cap];
+
+    {
+        NSString *n = step[@"note"];
+        UIButton *nb = [self mini:@"备注" action:@selector(onFindNote:)];
+
+        nb.frame = CGRectMake(18, 78, iw, 44);
+        nb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        nb.layer.cornerRadius = 10;
+        nb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        nb.titleEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 0);
+        nb.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
+        [nb setTitle:(([n isKindOfClass:[NSString class]] && n.length > 0) ? n : @"点击输入备注")
+            forState:UIControlStateNormal];
+        [nb setTitleColor:(([n isKindOfClass:[NSString class]] && n.length > 0)
+                           ? [UIColor whiteColor]
+                           : [UIColor colorWithWhite:1.0 alpha:0.35])
+                forState:UIControlStateNormal];
+        [card addSubview:nb];
+    }
+
+    /* 识别图像 */
+    cap = [self label:@"识别图像" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, 132, iw, 16);
+    [card addSubview:cap];
+
+    b = [self mini:@"截图选择识别图像" action:@selector(onFindPick:)];
+    b.frame = CGRectMake(18, 150, iw, 48);
+    b.backgroundColor = [UIColor colorWithRed:0.62 green:0.22 blue:0.80 alpha:0.22];
+    b.layer.cornerRadius = 12;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithRed:0.78 green:0.42 blue:0.98 alpha:0.85].CGColor;
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    [b setTitleColor:[UIColor colorWithRed:0.85 green:0.58 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    [card addSubview:b];
+
+    /* 预览框 */
+    {
+        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(18, 208, iw, 148)];
+        UIImage *timg = has ? [UIImage imageWithContentsOfFile:
+                               [ACDir() stringByAppendingPathComponent:img]] : nil;
+
+        box.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+        box.layer.cornerRadius = 10;
+        box.layer.borderWidth = 1.0;
+        box.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+        box.layer.masksToBounds = YES;
+        [card addSubview:box];
+
+        if (timg) {
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(8, 8, iw - 16, 132)];
+            iv.image = timg;
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            [box addSubview:iv];
+
+            pickCap = [self label:[NSString stringWithFormat:@"已选择 · %.0f×%.0f",
+                                   timg.size.width, timg.size.height]
+                             size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
+        } else {
+            pickCap = [self label:@"未选择" size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+        }
+        pickCap.textAlignment = NSTextAlignmentCenter;
+        pickCap.frame = CGRectMake(18, 360, iw, 15);
+        [card addSubview:pickCap];
+    }
+
+    /* 阈值 */
+    cap = [self label:@"匹配阈值 · 越高越严格" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, 384, 170, 15);
+    [card addSubview:cap];
 
     val = [self label:[NSString stringWithFormat:@"%.2f", [step[@"thresh"] doubleValue]]
-                size:24 color:[UIColor whiteColor] bold:YES];
-    val.textAlignment = NSTextAlignmentCenter;
-    val.frame = CGRectMake((w - 120) / 2, 46, 120, 32);
+                size:13 color:ACCyan() bold:YES];
+    val.textAlignment = NSTextAlignmentRight;
+    val.frame = CGRectMake(w - 100, 383, 82, 16);
     val.tag = 101;
     [card addSubview:val];
 
-    cap = [self label:@"匹配阈值 · 越高越严格" size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.5] bold:NO];
+    bw = (iw - 4 * 5) / 5.0;
+    for (i = 0; i < presets.count; i++) {
+        b = [self mini:[NSString stringWithFormat:@"%@", presets[i]]
+                action:@selector(onFindThreshPreset:)];
+        b.tag = (NSInteger)([presets[i] doubleValue] * 100);
+        b.frame = CGRectMake(18 + i * (bw + 5), 404, bw, 30);
+        if (fabs([step[@"thresh"] doubleValue] - [presets[i] doubleValue]) < 0.005) {
+            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
+        }
+        [card addSubview:b];
+    }
+
+    /* 命中后点击 */
+    b = [self mini:([step[@"click"] boolValue] ? @"命中后：点击图像 ✓" : @"命中后：只识别不点击")
+           action:@selector(onFindToggleClick:)];
+    b.frame = CGRectMake(18, 444, iw, 38);
+    b.tag = 102;
+    [card addSubview:b];
+
+    /* 测一次 */
+    b = [self mini:@"判断是否命中（测一次）" action:@selector(onFindTest:)];
+    b.frame = CGRectMake(18, 490, iw, 38);
+    b.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
+    [card addSubview:b];
+
+    cap = [self label:@"点上面按钮，对当前画面测一次"
+                size:10 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(0, 80, w, 14);
+    cap.frame = CGRectMake(18, 534, iw, 15);
+    cap.tag = 104;
     [card addSubview:cap];
 
-    minus = [self mini:@"− 0.01" action:@selector(onFindMinus:)];
-    minus.frame = CGRectMake(18, 100, 76, 34);
-    [card addSubview:minus];
+    /* 取消 / 确定 */
+    bw = (iw - 10) / 2.0;
+    b = [self mini:@"取消" action:@selector(onDone:)];
+    b.frame = CGRectMake(18, 558, bw, 42);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    [card addSubview:b];
 
-    plus = [self mini:@"+ 0.01" action:@selector(onFindPlus:)];
-    plus.frame = CGRectMake(w - 94, 100, 76, 34);
-    [card addSubview:plus];
+    b = [self mini:@"确定" action:@selector(onDone:)];
+    b.frame = CGRectMake(28 + bw, 558, bw, 42);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.26];
+    [card addSubview:b];
+}
 
-    clickBtn = [self mini:([step[@"click"] boolValue] ? @"命中后：点击图像 ✓" : @"命中后：只识别不点击")
-                  action:@selector(onFindToggleClick:)];
-    clickBtn.frame = CGRectMake(18, 146, w - 36, 36);
-    clickBtn.tag = 102;
-    [card addSubview:clickBtn];
+- (void)onFindNote:(UIButton *)sender
+{
+    if (!_editingStep) return;
+    [self askNote:_editingStep isFind:YES];
+}
 
-    reimg = [self mini:@"重新框选图片" action:@selector(onFindRepick:)];
-    reimg.frame = CGRectMake(18, 190, w - 36, 36);
-    [card addSubview:reimg];
+- (void)onFindPick:(UIButton *)sender
+{
+    [self onFindRepick:sender];
+}
 
-    test = [self mini:@"判断是否命中（测一次）" action:@selector(onFindTest:)];
-    test.frame = CGRectMake(18, 232, w - 36, 36);
-    test.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
-    [card addSubview:test];
+- (void)onFindThreshPreset:(UIButton *)sender
+{
+    double v = sender.tag / 100.0;
+    UILabel *l;
 
-    res = [self label:@"点上面按钮，对当前画面测一次"
-                size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.5] bold:NO];
-    res.textAlignment = NSTextAlignmentCenter;
-    res.frame = CGRectMake(10, 272, w - 20, 16);
-    res.tag = 104;
-    [card addSubview:res];
+    if (!_editingStep) return;
+    _editingStep[@"thresh"] = @(v);
+    ACSaveScript();
 
-    done = [self mini:@"完成" action:@selector(onDone:)];
-    done.frame = CGRectMake(18, 296, w - 36, 34);
-    done.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
-    [card addSubview:done];
+    l = (UILabel *)[self.window.rootViewController.view viewWithTag:101];
+    l.text = [NSString stringWithFormat:@"%.2f", v];
+
+    [self refreshList];
+    [self editFind:_editingStep];
 }
 
 - (void)onDone:(UIButton *)sender
@@ -2525,6 +2762,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
             ACSaveScript();
             [self refreshList];
             [self setHUD:@"图片已更新"];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self editFind:step]; });
         } else {
             [self setHUD:@"模板保存失败"];
         }
@@ -2598,7 +2837,128 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 
 - (void)editTap:(NSMutableDictionary *)step
 {
+    UIView *card;
+    CGFloat w, iw, bw;
+    UILabel *cap;
+    UILabel *val;
+    UILabel *pos;
+    UIButton *b;
+    NSArray *durs = @[@10, @30, @50, @100];
+    NSArray *runs = @[@1, @2, @5, @10];
+    NSUInteger i;
+    double dur;
+
+    _editingStep = step;
+
+    card = [self openEditor:@"点击动作" height:368];
+    w = card.frame.size.width;
+    iw = w - 36;
+
+    dur = [step[@"dur"] doubleValue];
+    if (dur <= 0) dur = 30;
+
+    /* 备注 */
+    {
+        UIButton *nb = [self mini:@"备注" action:@selector(onTapNote:)];
+        NSString *n = step[@"note"];
+
+        nb.frame = CGRectMake(18, 50, iw, 42);
+        nb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        nb.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        [nb setTitle:(([n isKindOfClass:[NSString class]] && n.length > 0) ? n : @"备注（点这里填写）")
+            forState:UIControlStateNormal];
+        nb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        nb.titleEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 0);
+        [card addSubview:nb];
+    }
+
+    pos = [self label:[NSString stringWithFormat:@"坐标 (%.0f, %.0f)",
+                       [step[@"x"] doubleValue], [step[@"y"] doubleValue]]
+                 size:10 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
+    pos.textAlignment = NSTextAlignmentCenter;
+    pos.frame = CGRectMake(18, 96, iw, 14);
+    [card addSubview:pos];
+
+    /* 按下时长 */
+    cap = [self label:@"按下时长" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.60] bold:NO];
+    cap.frame = CGRectMake(18, 120, 90, 16);
+    [card addSubview:cap];
+
+    val = [self label:[NSString stringWithFormat:@"%.0f ms", dur]
+                 size:12.5 color:ACCyan() bold:YES];
+    val.textAlignment = NSTextAlignmentRight;
+    val.frame = CGRectMake(w - 130, 119, 112, 17);
+    [card addSubview:val];
+
+    bw = (iw - 3 * 6) / 4.0;
+    for (i = 0; i < durs.count; i++) {
+        b = [self mini:[NSString stringWithFormat:@"%@ms", durs[i]]
+                action:@selector(onTapDurPreset:)];
+        b.tag = [durs[i] integerValue];
+        b.frame = CGRectMake(18 + i * (bw + 6), 142, bw, 32);
+        if ((NSInteger)dur == [durs[i] integerValue]) {
+            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
+        }
+        [card addSubview:b];
+    }
+
+    /* 执行次数 */
+    cap = [self label:@"执行次数" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.60] bold:NO];
+    cap.frame = CGRectMake(18, 186, 90, 16);
+    [card addSubview:cap];
+
+    val = [self label:[NSString stringWithFormat:@"%ld 次",
+                       (long)MAX(1, [step[@"times"] integerValue])]
+                 size:12.5 color:ACCyan() bold:YES];
+    val.textAlignment = NSTextAlignmentRight;
+    val.frame = CGRectMake(w - 130, 185, 112, 17);
+    [card addSubview:val];
+
+    for (i = 0; i < runs.count; i++) {
+        b = [self mini:[NSString stringWithFormat:@"%@", runs[i]]
+                action:@selector(onTapTimesPreset:)];
+        b.tag = [runs[i] integerValue];
+        b.frame = CGRectMake(18 + i * (bw + 6), 208, bw, 32);
+        if ([step[@"times"] integerValue] == [runs[i] integerValue]) {
+            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
+        }
+        [card addSubview:b];
+    }
+
+    b = [self mini:@"重新取点（改坐标）" action:@selector(onTapPickAgain:)];
+    b.frame = CGRectMake(18, 256, iw, 36);
+    [card addSubview:b];
+
+    b = [self mini:@"完成" action:@selector(onDone:)];
+    b.frame = CGRectMake(18, 300, iw, 36);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
+    [card addSubview:b];
+}
+
+- (void)onTapDurPreset:(UIButton *)sender
+{
+    if (!_editingStep) return;
+    _editingStep[@"dur"] = @(sender.tag);
+    ACSaveScript();
+    [self editTap:_editingStep];
+}
+
+- (void)onTapTimesPreset:(UIButton *)sender
+{
+    if (!_editingStep) return;
+    _editingStep[@"times"] = @(sender.tag);
+    ACSaveScript();
+    [self editTap:_editingStep];
+}
+
+- (void)onTapPickAgain:(UIButton *)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
     [self closeEditors];
+    _editingStep = nil;
+
     [self pickPointThen:^(CGPoint p) {
         step[@"x"] = @(p.x);
         step[@"y"] = @(p.y);
@@ -2607,6 +2967,12 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         [self refreshList];
         [self setHUD:[NSString stringWithFormat:@"已改为 (%.0f,%.0f)", p.x, p.y]];
     }];
+}
+
+- (void)onTapNote:(UIButton *)sender
+{
+    if (!_editingStep) return;
+    [self askNote:_editingStep isFind:NO];
 }
 
 - (void)editWait:(NSMutableDictionary *)step
@@ -3116,7 +3482,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"设置" height:534];
+    card = [self sheetCard:@"设置" height:602];
 
     /* 欢迎卡片 */
     info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, w - 24, 152)];
@@ -3156,6 +3522,17 @@ static BOOL ACLoadConfigFile(NSString *path)
                    sub:[self dockDesc]
                  color:[UIColor colorWithWhite:1.0 alpha:0.07]
                  block:^{ [self showDockPos]; }];
+
+    y = [self sheetRow:card y:y width:w
+                 title:@"快捷键"
+                   sub:([self volKeysOn] ? @"已开启：音量+ 运行 · 音量− 停止"
+                                          : @"音量+ 开始运行 · 音量− 停止（点击开启）")
+                 color:[UIColor colorWithWhite:1.0 alpha:0.07]
+                 block:^{
+                     [self setVolumeKeys:![self volKeysOn]];
+                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                                    dispatch_get_main_queue(), ^{ [self onSettings]; });
+                 }];
 
     y = [self sheetRow:card y:y width:w
                  title:@"联系作者"
@@ -3213,17 +3590,18 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"9. 「▶」开始运行，整条跑完自动循环\n"
     @"10. 双指捏合缩放面板（25%~100%），按住标题栏可拖动位置\n"
     @"11. 设置 →「按键位置」，四个按键可换到上 / 左 / 右\n"
-    @"12. 长按卡片可上下拖动排序，向左滑一条就是删除";
+    @"12. 长按卡片可拖动排序；左滑露出「删除」，点它才删\n"
+    @"13. 设置 →「快捷键」：音量+ 开始运行、音量− 停止";
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"使用说明" height:452];
+    card = [self sheetCard:@"使用说明" height:472];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
-    t.frame = CGRectMake(18, 52, w - 36, 324);
+    t.frame = CGRectMake(18, 52, w - 36, 342);
     [card addSubview:t];
 
-    [self sheetRow:card y:388 width:w
+    [self sheetRow:card y:406 width:w
              title:@"知道了" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -4082,6 +4460,101 @@ static BOOL ACLoadConfigFile(NSString *path)
     _pickingRect = NO;
 
     if (done) done(r);
+}
+
+#pragma mark 音量键快捷键
+
+- (BOOL)volKeysOn
+{
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_vol_keys"];
+}
+
+/* 用 KVO 监听 AVAudioSession.outputVolume：不碰私有 API，
+   音量键按下时系统音量变化会推过来，用变大/变小判断是「+」还是「−」 */
+- (void)volumeKeys:(BOOL)on
+{
+    id session = nil;
+    Class cls;
+
+    if (on) {
+        if (_volSession) return;
+
+        cls = NSClassFromString(@"AVAudioSession");
+        if (!cls) {
+            dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
+            cls = NSClassFromString(@"AVAudioSession");
+        }
+        if (!cls) {
+            NSLog(@"[AutoClicker] 没有 AVAudioSession，快捷键不可用");
+            return;
+        }
+
+        session = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("sharedInstance"));
+        if (!session) return;
+
+        _volSession = session;
+        _volLast = [[session valueForKey:@"outputVolume"] floatValue];
+        [session addObserver:self forKeyPath:@"outputVolume"
+                     options:NSKeyValueObservingOptionNew context:NULL];
+        NSLog(@"[AutoClicker] 音量键快捷键已开启");
+    } else if (_volSession) {
+        @try {
+            [_volSession removeObserver:self forKeyPath:@"outputVolume"];
+        } @catch (NSException *e) {
+        }
+        _volSession = nil;
+        NSLog(@"[AutoClicker] 音量键快捷键已关闭");
+    }
+}
+
+- (void)setVolumeKeys:(BOOL)on
+{
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"AC_vol_keys"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+
+    [self volumeKeys:on];
+    [self setHUD:(on ? @"快捷键已开启：音量+ 运行，音量− 停止"
+                     : @"快捷键已关闭")];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context
+{
+    CGFloat v;
+
+    if (![keyPath isEqualToString:@"outputVolume"]) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+
+    v = [[object valueForKey:@"outputVolume"] floatValue];
+    if (v > _volLast + 0.001) {
+        _volLast = v;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self onVolumeKey:YES]; });
+    } else if (v < _volLast - 0.001) {
+        _volLast = v;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self onVolumeKey:NO]; });
+    }
+}
+
+- (void)onVolumeKey:(BOOL)up
+{
+    if (![self volKeysOn]) return;
+    if (_pickingRect || _mask) return;   /* 正在框选就别抢按键 */
+
+    if (up) {
+        if (gRunning) {
+            [self setHUD:@"音量+：已经在运行了"];
+            return;
+        }
+        [self onRun];
+    } else {
+        if (!gRunning) {
+            [self setHUD:@"音量−：当前没有在运行"];
+            return;
+        }
+        [self stopIfRunning];
+    }
 }
 
 #pragma mark 运行
