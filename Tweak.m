@@ -5733,7 +5733,7 @@ static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *ms
     Class libCls, reqCls;
     id pl, creation;
     NSData *data;
-    SEL addSel;
+    SEL addSel, selChanges;
     void (*addFn)(id, SEL, NSInteger, NSData *, id);
     void (^change)(void);
     void (^finish)(BOOL, NSError *);
@@ -5780,13 +5780,19 @@ static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *ms
         });
     };
 
-    @try {
-        [pl performSelector:NSSelectorFromString(@"performChanges:completionHandler:")
-                 withObject:change withObject:finish];
-    } @catch (NSException *e) {
-        UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
-        if (done) done(YES, nil);
+    selChanges = NSSelectorFromString(@"performChanges:completionHandler:");
+    if ([pl respondsToSelector:selChanges]) {
+        void (*run)(id, SEL, void (^)(void), void (^)(BOOL, NSError *));
+
+        run = (void (*)(id, SEL, void (^)(void), void (^)(BOOL, NSError *)))[pl methodForSelector:selChanges];
+        if (run) {
+            run(pl, selChanges, change, finish);
+            return;
+        }
     }
+
+    UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+    if (done) done(YES, nil);
 }
 
 /* 存不进相册时的兜底：弹系统分享面板（微信 / 存到「文件」/ 拷贝），这条路不需要相册权限 */
@@ -5929,8 +5935,8 @@ static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *ms
 {
     if (i >= urls.count) {
         /* 只有微信深链才退到「纯启动微信」，网页链接失败就老老实实回来 */
-        id first = urls.firstObject;
-        if ([first isKindOfClass:[NSString class]] && [(NSString *)first hasPrefix:@"weixin://"]) {
+        NSString *firstURL = (urls.count > 0) ? (NSString *)urls[0] : nil;
+        if ([firstURL isKindOfClass:[NSString class]] && [firstURL hasPrefix:@"weixin://"]) {
             if (ACOpenAppByBundleID(@"com.tencent.xin")) return;
         }
         [self resumeAfterLeave];
