@@ -45,7 +45,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.33";
+static NSString * const kACVersion     = @"9.37";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -763,6 +763,7 @@ static BOOL gACBGTaskValid = NO;
 
 /* 打赏收款码，下载成功后存这里，打开微信时复制到剪贴板 / 存相册 */
 static UIImage *gRewardQR = nil;
+static NSTimer *gTopWatchdogTimer = nil;
 
 /* 打赏收款码图片地址，换码只改这里 */
 static NSString * const kACRewardQRURL = @"https://s41.ax1x.com/2026/12/10/pup9C6O.jpg";
@@ -816,6 +817,9 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)setup;
 - (void)reattachOverlay;
 - (void)openWeChatScan;
+- (void)stopTopWatchdog;
+- (void)prepareForLeave;
+- (void)resumeAfterLeave;
 - (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel;
 - (void)holdTapBegan:(UILongPressGestureRecognizer *)g;
 - (void)holdPickBegan:(UILongPressGestureRecognizer *)g;
@@ -954,6 +958,7 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)onAppReturn:(NSNotification *)n
 {
     [self endBackgroundTaskIfNeeded];
+    [self startTopWatchdog];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -975,6 +980,8 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 {
     UIApplication *app = [UIApplication sharedApplication];
 
+    [self stopTopWatchdog];
+
     if (gACBGTaskValid) return;
 
     gACBGTask = [app beginBackgroundTaskWithName:@"AutoClickerKeepAlive"
@@ -993,6 +1000,54 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 
     [[UIApplication sharedApplication] endBackgroundTask:gACBGTask];
     gACBGTaskValid = NO;
+}
+
+/* 跳去别的 App（微信 / 支付宝）之前先"减负"：
+   注入进程没有真后台，微信一起来内存就紧张，后台的宿主 App 很容易被系统直接回收，
+   表现就是回来时 App 重开、面板全没。这里把没必要的后台活动停掉、能重建的图释放掉。 */
+- (void)prepareForLeave
+{
+    /* 1. 先要到后台时间，别在微信启动那一刻就被挂起 */
+    [self onAppBackground:nil];
+
+    /* 2. 停看门狗：后台每秒顶窗口毫无意义，又会让系统把本进程当成活跃任务优先回收 */
+    [self stopTopWatchdog];
+
+    /* 3. 收掉长按连发的定时器 */
+    [self stopHoldTimers];
+
+    /* 4. 能重建的大图先放掉（正在框选时不动，避免把框选流程弄断） */
+    if (!_pickingRect) {
+        _pickShot = nil;
+        _pickPreview.image = nil;
+    }
+    [[NSURLCache sharedURLCache] removeAllCachedResponses];
+
+    /* 5. 面板先收起来，后台不参与渲染 */
+    if (_panel) {
+        _panel.hidden = YES;
+    }
+
+    /* 6. 兜底：1.5 秒后还在前台说明没跳出去（没装微信之类），把界面放回来 */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+        [self resumeAfterLeave];
+    });
+}
+
+/* 从别的 App 回来（或跳转失败）时把界面恢复 */
+- (void)resumeAfterLeave
+{
+    [self endBackgroundTaskIfNeeded];
+    [self startTopWatchdog];
+
+    if (_panelOpen && _panel) {
+        _panel.hidden = NO;
+        _panel.alpha = 1.0;
+        [self refreshList];
+    }
+    [self raiseOverlay];
 }
 
 /* 掉后台再回来时窗口／视图可能被系统收走，这里整块重建并恢复状态 */
@@ -1076,20 +1131,26 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 
 - (void)startTopWatchdog
 {
-    static NSTimer *timer = nil;
+    if (gTopWatchdogTimer) return;
 
-    if (timer) return;
-
-    timer = [NSTimer timerWithTimeInterval:1.0
-                                   repeats:YES
-                                     block:^(NSTimer *t) {
+    gTopWatchdogTimer = [NSTimer timerWithTimeInterval:1.0
+                                               repeats:YES
+                                                 block:^(NSTimer *t) {
         if (!self.window || !_ball || _ball.superview == nil) {
             [self reattachOverlay];
         } else {
             [self raiseOverlay];
         }
     }];
-    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+    [[NSRunLoop mainRunLoop] addTimer:gTopWatchdogTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopTopWatchdog
+{
+    if (!gTopWatchdogTimer) return;
+
+    [gTopWatchdogTimer invalidate];
+    gTopWatchdogTimer = nil;
 }
 
 - (BOOL)buildWindow
@@ -3523,7 +3584,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 {
     BOOL on = ![_editingStep[@"click"] boolValue];
     _editingStep[@"click"] = @(on);
-    [sender setTitle:(on ? @"命中后：点击图像 ✓" : @"命中后：只识别不点击")
+    [sender setTitle:(on ? @"命中后点击" : @"命中后不点")
             forState:UIControlStateNormal];
     ACSaveScript();
     [self refreshList];
@@ -4472,13 +4533,17 @@ static BOOL ACLoadConfigFile(NSString *path)
     b.backgroundColor = color ? color : [UIColor colorWithWhite:1.0 alpha:0.05];
     b.layer.cornerRadius = 12;
     b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
+    /* 有底色时描边跟着同色走，整行看起来才是一块色板而不是灰条套色 */
+    b.layer.borderColor = (color ? [color colorWithAlphaComponent:0.75]
+                                 : [UIColor colorWithWhite:1.0 alpha:0.05]).CGColor;
     [b addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
     if (block) objc_setAssociatedObject(b, "blk", block, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
     if (sub.length) {
         UILabel *l1 = [self label:title size:13 color:[UIColor whiteColor] bold:YES];
-        UILabel *l2 = [self label:sub size:9 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
+        UILabel *l2 = [self label:sub size:9
+                            color:[UIColor colorWithWhite:1.0 alpha:(color ? 0.80 : 0.45)]
+                             bold:NO];
 
         l1.frame = CGRectMake(14, 4, w - 54, 18);
         l1.userInteractionEnabled = NO;
@@ -4502,6 +4567,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     UIView *card, *info;
     UILabel *t, *d, *v;
+    CAGradientLayer *g;
     CGFloat w, y, iw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
@@ -4510,11 +4576,20 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     /* 欢迎卡：压到 86 高 */
     info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, iw, 86)];
-    info.backgroundColor = [ACBlue() colorWithAlphaComponent:0.10];
+    info.backgroundColor = [UIColor clearColor];
     info.layer.cornerRadius = 14;
     info.layer.borderWidth = 1.0;
-    info.layer.borderColor = [ACBlue() colorWithAlphaComponent:0.20].CGColor;
+    info.layer.borderColor = [ACBlue() colorWithAlphaComponent:0.38].CGColor;
     [card addSubview:info];
+
+    g = [CAGradientLayer layer];
+    g.frame = info.bounds;
+    g.colors = @[(id)[ACBlue() colorWithAlphaComponent:0.30].CGColor,
+                 (id)[ACPurple() colorWithAlphaComponent:0.22].CGColor];
+    g.startPoint = CGPointMake(0.0, 0.0);
+    g.endPoint = CGPointMake(1.0, 1.0);
+    g.cornerRadius = 14;
+    [info.layer insertSublayer:g atIndex:0];
 
     t = [self label:@"欢迎使用" size:13.5 color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentCenter;
@@ -4538,19 +4613,19 @@ static BOOL ACLoadConfigFile(NSString *path)
     y = [self setRowC:card y:y width:w
                 title:@"使用说明"
                   sub:@"识图 / 分支 / 运行 怎么用"
-                color:nil
+                color:[ACPurple() colorWithAlphaComponent:0.26]
                 block:^{ [self showHelp]; }];
 
     y = [self setRowC:card y:y width:w
                 title:@"联系作者"
                   sub:@"点击跳转 QQ，反馈问题"
-                color:nil
+                color:[ACOrange() colorWithAlphaComponent:0.24]
                 block:^{ [self openAuthor]; }];
 
     y = [self setRowC:card y:y width:w
                 title:@"打赏作者"
                   sub:@"请作者喝杯奶茶，微信扫码随意打赏"
-                color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.85]
+                color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.88]
                 block:^{ [self showReward]; }];
 
     y = [self setRowC:card y:y width:w
@@ -4561,7 +4636,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     [self setRowC:card y:y width:w
             title:@"完成" sub:nil
-            color:[UIColor colorWithWhite:1.0 alpha:0.20]
+            color:[ACGreen() colorWithAlphaComponent:0.88]
             block:^{ [self closeSheets]; }];
 }
 
@@ -4684,6 +4759,9 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     UIApplication *app = [UIApplication sharedApplication];
     NSString *p = gRewardQRPayload;
+
+    /* 跳出去之前先减负，避免宿主 App 在后台被系统回收导致回来重开 */
+    [self prepareForLeave];
     BOOL isWeChat = ([p hasPrefix:@"wxp://"] || [p hasPrefix:@"weixin://"]);
     BOOL isAlipay = ([p containsString:@"qr.alipay.com"] || [p hasPrefix:@"alipays://"]);
 
@@ -4712,7 +4790,12 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i
 {
-    if (i >= urls.count) return;
+    if (i >= urls.count) {
+        [self resumeAfterLeave];
+        return;
+    }
+
+    [self prepareForLeave];
 
     UIApplication *app = [UIApplication sharedApplication];
     NSURL *u = [NSURL URLWithString:urls[i]];
@@ -4862,35 +4945,45 @@ completionHandler:^(BOOL ok) {
     g.endPoint = CGPointMake(0.5, 1.0);
     [b.layer insertSublayer:g atIndex:0];
 
-    if (@available(iOS 13.0, *)) {
-        UIImage *img = [UIImage systemImageNamed:sym];
-
-        if (img) {
-            UIImageView *icon = [[UIImageView alloc] initWithImage:img];
-
-            icon.tintColor = color;
-            icon.contentMode = UIViewContentModeScaleAspectFit;
-            icon.frame = CGRectMake(14, (rowH - 20) / 2.0, 20, 20);
-            icon.userInteractionEnabled = NO;
-            [b addSubview:icon];
-        }
-    }
-
     l1 = [self label:title size:13.5 color:[UIColor whiteColor] bold:YES];
-    l1.frame = CGRectMake(46, 12, iw - 46 - 26, 17);
+    l1.textAlignment = NSTextAlignmentCenter;
     l1.userInteractionEnabled = NO;
     [b addSubview:l1];
 
     l2 = [self label:sub size:10 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    l2.frame = CGRectMake(46, 32, iw - 46 - 26, 14);
+    l2.textAlignment = NSTextAlignmentCenter;
     l2.userInteractionEnabled = NO;
     [b addSubview:l2];
 
-    arrow = [self label:@"›" size:15 color:[UIColor colorWithWhite:1.0 alpha:0.35] bold:NO];
-    arrow.textAlignment = NSTextAlignmentRight;
-    arrow.frame = CGRectMake(iw - 26, 20, 16, 20);
-    arrow.userInteractionEnabled = NO;
-    [b addSubview:arrow];
+    /* 图标 + 文字整体水平、垂直居中：先量出文字块宽度，再把整组摆到行正中 */
+    {
+        CGFloat maxTextW = iw - 76.0;
+        CGSize s1 = [l1 sizeThatFits:CGSizeMake(maxTextW, 17)];
+        CGSize s2 = [l2 sizeThatFits:CGSizeMake(maxTextW, 14)];
+        CGFloat textW = MIN(maxTextW, MAX(s1.width, s2.width) + 4.0);
+        CGFloat groupW = 20.0 + 9.0 + textW;
+        CGFloat x0 = floorf((iw - groupW) / 2.0);
+        CGFloat ty = floorf((rowH - 33.0) / 2.0);
+
+        l1.frame = CGRectMake(x0 + 29.0, ty, textW, 17);
+        l2.frame = CGRectMake(x0 + 29.0, ty + 19.0, textW, 14);
+
+        if (@available(iOS 13.0, *)) {
+            UIImage *img = [UIImage systemImageNamed:sym];
+
+            if (img) {
+                UIImageView *icon = [[UIImageView alloc] initWithImage:img];
+
+                icon.tintColor = color;
+                icon.contentMode = UIViewContentModeScaleAspectFit;
+                icon.frame = CGRectMake(x0, floorf((rowH - 20) / 2.0), 20, 20);
+                icon.userInteractionEnabled = NO;
+                [b addSubview:icon];
+            }
+        }
+    }
+
+    (void)arrow;
 
     [card addSubview:b];
 
@@ -4965,7 +5058,7 @@ completionHandler:^(BOOL ok) {
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 96, 242);
-    card = [self sheetCard:@"功能" height:292];
+    card = [self sheetCard:@"配置管理" height:278];
 
     /* sheetCard 自己按 264 建卡，这里统一压到 w，并把卡重新居中 */
     {
@@ -5003,28 +5096,26 @@ completionHandler:^(BOOL ok) {
         [card bringSubviewToFront:x];
     }
 
-    sec = [self label:@"配置管理" size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
-    sec.frame = CGRectMake(18, 54, w - 36, 13);
-    [card addSubview:sec];
+    (void)sec;
 
-    y = 70;
+    y = 56;
     y = [self funcRowS:card y:y width:w
                 title:@"配置管理"
-                  sub:@"查看、加载或删除已保存的配置"
+                  sub:@"查看、加载或删除配置"
                symbol:@"folder.fill"
                 color:[UIColor colorWithRed:0.32 green:0.78 blue:0.45 alpha:1.0]
                 block:^{ [self showConfigs:YES]; }];
 
     y = [self funcRowS:card y:y width:w
                 title:@"保存当前配置"
-                  sub:@"把当前脚本存成加密配置，可分享给别人"
+                  sub:@"存成加密配置，可分享"
                symbol:@"square.and.arrow.down.fill"
                 color:ACBlue()
                 block:^{ [self doExport]; }];
 
     [self funcRowS:card y:y width:w
             title:@"导入配置"
-              sub:@"从文件里选 .eyac 一键载入"
+              sub:@"选 .eyac 文件一键载入"
            symbol:@"square.and.arrow.up.fill"
             color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:1.0]
             block:^{ [self showConfigs:NO]; }];
