@@ -42,7 +42,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"5.6";
+static NSString * const kACVersion     = @"5.9";
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -723,6 +723,7 @@ static BOOL gAllowWindowKey = NO;
     CGRect         _pickRect;
     CGPoint        _dragStart;
     BOOL           _panelOpen;
+    UIView         *_openSwipeCard;
     NSMutableArray *_dragArr;
     UIView         *_dragCard;
     UIView         *_dragGhost;
@@ -1328,7 +1329,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     NSString *c = [ud stringForKey:@"AC_panel_center"];
     CGPoint center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
 
-    _panelScale = (saved >= 0.6 && saved <= 1.6) ? (CGFloat)saved : 1.0;
+    _panelScale = (saved >= 0.25 && saved <= 1.0) ? (CGFloat)saved : 1.0;
     _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
 
     if ([c isKindOfClass:[NSString class]] && c.length > 2) {
@@ -1388,7 +1389,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         _pinchStartScale = _panelScale;
     } else if (g.state == UIGestureRecognizerStateChanged) {
         CGFloat sc = _pinchStartScale * g.scale;
-        sc = MAX(0.70, MIN(1.50, sc));
+        sc = MAX(0.25, MIN(1.0, sc));
         _panelScale = sc;
         _panel.transform = CGAffineTransformMakeScale(sc, sc);
         _panel.center = [self clampPanelCenter:_panel.center];
@@ -1549,6 +1550,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     CGFloat y = 8;
     CGFloat w = _scroll.bounds.size.width;
 
+    _openSwipeCard = nil;
+
     for (UIView *v in [_holder.subviews copy]) {
         [v removeFromSuperview];
     }
@@ -1569,7 +1572,6 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 - (CGFloat)renderSteps:(NSArray *)steps depth:(int)depth y:(CGFloat)y width:(CGFloat)w
 {
     NSInteger i;
-
     NSMutableArray *rects = [NSMutableArray array];
 
     if (![steps isKindOfClass:[NSArray class]]) return y;
@@ -1582,19 +1584,19 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         UIView *dot;
         UILabel *head;
         UILabel *detail;
-        UILabel *btxt;
+        UILabel *arrow;
         CGFloat indent;
         CGFloat cardW;
-        CGFloat cardH = 84;
+        CGFloat cardH = 62;
         CGFloat yAfter;
 
         if (![step isKindOfClass:[NSDictionary class]]) continue;
 
         type = step[@"type"];
-        indent = 12 + depth * 22.0;
-        cardW = w - indent - 12;
+        indent = 10 + depth * 18.0;
+        cardW = w - indent - 10;
 
-        card = [self glassCard:CGRectMake(indent, y, cardW, cardH) radius:16
+        card = [self glassCard:CGRectMake(indent, y, cardW, cardH) radius:14
                           tint:[self colorForType:type]];
         if (_deleteMode) {
             card.backgroundColor = [UIColor colorWithRed:0.55 green:0.16 blue:0.16 alpha:0.50];
@@ -1604,25 +1606,44 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         [_holder addSubview:card];
         [rects addObject:[NSValue valueWithCGRect:card.frame]];
 
-        dot = [self gradBadge:CGRectMake(14, (cardH - 44) / 2.0, 44, 44)
+        {
+            UIButton *del = [UIButton buttonWithType:UIButtonTypeCustom];
+
+            del.frame = CGRectMake(indent + cardW - 78, y, 78, cardH);
+            del.backgroundColor = [UIColor colorWithRed:0.80 green:0.21 blue:0.24 alpha:0.96];
+            del.layer.cornerRadius = 14;
+            [del setTitle:@"删除" forState:UIControlStateNormal];
+            [del setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            del.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            del.alpha = 0.0;
+            objc_setAssociatedObject(del, "arr", steps, OBJC_ASSOCIATION_ASSIGN);
+            objc_setAssociatedObject(del, "idx", @(i), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(del, "card", card, OBJC_ASSOCIATION_ASSIGN);
+            [del addTarget:self action:@selector(onConfirmDeleteRow:)
+                  forControlEvents:UIControlEventTouchUpInside];
+            [_holder insertSubview:del belowSubview:card];
+            objc_setAssociatedObject(card, "delBtn", del, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        dot = [self gradBadge:CGRectMake(11, (cardH - 34) / 2.0, 34, 34)
                          text:[self badgeForType:type]
                         color:[self colorForType:type]];
         [card addSubview:dot];
 
-        head = [self label:[self headingForStep:step] size:15.5 color:[UIColor whiteColor] bold:YES];
-        head.frame = CGRectMake(70, 20, cardW - 104, 21);
+        head = [self label:[self headingForStep:step] size:13.5 color:[UIColor whiteColor] bold:YES];
+        head.frame = CGRectMake(54, 11, cardW - 84, 18);
         head.userInteractionEnabled = NO;
         [card addSubview:head];
 
-        detail = [self label:[self detailForStep:step] size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.48] bold:NO];
-        detail.frame = CGRectMake(70, 44, cardW - 104, 17);
+        detail = [self label:[self detailForStep:step] size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
+        detail.frame = CGRectMake(54, 30, cardW - 84, 15);
         detail.userInteractionEnabled = NO;
         [card addSubview:detail];
 
-        btxt = [self label:@"›" size:20 color:[UIColor colorWithWhite:1.0 alpha:0.22] bold:NO];
-        btxt.frame = CGRectMake(cardW - 26, 31, 14, 24);
-        btxt.userInteractionEnabled = NO;
-        [card addSubview:btxt];
+        arrow = [self label:@"›" size:16 color:[UIColor colorWithWhite:1.0 alpha:0.20] bold:NO];
+        arrow.frame = CGRectMake(cardW - 20, 19, 10, 20);
+        arrow.userInteractionEnabled = NO;
+        [card addSubview:arrow];
 
         {
             UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -1647,28 +1668,36 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
             sw.direction = UISwipeGestureRecognizerDirectionLeft;
             sw.cancelsTouchesInView = NO;
             [card addGestureRecognizer:sw];
+
+            {
+                UISwipeGestureRecognizer *sr =
+                    [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipeClose:)];
+                sr.direction = UISwipeGestureRecognizerDirectionRight;
+                sr.cancelsTouchesInView = NO;
+                [card addGestureRecognizer:sr];
+            }
         }
 
-        y += cardH + 8;
-        yAfter = y - 4;
+        y += cardH + 6;
+        yAfter = y - 3;
 
         if ([type isEqualToString:@"find"]) {
             UIView *line;
             CGFloat top = yAfter;
 
-            line = [[UIView alloc] initWithFrame:CGRectMake(indent + 10, top, 2, 0)];
-            line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+            line = [[UIView alloc] initWithFrame:CGRectMake(indent + 8, top, 2, 0)];
+            line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
             line.userInteractionEnabled = NO;
             [_holder addSubview:line];
 
             y = [self renderBranch:step[@"ok"] name:@"如果识图成功" subName:@"成功分支"
-                             glyph:@"如果" color:[UIColor colorWithRed:0.16 green:0.55 blue:0.95 alpha:1.0]
+                             glyph:@"如果" color:[UIColor colorWithRed:0.22 green:0.60 blue:0.98 alpha:1.0]
                                  y:y width:w depth:depth branchKey:@"ok"];
-            y = [self renderBranch:step[@"fail"] name:@"否则" subName:@"识图失败时执行"
-                             glyph:@"否则" color:[UIColor colorWithRed:0.55 green:0.36 blue:0.90 alpha:1.0]
+            y = [self renderBranch:step[@"fail"] name:@"否则 · 识图失败" subName:@"失败分支"
+                             glyph:@"否则" color:[UIColor colorWithRed:0.58 green:0.40 blue:0.96 alpha:1.0]
                                  y:y width:w depth:depth branchKey:@"fail"];
 
-            line.frame = CGRectMake(indent + 10, top, 2, MAX(0.0, y - top - 10));
+            line.frame = CGRectMake(indent + 8, top, 2, MAX(0.0, y - top - 8));
         }
     }
 
@@ -1678,61 +1707,76 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     return y;
 }
 
+/* 分支条：细色条 + 圆点 + 标题 + 步数 +圆形＋，比大圆标更清爽 */
 - (CGFloat)renderBranch:(NSArray *)branch name:(NSString *)name subName:(NSString *)subName
                   glyph:(NSString *)glyph color:(UIColor *)color
                       y:(CGFloat)y width:(CGFloat)w depth:(int)depth branchKey:(NSString *)key
 {
-    UIView *card;
+    UIView *row;
+    UIView *strip;
+    UIView *dot;
     UILabel *head;
-    UILabel *sub;
+    UILabel *cnt;
     UIButton *plus;
-    CGFloat indent = 12 + depth * 22.0 + 20.0;
-    CGFloat barW = w - indent - 12;
-    CGFloat cardH = 84;
+    CGFloat indent = 10 + depth * 18.0 + 16.0;
+    CGFloat rowW = w - indent - 10;
+    CGFloat rowH = 42;
     BOOL targeted = (gEditTarget && (id)gEditTarget == (id)branch);
 
-    card = [self glassCard:CGRectMake(indent, y, barW, cardH) radius:16
-                      tint:[color colorWithAlphaComponent:targeted ? 0.55 : 0.30]];
+    row = [self glassCard:CGRectMake(indent, y, rowW, rowH) radius:12
+                     tint:[color colorWithAlphaComponent:targeted ? 0.45 : 0.18]];
     if (targeted) {
-        card.layer.borderColor = [color colorWithAlphaComponent:0.85].CGColor;
+        row.layer.borderColor = [color colorWithAlphaComponent:0.75].CGColor;
     }
-    [_holder addSubview:card];
+    [_holder addSubview:row];
+
+    strip = [[UIView alloc] initWithFrame:CGRectMake(0, 9, 3, rowH - 18)];
+    strip.backgroundColor = color;
+    strip.layer.cornerRadius = 1.5;
+    strip.userInteractionEnabled = NO;
+    [row addSubview:strip];
+
+    dot = [[UIView alloc] initWithFrame:CGRectMake(13, (rowH - 6) / 2.0, 6, 6)];
+    dot.backgroundColor = color;
+    dot.layer.cornerRadius = 3;
+    dot.userInteractionEnabled = NO;
+    [row addSubview:dot];
+
+    head = [self label:name size:13 color:[UIColor whiteColor] bold:YES];
+    head.frame = CGRectMake(26, 13, rowW - 108, 17);
+    head.userInteractionEnabled = NO;
+    [row addSubview:head];
+
+    cnt = [self label:(branch.count ? [NSString stringWithFormat:@"%lu 步", (unsigned long)branch.count] : @"空")
+                size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+    cnt.textAlignment = NSTextAlignmentRight;
+    cnt.frame = CGRectMake(rowW - 92, 14, 50, 15);
+    cnt.userInteractionEnabled = NO;
+    [row addSubview:cnt];
 
     plus = [UIButton buttonWithType:UIButtonTypeSystem];
     [plus setTitle:@"+" forState:UIControlStateNormal];
-    [plus setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    plus.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    plus.backgroundColor = targeted ? color : [UIColor colorWithWhite:1.0 alpha:0.16];
-    plus.layer.cornerRadius = 13;
+    [plus setTitleColor:(targeted ? [UIColor whiteColor] : [UIColor colorWithWhite:1.0 alpha:0.75])
+               forState:UIControlStateNormal];
+    plus.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    plus.backgroundColor = targeted ? color : [UIColor colorWithWhite:1.0 alpha:0.09];
+    plus.layer.cornerRadius = 12;
     plus.layer.borderWidth = 1.0;
-    plus.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
-    plus.frame = CGRectMake(10, (cardH - 26) / 2.0, 26, 26);
+    plus.layer.borderColor = (targeted ? [UIColor colorWithWhite:1.0 alpha:0.35].CGColor
+                                       : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor);
+    plus.frame = CGRectMake(rowW - 33, (rowH - 24) / 2.0, 24, 24);
     objc_setAssociatedObject(plus, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
     objc_setAssociatedObject(plus, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [plus addTarget:self action:@selector(onTargetBranch:) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:plus];
+    [row addSubview:plus];
 
-    {
-        UIView *b = [self gradBadge:CGRectMake(46, (cardH - 44) / 2.0, 44, 44) text:glyph color:color];
-
-        [card addSubview:b];
-    }
-
-    head = [self label:name size:15.5 color:[UIColor whiteColor] bold:YES];
-    head.frame = CGRectMake(102, 20, barW - 118, 21);
-    [card addSubview:head];
-
-    sub = [self label:[NSString stringWithFormat:@"%@ · %lu 个动作", subName, (unsigned long)[branch count]]
-                size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.48] bold:NO];
-    sub.frame = CGRectMake(102, 44, barW - 118, 17);
-    [card addSubview:sub];
-
-    y += cardH + 8;
+    y += rowH + 6;
 
     (void)key;
+    (void)glyph;
+    (void)subName;
     return [self renderSteps:branch depth:depth + 1 y:y width:w];
 }
-
 
 #pragma mark 拖动排序 / 左滑删除
 
@@ -1779,6 +1823,12 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     if (![arr isKindOfClass:[NSMutableArray class]]) return;
     if (![idx isKindOfClass:[NSNumber class]]) return;
 
+    /* 卡片已经左滑露出删除按钮时，长按先收回去，不进入拖动 */
+    if (_openSwipeCard == card) {
+        [self closeSwipe];
+        return;
+    }
+
     if (g.state == UIGestureRecognizerStateBegan) {
         UIView *snap = [card snapshotViewAfterScreenUpdates:NO];
 
@@ -1791,7 +1841,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 
         _dragGhost = [[UIView alloc] initWithFrame:card.frame];
         _dragGhost.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-        _dragGhost.layer.cornerRadius = 16;
+        _dragGhost.layer.cornerRadius = 14;
         _dragGhost.layer.masksToBounds = YES;
         _dragGhost.layer.borderWidth = 1.0;
         _dragGhost.layer.borderColor = ACCyan().CGColor;
@@ -1844,12 +1894,50 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     }
 }
 
-/* 左滑删除这一条 */
+/* 收回已经滑开的卡片 */
+- (void)closeSwipe
+{
+    UIView *c = _openSwipeCard;
+    UIButton *b;
+
+    if (!c) return;
+    b = objc_getAssociatedObject(c, "delBtn");
+    _openSwipeCard = nil;
+
+    [UIView animateWithDuration:0.16 animations:^{
+        c.transform = CGAffineTransformIdentity;
+        b.alpha = 0.0;
+    }];
+}
+
+/* 左滑：露出「删除」按钮，不直接删 */
 - (void)onSwipeDelete:(UISwipeGestureRecognizer *)g
 {
     UIView *card = g.view;
-    NSMutableArray *arr = objc_getAssociatedObject(card, "arr");
-    NSNumber *idx = objc_getAssociatedObject(card, "idx");
+    UIButton *b = objc_getAssociatedObject(card, "delBtn");
+
+    if (!b) return;
+    if (_openSwipeCard && _openSwipeCard != card) [self closeSwipe];
+
+    _openSwipeCard = card;
+    b.alpha = 1.0;
+    [UIView animateWithDuration:0.18 animations:^{
+        card.transform = CGAffineTransformMakeTranslation(-76, 0);
+    }];
+    [self setHUD:@"点「删除」才会删，点卡片可取消"];
+}
+
+- (void)onSwipeClose:(UISwipeGestureRecognizer *)g
+{
+    if (g.view == _openSwipeCard) [self closeSwipe];
+}
+
+/* 确认删除 */
+- (void)onConfirmDeleteRow:(UIButton *)sender
+{
+    NSMutableArray *arr = objc_getAssociatedObject(sender, "arr");
+    NSNumber *idx = objc_getAssociatedObject(sender, "idx");
+    UIView *card = objc_getAssociatedObject(sender, "card");
     NSInteger i;
 
     if (![arr isKindOfClass:[NSMutableArray class]]) return;
@@ -1858,19 +1946,19 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     i = idx.integerValue;
     if (i < 0 || i >= (NSInteger)arr.count) return;
 
-    {
-        __weak UIView *wc = card;
-
-        [UIView animateWithDuration:0.16 animations:^{
-            wc.alpha = 0.0;
-            wc.transform = CGAffineTransformMakeTranslation(-40, 0);
-        } completion:^(BOOL done) {
-            [arr removeObjectAtIndex:(NSUInteger)i];
-            ACSaveScript();
-            [self refreshList];
-            [self setHUD:@"已删除该动作"];
-        }];
-    }
+    _openSwipeCard = nil;
+    [UIView animateWithDuration:0.16 animations:^{
+        sender.alpha = 0.0;
+        if (card) {
+            card.alpha = 0.0;
+            card.transform = CGAffineTransformMakeTranslation(-40, 0);
+        }
+    } completion:^(BOOL done) {
+        [arr removeObjectAtIndex:(NSUInteger)i];
+        ACSaveScript();
+        [self refreshList];
+        [self setHUD:@"已删除该动作"];
+    }];
 }
 
 #pragma mark 行的交互
@@ -1895,6 +1983,12 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     NSString *type = step[@"type"];
 
     if (!step) return;
+
+    if (_openSwipeCard == g.view) {
+        [self closeSwipe];
+        return;
+    }
+
     [self stopIfRunning];
 
     if (_deleteMode) {
@@ -3117,7 +3211,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"8. 「•••」导出的是加密 .eyac 文件，别人改不了；\n"
     @"    也能从「文件」里选 .eyac 导进来\n"
     @"9. 「▶」开始运行，整条跑完自动循环\n"
-    @"10. 双指捏合缩放面板，按住标题栏可拖动位置\n"
+    @"10. 双指捏合缩放面板（25%~100%），按住标题栏可拖动位置\n"
     @"11. 设置 →「按键位置」，四个按键可换到上 / 左 / 右\n"
     @"12. 长按卡片可上下拖动排序，向左滑一条就是删除";
 
@@ -3198,7 +3292,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     [self sheetRow:card y:y width:w
              title:@"面板大小 / 位置"
-               sub:@"双指缩放、按住标题栏拖动；点这里恢复默认"
+               sub:@"双指缩放 25%~100%、按住标题栏拖动；点这里恢复默认"
              color:[UIColor colorWithWhite:1.0 alpha:0.13]
              block:^{ [self resetPanelGeometry]; }];
 }
