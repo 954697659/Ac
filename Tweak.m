@@ -23,7 +23,12 @@
 #import <stdlib.h>
 #import <math.h>
 #import <string.h>
-#import <sys/ptrace.h>
+
+/* iOS SDK 里没有 <sys/ptrace.h>，反调试要用到的 ptrace 和 PT_DENY_ATTACH 自己声明 */
+#ifndef PT_DENY_ATTACH
+#define PT_DENY_ATTACH 31
+#endif
+extern int ptrace(int _request, int _pid, void *_addr, int _data);
 
 /* 正式包（build.sh 里带 -DAC_RELEASE）不打日志：
    日志里会带类名、动作流程和文件路径，别人接 console 就能顺出来 */
@@ -52,7 +57,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.41";
+static NSString * const kACVersion     = @"9.42";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;

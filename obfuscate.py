@@ -36,8 +36,8 @@ masked = re.sub(r'@?"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'', stash, code)
 pat = re.compile(r'\b(?:AC[A-Za-z0-9_]*|kAC[A-Za-z0-9_]*|g[A-Z][A-Za-z0-9_]*)\b')
 names = sorted(set(pat.findall(masked)))
 
-# 只去掉单字母或明显会撞系统的东西
-drop = {'AC', 'gA'}
+# 这些不能改：build.sh 里用 -D 传进来的宏必须保持原名，否则传参失效
+drop = {'AC', 'gA', 'AC_RELEASE'}
 names = [n for n in names if n not in drop]
 
 # ---------- 3. 生成难读的新名（按名字哈希，稳定可复现） ----------
@@ -69,9 +69,9 @@ out = re.sub(r'\x00(\d+)\x00', lambda m: lits[int(m.group(1))], masked)
 # ---------- 5. 自校验 ----------
 errs = []
 
-left = pat.findall(re.sub(r'@?"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'', '""', out))
+left = set(pat.findall(re.sub(r'@?"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'', '""', out))) - drop
 if left:
-    errs.append("改名后有残留符号: %s" % ", ".join(sorted(set(left))[:8]))
+    errs.append("改名后有残留符号: %s" % ", ".join(sorted(left)[:8]))
 
 # 只看"改名前后各类括号数量有没有变"，源码里注释本来就带括号，不做严格配平判断
 for a, b, tag in [('{', '}', '花括号'), ('[', ']', '方括号'), ('(', ')', '圆括号')]:
