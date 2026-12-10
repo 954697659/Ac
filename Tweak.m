@@ -7742,16 +7742,70 @@ completionHandler:^(BOOL ok) {
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
     [_mask addGestureRecognizer:pan];
 
+    /* 第二步：把第一步框的搜索范围画出来 —— 虚线框 + 框外再压一层暗 +
+       左上角标尺寸，边界在哪、多大，一眼能看见 */
+    if (gPickHasLimit) {
+        CGRect lim = gPickLimitRect;
+        CGRect sb = ACScreenBounds();
+        CGRect outs[4];
+        UIView *box = [[UIView alloc] initWithFrame:lim];
+        CAShapeLayer *dash;
+        UILabel *lb;
+        int i;
+
+        box.tag = 9410;
+        box.userInteractionEnabled = NO;
+        box.backgroundColor = [UIColor clearColor];
+        [_mask addSubview:box];
+
+        dash = [CAShapeLayer layer];
+        dash.frame = box.bounds;
+        dash.path = [UIBezierPath bezierPathWithRect:box.bounds].CGPath;
+        dash.fillColor = [UIColor clearColor].CGColor;
+        dash.strokeColor = [UIColor colorWithRed:0.32 green:0.86 blue:1.0 alpha:0.95].CGColor;
+        dash.lineWidth = 2.0;
+        dash.lineDashPattern = @[@7, @5];
+        [box.layer addSublayer:dash];
+
+        outs[0] = CGRectMake(0, 0, sb.size.width, MAX(0.0, lim.origin.y));
+        outs[1] = CGRectMake(0, CGRectGetMaxY(lim), sb.size.width,
+                             MAX(0.0, sb.size.height - CGRectGetMaxY(lim)));
+        outs[2] = CGRectMake(0, lim.origin.y, MAX(0.0, lim.origin.x), lim.size.height);
+        outs[3] = CGRectMake(CGRectGetMaxX(lim), lim.origin.y,
+                             MAX(0.0, sb.size.width - CGRectGetMaxX(lim)), lim.size.height);
+
+        for (i = 0; i < 4; i++) {
+            UIView *sh = [[UIView alloc] initWithFrame:outs[i]];
+
+            sh.tag = 9420 + i;
+            sh.userInteractionEnabled = NO;
+            sh.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.30];
+            [_mask addSubview:sh];
+        }
+
+        lb = [self label:[NSString stringWithFormat:@"搜索范围 %.0f × %.0f，只能在这里面选",
+                          lim.size.width, lim.size.height]
+                    size:10.0
+                   color:[UIColor colorWithRed:0.45 green:0.90 blue:1.0 alpha:1.0]
+                    bold:YES];
+        lb.tag = 9411;
+        lb.userInteractionEnabled = NO;
+        lb.frame = CGRectMake(lim.origin.x, MAX(2.0, lim.origin.y - 16.0),
+                              MAX(lim.size.width, 120.0), 14.0);
+        [_mask addSubview:lb];
+    }
+
     /* 这只框上次选过就原样摆出来，不一样的两只框不会互相顶掉 */
     if (gPickHasInit) {
         gPickHasInit = NO;
-        _pickRect = gPickInitRect;
+        _pickRect = ACClampRectToLimit(gPickInitRect, gPickLimitRect, gPickHasLimit);
         _band.frame = _pickRect;
         [self movePickCorners];
 
         if ([_mask viewWithTag:999]) {
             UILabel *h = (UILabel *)[_mask viewWithTag:999];
-            h.text = @"上次的框还在，拖角改大小 / 拖框内移动";
+            h.text = (gPickHasLimit ? @"蓝框内是你的搜索范围，在里面框住要识别的图案"
+                                    : @"上次的框还在，拖角改大小 / 拖框内移动");
         }
     }
 }
