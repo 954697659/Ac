@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"7.1";
+static NSString * const kACVersion     = @"7.5";
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -752,7 +752,11 @@ static BOOL gAllowWindowKey = NO;
     UIImage       *_pickShot;
     id             _pickDone;
     CGRect         _pickRect;
+    CGRect         _pickRect0;
     CGPoint        _dragStart;
+    CGPoint        _pickGrab;
+    NSInteger      _pickMode;
+    NSInteger      _pickCorner;
     BOOL           _panelOpen;
     id              _volSession;
     CGFloat         _volLast;
@@ -3100,14 +3104,11 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 - (void)editTap:(NSMutableDictionary *)step
 {
     UIView *card;
-    CGFloat w, iw, bw;
+    CGFloat w, iw;
     UILabel *cap;
     UILabel *val;
     UILabel *pos;
     UIButton *b;
-    NSArray *durs = @[@10, @30, @50, @100];
-    NSArray *runs = @[@1, @2, @5, @10];
-    NSUInteger i;
     double dur;
 
     _editingStep = step;
@@ -3150,18 +3151,29 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
                  size:12.5 color:ACCyan() bold:YES];
     val.textAlignment = NSTextAlignmentRight;
     val.frame = CGRectMake(w - 130, 119, 112, 17);
+    val.userInteractionEnabled = YES;
+    {
+        UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                             action:@selector(onTapDurInput:)];
+        [val addGestureRecognizer:tv];
+    }
     [card addSubview:val];
 
-    bw = (iw - 3 * 6) / 4.0;
-    for (i = 0; i < durs.count; i++) {
-        b = [self mini:[NSString stringWithFormat:@"%@ms", durs[i]]
-                action:@selector(onTapDurPreset:)];
-        b.tag = [durs[i] integerValue];
-        b.frame = CGRectMake(18 + i * (bw + 6), 142, bw, 32);
-        if ((NSInteger)dur == [durs[i] integerValue]) {
+    {
+        UILabel *tip;
+
+        b = [self mini:@"30ms" action:@selector(onTapDurPreset:)];
+        b.tag = 30;
+        b.frame = CGRectMake(18, 142, 84, 32);
+        if ((NSInteger)dur == 30) {
             b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
         }
         [card addSubview:b];
+
+        tip = [self label:@"点右上角数值可输入自定义" size:10
+                    color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
+        tip.frame = CGRectMake(18 + 90, 150, iw - 90, 16);
+        [card addSubview:tip];
     }
 
     /* 执行次数 */
@@ -3174,17 +3186,30 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
                  size:12.5 color:ACCyan() bold:YES];
     val.textAlignment = NSTextAlignmentRight;
     val.frame = CGRectMake(w - 130, 185, 112, 17);
+    val.userInteractionEnabled = YES;
+    {
+        UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                             action:@selector(onTapTimesInput:)];
+        [val addGestureRecognizer:tv];
+    }
     [card addSubview:val];
 
-    for (i = 0; i < runs.count; i++) {
-        b = [self mini:[NSString stringWithFormat:@"%@", runs[i]]
-                action:@selector(onTapTimesPreset:)];
-        b.tag = [runs[i] integerValue];
-        b.frame = CGRectMake(18 + i * (bw + 6), 208, bw, 32);
-        if ([step[@"times"] integerValue] == [runs[i] integerValue]) {
+    {
+        UILabel *tip;
+        NSInteger times = MAX(1, [step[@"times"] integerValue]);
+
+        b = [self mini:@"1 次" action:@selector(onTapTimesPreset:)];
+        b.tag = 1;
+        b.frame = CGRectMake(18, 208, 84, 32);
+        if (times == 1) {
             b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
         }
         [card addSubview:b];
+
+        tip = [self label:@"点右上角数值可输入自定义" size:10
+                    color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
+        tip.frame = CGRectMake(18 + 90, 216, iw - 90, 16);
+        [card addSubview:tip];
     }
 
     b = [self mini:@"重新取点（改坐标）" action:@selector(onTapPickAgain:)];
@@ -3211,6 +3236,111 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     _editingStep[@"times"] = @(sender.tag);
     ACSaveScript();
     [self editTap:_editingStep];
+}
+
+/* 通用数字输入框（复用键盘弹出的窗口切换处理） */
+- (void)askNumber:(NSString *)title hint:(NSString *)hint value:(NSString *)value
+          decimal:(BOOL)decimal minValue:(double)mn maxValue:(double)mx
+            apply:(void (^)(double))apply
+{
+    UIAlertController *al;
+    UIWindow *appWin;
+    UIViewController *host;
+    __block UITextField *field = nil;
+    void (^blk)(double) = apply;
+
+    if (!self.window || !blk) return;
+
+    al = [UIAlertController alertControllerWithTitle:title message:hint
+                                      preferredStyle:UIAlertControllerStyleAlert];
+    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = value;
+        tf.keyboardType = (decimal ? UIKeyboardTypeDecimalPad : UIKeyboardTypeNumberPad);
+        tf.textAlignment = NSTextAlignmentCenter;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        field = tf;
+    }];
+
+    [al addAction:[UIAlertAction actionWithTitle:@"取消"
+                                          style:UIAlertActionStyleCancel
+                                        handler:^(UIAlertAction *a) {
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+    }]];
+
+    [al addAction:[UIAlertAction actionWithTitle:@"确定"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        double v = [(field.text ?: @"") doubleValue];
+
+        if (!(v > 0)) v = mn;
+        if (v < mn) v = mn;
+        if (v > mx) v = mx;
+
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+
+        blk(v);
+    }]];
+
+    appWin = [self appKeyWindow];
+
+    gAllowWindowKey = YES;
+    [self.window makeKeyWindow];
+
+    host = self.window.rootViewController;
+    if (host) host = [self topVC:host];
+
+    if (!host) {
+        gAllowWindowKey = NO;
+        [self setHUD:@"拿不到窗口，键盘无法弹出"];
+        return;
+    }
+
+    @try {
+        [host presentViewController:al animated:YES completion:nil];
+    } @catch (NSException *e) {
+        gAllowWindowKey = NO;
+        [self setHUD:@"键盘不可用"];
+    }
+}
+
+- (void)onTapDurInput:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self askNumber:@"按下时长"
+               hint:@"单位毫秒，1 ~ 600"
+              value:[NSString stringWithFormat:@"%.0f", MAX(1.0, [step[@"dur"] doubleValue])]
+            decimal:NO minValue:1 maxValue:600
+              apply:^(double v) {
+        step[@"dur"] = @(v);
+        ACSaveScript();
+        [self refreshList];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self editTap:step]; });
+    }];
+}
+
+- (void)onTapTimesInput:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self askNumber:@"执行次数"
+               hint:@"点几下，1 ~ 999"
+              value:[NSString stringWithFormat:@"%ld", (long)MAX(1, [step[@"times"] integerValue])]
+            decimal:NO minValue:1 maxValue:999
+              apply:^(double v) {
+        step[@"times"] = @((NSInteger)v);
+        ACSaveScript();
+        [self refreshList];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self editTap:step]; });
+    }];
 }
 
 - (void)onTapPickAgain:(UIButton *)sender
@@ -4400,34 +4530,36 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGRect sb = [UIScreen mainScreen].bounds;
     UIView *root = self.window.rootViewController.view;
     CGFloat w = MIN(sb.size.width - 40, 300);
-    CGFloat h = 292;
+    CGFloat h = 244;
     CGFloat bcx = w / 2.0;
-    CGFloat bw = (w - 24 - 16) / 3.0;
+    CGFloat bw = (w - 24 - 10) / 2.0;
     CGFloat y0 = sb.size.height - h - 24;
-    UILabel *t, *hint, *cap;
+    UILabel *t, *hint;
     UIButton *b;
-    NSArray *steps = @[@1, @5, @10];
-    int k;
 
     [_tapCard removeFromSuperview];
     if (y0 < 40) y0 = 40;
 
     _tapCard = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    _tapCard.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.98];
-    _tapCard.layer.cornerRadius = 16;
+    _tapCard.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
+    _tapCard.layer.cornerRadius = 20;
     _tapCard.layer.borderWidth = 1.0;
-    _tapCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    _tapCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    _tapCard.layer.shadowColor = [UIColor blackColor].CGColor;
+    _tapCard.layer.shadowOpacity = 0.38;
+    _tapCard.layer.shadowRadius = 26;
+    _tapCard.layer.shadowOffset = CGSizeMake(0, 14);
     [root addSubview:_tapCard];
 
-    t = [self label:@"点击位置" size:15 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(0, 12, w, 20);
+    t = [self label:@"点击位置" size:16 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentLeft;
+    t.frame = CGRectMake(20, 12, w - 40, 22);
     [_tapCard addSubview:t];
 
     hint = [self label:@"点方向键微调，蓝圈就是实际落点" size:10.5
-                color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    hint.textAlignment = NSTextAlignmentCenter;
-    hint.frame = CGRectMake(6, 34, w - 12, 14);
+                color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+    hint.textAlignment = NSTextAlignmentLeft;
+    hint.frame = CGRectMake(20, 36, w - 40, 14);
     [_tapCard addSubview:hint];
 
     _tapPos = [self label:[NSString stringWithFormat:@"(%.0f, %.0f)", _tapPoint.x, _tapPoint.y]
@@ -4452,32 +4584,18 @@ static BOOL ACLoadConfigFile(NSString *path)
     b.frame = CGRectMake(bcx - 22 + 54, 128, 44, 44);
     [_tapCard addSubview:b];
 
-    cap = [self label:@"每次移动" size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    cap.frame = CGRectMake(12, 180, 70, 16);
-    [_tapCard addSubview:cap];
-
-    for (k = 0; k < 3; k++) {
-        double step = [steps[(NSUInteger)k] doubleValue];
-        BOOL hit = (fabs(step - _tapStep) < 0.001);
-
-        b = [self padBtn:[NSString stringWithFormat:@"%ld pt", (long)step] tag:(11 + k)
-                  action:@selector(setTapStep:)];
-        b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
-        b.backgroundColor = hit ? ACBlue() : [UIColor colorWithWhite:1.0 alpha:0.14];
-        b.frame = CGRectMake(88 + k * (bw - 24), 176, bw - 26, 26);
-        [_tapCard addSubview:b];
-    }
-
     b = [self padBtn:@"取消" tag:0 action:@selector(cancelTapPoint:)];
     b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    b.frame = CGRectMake(12, 228, bw, 44);
+    b.frame = CGRectMake(12, 186, bw, 44);
     [_tapCard addSubview:b];
 
     b = [self padBtn:@"确定" tag:0 action:@selector(confirmTapPoint:)];
     b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
     b.backgroundColor = ACBlue();
-    b.frame = CGRectMake(12 + bw + 8, 228, bw, 44);
+    b.frame = CGRectMake(12 + bw + 10, 186, bw, 44);
     [_tapCard addSubview:b];
+
+    [self enableDragResize:_tapCard stripHeight:54.0];
 }
 
 - (void)nudgeTap:(UIButton *)btn
@@ -4500,16 +4618,6 @@ static BOOL ACLoadConfigFile(NSString *path)
     _tapPoint = p;
     _tapMark.frame = CGRectMake(p.x - 22, p.y - 22, 44, 44);
     _tapPos.text = [NSString stringWithFormat:@"(%.0f, %.0f)", p.x, p.y];
-}
-
-- (void)setTapStep:(UIButton *)btn
-{
-    NSArray *steps = @[@1, @5, @10];
-    NSInteger k = btn.tag - 11;
-
-    if (k < 0 || k >= (NSInteger)steps.count) return;
-    _tapStep = [steps[(NSUInteger)k] doubleValue];
-    [self buildTapCard];
 }
 
 - (void)cancelTapPoint:(UIButton *)btn
@@ -4562,7 +4670,23 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     if ([_mask viewWithTag:999]) {
         UILabel *h = (UILabel *)[_mask viewWithTag:999];
-        h.text = @"在要识别的图案上拖出一个框";
+        h.text = @"拖出框后可拖角改大小、拖框内移动";
+    }
+
+    _pickMode = 0;
+    _pickCorner = 0;
+
+    for (int k = 0; k < 4; k++) {
+        UIView *h = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 14)];
+
+        h.tag = 91 + k;
+        h.backgroundColor = [UIColor whiteColor];
+        h.layer.cornerRadius = 3;
+        h.layer.borderWidth = 1.5;
+        h.layer.borderColor = [UIColor colorWithRed:0.20 green:0.55 blue:1.0 alpha:1.0].CGColor;
+        h.hidden = YES;
+        h.userInteractionEnabled = NO;
+        [_mask addSubview:h];
     }
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
@@ -4571,25 +4695,124 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
 {
+    CGRect sb = [UIScreen mainScreen].bounds;
     CGPoint p = [g locationInView:_mask];
+    CGFloat grab = 26.0;
     CGRect r;
+    int k;
 
     if (g.state == UIGestureRecognizerStateBegan) {
         _dragStart = p;
-        _band.frame = CGRectMake(p.x, p.y, 0, 0);
+        _pickMode = 0;
+
+        if (_pickRect.size.width > 1 || _pickRect.size.height > 1) {
+            CGPoint cs[4];
+
+            cs[0] = CGPointMake(CGRectGetMinX(_pickRect), CGRectGetMinY(_pickRect));
+            cs[1] = CGPointMake(CGRectGetMaxX(_pickRect), CGRectGetMinY(_pickRect));
+            cs[2] = CGPointMake(CGRectGetMinX(_pickRect), CGRectGetMaxY(_pickRect));
+            cs[3] = CGPointMake(CGRectGetMaxX(_pickRect), CGRectGetMaxY(_pickRect));
+
+            for (k = 0; k < 4; k++) {
+                CGFloat dx = p.x - cs[k].x, dy = p.y - cs[k].y;
+
+                if (dx * dx + dy * dy <= grab * grab) {
+                    _pickMode = 2;
+                    _pickCorner = k;
+                    _pickRect0 = _pickRect;
+                    break;
+                }
+            }
+            if (_pickMode == 0 && CGRectContainsPoint(_pickRect, p)) {
+                _pickMode = 1;
+                _pickGrab = p;
+                _pickRect0 = _pickRect;
+            }
+        }
+
+        if (_pickMode == 0) {
+            _band.frame = CGRectMake(p.x, p.y, 0, 0);
+        }
         return;
     }
+
     if (g.state == UIGestureRecognizerStateChanged) {
-        r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
-                       fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+        if (_pickMode == 0) {
+            _band.frame = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
+                                     fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+            return;
+        }
+
+        if (_pickMode == 1) {
+            CGFloat dx = p.x - _pickGrab.x;
+            CGFloat dy = p.y - _pickGrab.y;
+
+            r = _pickRect0;
+            r.origin.x = MAX(0.0, MIN(sb.size.width - r.size.width, r.origin.x + dx));
+            r.origin.y = MAX(0.0, MIN(sb.size.height - r.size.height, r.origin.y + dy));
+        } else {
+            CGFloat x1 = CGRectGetMinX(_pickRect0), x2 = CGRectGetMaxX(_pickRect0);
+            CGFloat y1 = CGRectGetMinY(_pickRect0), y2 = CGRectGetMaxY(_pickRect0);
+
+            p.x = MAX(0.0, MIN(sb.size.width, p.x));
+            p.y = MAX(0.0, MIN(sb.size.height, p.y));
+
+            if (_pickCorner == 0) { x1 = MIN(p.x, x2 - 8.0); y1 = MIN(p.y, y2 - 8.0); }
+            else if (_pickCorner == 1) { x2 = MAX(p.x, x1 + 8.0); y1 = MIN(p.y, y2 - 8.0); }
+            else if (_pickCorner == 2) { x1 = MIN(p.x, x2 - 8.0); y2 = MAX(p.y, y1 + 8.0); }
+            else { x2 = MAX(p.x, x1 + 8.0); y2 = MAX(p.y, y1 + 8.0); }
+
+            r = CGRectMake(x1, y1, x2 - x1, y2 - y1);
+        }
+
+        _pickRect = r;
         _band.frame = r;
+        [self movePickCorners];
+
+        if (_pickPos) {
+            _pickPos.text = [NSString stringWithFormat:@"x %.0f   y %.0f   %.0f × %.0f",
+                             r.origin.x, r.origin.y, r.size.width, r.size.height];
+        }
         return;
     }
+
     if (g.state == UIGestureRecognizerStateEnded ||
         g.state == UIGestureRecognizerStateCancelled) {
-        r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
-                       fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
-        [self beginAdjustRect:r];
+        if (_pickMode == 0) {
+            r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
+                           fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+            [self beginAdjustRect:r];
+        } else {
+            [self beginAdjustRect:_pickRect];
+        }
+    }
+}
+
+/* 四个角点跟着当前框走 */
+- (void)movePickCorners
+{
+    CGPoint cs[4];
+    int k;
+
+    if (_pickRect.size.width < 1 && _pickRect.size.height < 1) {
+        for (k = 0; k < 4; k++) {
+            UIView *h = [_mask viewWithTag:91 + k];
+            if (h) h.hidden = YES;
+        }
+        return;
+    }
+
+    cs[0] = CGPointMake(CGRectGetMinX(_pickRect), CGRectGetMinY(_pickRect));
+    cs[1] = CGPointMake(CGRectGetMaxX(_pickRect), CGRectGetMinY(_pickRect));
+    cs[2] = CGPointMake(CGRectGetMinX(_pickRect), CGRectGetMaxY(_pickRect));
+    cs[3] = CGPointMake(CGRectGetMaxX(_pickRect), CGRectGetMaxY(_pickRect));
+
+    for (k = 0; k < 4; k++) {
+        UIView *h = [_mask viewWithTag:91 + k];
+
+        if (!h) continue;
+        h.hidden = NO;
+        h.center = cs[k];
     }
 }
 
@@ -4611,7 +4834,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
 
     _pickRect = r;
-    [self buildPickCard];
+    if (!_pickCard) [self buildPickCard];
     [self refreshPickPreview];
 }
 
@@ -4634,14 +4857,14 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGRect sb = [UIScreen mainScreen].bounds;
     UIView *root = self.window.rootViewController.view;
     CGFloat w = MIN(sb.size.width - 40, 330);
-    CGFloat h = 392;
+    CGFloat h = 346;
     CGFloat cx = sb.size.width / 2.0;
     CGFloat y0 = sb.size.height - h - 26;
     UIView *card, *pvBox;
     UILabel *t, *hint, *pos;
     UIImageView *pv;
-    UIButton *up, *left, *down, *right, *small, *big, *cancel, *ok;
-    CGFloat bw = (w - 34) / 2.0;
+    UIButton *up, *left, *down, *right, *cancel, *ok;
+    CGFloat bw = (w - 24 - 10) / 2.0;
 
     [_pickCard removeFromSuperview];
 
@@ -4708,25 +4931,15 @@ static BOOL ACLoadConfigFile(NSString *path)
     right.frame = CGRectMake(cx - 22 + 54, 242, 44, 44);
     [card addSubview:right];
 
-    small = [self padBtn:@"框小一点" tag:5 action:@selector(resizePick:)];
-    small.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    small.frame = CGRectMake(12, 296, bw, 38);
-    [card addSubview:small];
-
-    big = [self padBtn:@"框大一点" tag:6 action:@selector(resizePick:)];
-    big.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    big.frame = CGRectMake(12 + bw + 10, 296, bw, 38);
-    [card addSubview:big];
-
     cancel = [self padBtn:@"取消" tag:0 action:@selector(cancelPick:)];
     cancel.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    cancel.frame = CGRectMake(12, 342, bw, 42);
+    cancel.frame = CGRectMake(12, 296, bw, 42);
     [card addSubview:cancel];
 
     ok = [self padBtn:@"确定" tag:0 action:@selector(confirmPick:)];
     ok.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
     ok.backgroundColor = ACBlue();
-    ok.frame = CGRectMake(12 + bw + 10, 342, bw, 42);
+    ok.frame = CGRectMake(12 + bw + 10, 296, bw, 42);
     [card addSubview:ok];
 }
 
@@ -4740,6 +4953,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     (void)sb;
     _band.frame = _pickRect;
+    [self movePickCorners];
 
     if (_pickPos) {
         _pickPos.text = [NSString stringWithFormat:@"x %.0f   y %.0f   %.0f × %.0f",
@@ -4773,24 +4987,6 @@ static BOOL ACLoadConfigFile(NSString *path)
     if (r.origin.y < 0) r.origin.y = 0;
     if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
     if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
-
-    _pickRect = r;
-    [self refreshPickPreview];
-}
-
-- (void)resizePick:(UIButton *)b
-{
-    CGRect sb = [UIScreen mainScreen].bounds;
-    CGRect r = _pickRect;
-    CGFloat d = (b.tag == 6) ? 2.0 : -2.0;
-
-    r.size.width = MAX(8.0, r.size.width + d);
-    r.size.height = MAX(8.0, r.size.height + d);
-
-    if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
-    if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
-    if (r.origin.x < 0) r.origin.x = 0;
-    if (r.origin.y < 0) r.origin.y = 0;
 
     _pickRect = r;
     [self refreshPickPreview];
