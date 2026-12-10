@@ -8706,6 +8706,8 @@ completionHandler:^(BOOL ok) {
 static NSString *ACAuthAppKey(void) { return @"40d235d0ec052e3faa4d49ab9b5520f8"; }
 static NSString *ACAuthAppSecret(void) { return @"6a3cef9999283c72daa636ea5469a2fba7e22e5cbbd693e71f56d29579a3e31c"; }
 static NSString *ACAuthBase(void) { return @"https://yz.1108.top/api"; }
+static NSString *ACShopURL(void) { return @"https://110.poyyy.com/shop/1190/696"; }
+static NSString *ACContactURL(void) { return @"https://qm.qq.com/q/oz1a8J2CwE"; }
 static NSString *ACAuthVer(void) { return @"1.1"; }
 
 static NSString *ACAuthSHA256(NSString *raw)
@@ -8767,6 +8769,8 @@ static NSString *ACAuthDeviceID(void)
     NSString      *_cardCode;
     NSString      *_buyLink;
     NSString      *_contactLink;
+    NSTimer       *_replyTimer;
+    BOOL           _gotReply;
     NSTimer       *_hb;
     BOOL           _passed;
     BOOL           _busy;
@@ -8817,6 +8821,10 @@ static NSString *ACAuthDeviceID(void)
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
+            _gotReply = YES;
+            [_replyTimer invalidate];
+            _replyTimer = nil;
+
             if (done) done(json, e);
         });
     }];
@@ -8879,6 +8887,8 @@ static NSString *ACAuthDeviceID(void)
     if (_cardCode.length) b[@"card_code"] = _cardCode;
     b[@"current_version"] = ACAuthVer();
     b[@"is_auto"] = @YES;
+
+    [self armReplyWatchdog:@"服务器没响应，检查网络后点「激活」重试"];
 
     [self post:@"/init" body:b done:^(NSDictionary *j, NSError *e) {
         NSDictionary *d;
@@ -9087,11 +9097,25 @@ static NSString *ACAuthDeviceID(void)
     _tip.text = text ?: @"";
 }
 
+- (void)armReplyWatchdog:(NSString *)fallback
+{
+    [_replyTimer invalidate];
+    _gotReply = NO;
+
+    _replyTimer = [NSTimer scheduledTimerWithTimeInterval:12.0
+                                                  repeats:NO
+                                                    block:^(NSTimer *t) {
+        if (self->_gotReply || self->_passed) return;
+        self->_busy = NO;
+        [self tip:fallback];
+    }];
+}
+
 - (void)buildMask
 {
     UIView *card;
     UILabel *title, *sub;
-    UIButton *buy, *skip;
+    UIButton *buy, *contact, *skip;
     UITapGestureRecognizer *tap;
 
     _mask = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 568)];
@@ -9170,8 +9194,19 @@ static NSString *ACAuthDeviceID(void)
     [buy addTarget:self action:@selector(onBuyTap:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:buy];
 
+    contact = [UIButton buttonWithType:UIButtonTypeCustom];
+    contact.frame = CGRectMake(150, 208, 124, 30);
+    contact.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    contact.layer.cornerRadius = 9.0;
+    [contact setTitle:@"联系作者" forState:UIControlStateNormal];
+    [contact setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.70] forState:UIControlStateNormal];
+    contact.titleLabel.font = [UIFont systemFontOfSize:12];
+    [contact addTarget:self action:@selector(onContactTap:)
+      forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:contact];
+
     skip = [UIButton buttonWithType:UIButtonTypeCustom];
-    skip.frame = CGRectMake(150, 208, 124, 30);
+    skip.frame = CGRectMake(18, 244, 256, 30);
     skip.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
     skip.layer.cornerRadius = 9.0;
     [skip setTitle:@"暂不使用" forState:UIControlStateNormal];
@@ -9285,9 +9320,14 @@ static NSString *ACAuthDeviceID(void)
 /* 购买链接由后台下发；没配就走客服链接，再没有才回官网 */
 - (void)onBuyTap:(UIButton *)b
 {
-    NSString *str = _buyLink.length ? _buyLink : (_contactLink.length ? _contactLink
-                                                                   : @"https://www.1108.top");
-    NSURL *u = [NSURL URLWithString:str];
+    NSURL *u = [NSURL URLWithString:ACShopURL()];
+
+    if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+- (void)onContactTap:(UIButton *)b
+{
+    NSURL *u = [NSURL URLWithString:ACContactURL()];
 
     if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
 }
@@ -9308,6 +9348,8 @@ static NSString *ACAuthDeviceID(void)
 
     [self showGateWithTip:(_cardCode.length ? @"正在校验已保存的卡密…"
                                            : @"首次使用请输入卡密激活")];
+
+    if (_cardCode.length && _field) _field.text = _cardCode;
 
     [self doInit];
 }
