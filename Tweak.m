@@ -45,7 +45,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.37";
+static NSString * const kACVersion     = @"9.38";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -764,6 +764,10 @@ static BOOL gACBGTaskValid = NO;
 /* 打赏收款码，下载成功后存这里，打开微信时复制到剪贴板 / 存相册 */
 static UIImage *gRewardQR = nil;
 static NSTimer *gTopWatchdogTimer = nil;
+static BOOL gBlockBrowserJump = NO;
+static IMP gOrigOpenURL = NULL;
+static IMP gOrigOpenURL3 = NULL;
+static IMP gOrigCanOpenURL = NULL;
 
 /* 打赏收款码图片地址，换码只改这里 */
 static NSString * const kACRewardQRURL = @"https://s41.ax1x.com/2026/12/10/pup9C6O.jpg";
@@ -819,6 +823,10 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)openWeChatScan;
 - (void)stopTopWatchdog;
 - (void)prepareForLeave;
+- (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on;
+- (void)onBlockURLRow:(UIButton *)sender;
+- (void)onBlockURLSwitch:(UISwitch *)sw;
 - (void)resumeAfterLeave;
 - (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel;
 - (void)holdTapBegan:(UILongPressGestureRecognizer *)g;
@@ -944,6 +952,12 @@ static const CGFloat kACOverlayLevel = 9000000.0;
         _panel.alpha = 1.0;
         [self refreshList];
     }
+    /* 拦截浏览器跳转：默认开，可在设置里关掉 */
+    gBlockBrowserJump = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_block_url"]
+        ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_block_url"] : YES;
+    [[NSUserDefaults standardUserDefaults] setBool:gBlockBrowserJump forKey:@"AC_block_url"];
+    ACInstallURLBlock();
+
     /* 音量键常开：音量+ 开始运行，音量− 停止运行 */
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
     [self volumeKeys:YES];
@@ -1284,6 +1298,87 @@ static UIColor *ACPurple(void) { return [UIColor colorWithRed:0.60 green:0.47 bl
 static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.22 green:0.79 blue:0.55 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.96 green:0.36 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 blue:1.00 alpha:1.0]; }
+
+/* ---------- 拦截 App 跳浏览器 ---------- */
+/* 开关打开时，把 http/https（以及 App Store、mailto）这类"往外跳"的 openURL 全部吃掉 */
+static BOOL ACURLShouldBlock(NSURL *u)
+{
+    NSString *sc;
+
+    if (!gBlockBrowserJump) return NO;
+    if (![u isKindOfClass:[NSURL class]]) return NO;
+
+    sc = [[u scheme] lowercaseString];
+    if (sc.length == 0) return NO;
+
+    if ([sc isEqualToString:@"http"] || [sc isEqualToString:@"https"] ||
+        [sc isEqualToString:@"itms"] || [sc isEqualToString:@"itms-apps"] ||
+        [sc isEqualToString:@"mailto"]) {
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL acOpenURL1(id self, SEL _cmd, NSURL *u)
+{
+    if (ACURLShouldBlock(u)) {
+        NSLog(@"[AutoClicker] 已拦截跳转: %@", u);
+        return NO;
+    }
+    if (!gOrigOpenURL) return NO;
+    return ((BOOL (*)(id, SEL, NSURL *))gOrigOpenURL)(self, _cmd, u);
+}
+
+static void acOpenURL3(id self, SEL _cmd, NSURL *u, NSDictionary *opt, void (^completion)(BOOL))
+{
+    if (ACURLShouldBlock(u)) {
+        NSLog(@"[AutoClicker] 已拦截跳转: %@", u);
+        if (completion) completion(NO);
+        return;
+    }
+    if (!gOrigOpenURL3) {
+        if (completion) completion(NO);
+        return;
+    }
+    ((void (*)(id, SEL, NSURL *, NSDictionary *, void (^)(BOOL)))gOrigOpenURL3)(self, _cmd, u, opt, completion);
+}
+
+static BOOL acCanOpenURL1(id self, SEL _cmd, NSURL *u)
+{
+    if (ACURLShouldBlock(u)) return NO;
+    if (!gOrigCanOpenURL) return NO;
+    return ((BOOL (*)(id, SEL, NSURL *))gOrigCanOpenURL)(self, _cmd, u);
+}
+
+static void ACInstallURLBlock(void)
+{
+    static BOOL done = NO;
+    Class cls;
+    Method m;
+
+    if (done) return;
+    done = YES;
+
+    cls = [UIApplication class];
+
+    m = class_getInstanceMethod(cls, @selector(openURL:));
+    if (m) {
+        gOrigOpenURL = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acOpenURL1);
+    }
+
+    m = class_getInstanceMethod(cls, NSSelectorFromString(@"openURL:options:completionHandler:"));
+    if (m) {
+        gOrigOpenURL3 = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acOpenURL3);
+    }
+
+    m = class_getInstanceMethod(cls, @selector(canOpenURL:));
+    if (m) {
+        gOrigCanOpenURL = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acCanOpenURL1);
+    }
+}
 
 - (UIColor *)lighten:(UIColor *)c
 {
@@ -4562,25 +4657,89 @@ static BOOL ACLoadConfigFile(NSString *path)
     return y + h + 4;
 }
 
-/* 设置页：264 × 352（约 3:4）紧凑排布 */
+/* 设置页专用开关行：标题 + 小字 + 右侧 UISwitch，整行点也能切 */
+- (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    UILabel *l1, *l2;
+    UISwitch *sw;
+    CGFloat h = 38.0;
+
+    b.frame = CGRectMake(12, y, w - 24, h);
+    b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
+    b.layer.cornerRadius = 12;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+    [b addTarget:self action:@selector(onBlockURLRow:) forControlEvents:UIControlEventTouchUpInside];
+    [host addSubview:b];
+
+    l1 = [self label:title size:12.5 color:[UIColor whiteColor] bold:YES];
+    l1.frame = CGRectMake(14, 4, w - 24 - 82, 17);
+    l1.userInteractionEnabled = NO;
+    [b addSubview:l1];
+
+    l2 = [self label:sub size:9 color:[UIColor colorWithWhite:1.0 alpha:0.72] bold:NO];
+    l2.frame = CGRectMake(14, 21, w - 24 - 82, 13);
+    l2.userInteractionEnabled = NO;
+    [b addSubview:l2];
+
+    sw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 24 - 60, 4, 51, 31)];
+    sw.onTintColor = ACGreen();
+    sw.on = on;
+    sw.tag = 306;
+    sw.transform = CGAffineTransformMakeScale(0.80, 0.80);
+    [sw addTarget:self action:@selector(onBlockURLSwitch:) forControlEvents:UIControlEventValueChanged];
+    [b addSubview:sw];
+
+    return y + h + 4;
+}
+
+- (void)onBlockURLRow:(UIButton *)sender
+{
+    UISwitch *sw = (UISwitch *)[sender viewWithTag:306];
+
+    if (!sw) return;
+
+    sw.on = !sw.on;
+    [self onBlockURLSwitch:sw];
+}
+
+- (void)onBlockURLSwitch:(UISwitch *)sw
+{
+    gBlockBrowserJump = sw.on;
+    [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_block_url"];
+    [self setHUD:(sw.on ? @"已拦截浏览器跳转" : @"已放行浏览器跳转")];
+}
+
+/* 设置页：标题 + 可上下滑的内容区 + 底部固定「完成」 */
 - (void)onSettings
 {
     UIView *card, *info;
+    UIScrollView *sv;
     UILabel *t, *d, *v;
     CAGradientLayer *g;
-    CGFloat w, y, iw;
+    CGFloat w, y, iw, ch;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:@"设置" height:368];
     iw = w - 24;
 
+    /* 行多了就靠这块滚，不再靠加高卡片 */
+    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 256)];
+    sv.backgroundColor = [UIColor clearColor];
+    sv.showsVerticalScrollIndicator = YES;
+    sv.alwaysBounceVertical = YES;
+    sv.contentInset = UIEdgeInsetsMake(6, 0, 6, 0);
+    [card addSubview:sv];
+
     /* 欢迎卡：压到 86 高 */
-    info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, iw, 86)];
+    info = [[UIView alloc] initWithFrame:CGRectMake(12, 2, iw, 86)];
     info.backgroundColor = [UIColor clearColor];
     info.layer.cornerRadius = 14;
     info.layer.borderWidth = 1.0;
     info.layer.borderColor = [ACBlue() colorWithAlphaComponent:0.38].CGColor;
-    [card addSubview:info];
+    [sv addSubview:info];
 
     g = [CAGradientLayer layer];
     g.frame = info.bounds;
@@ -4609,32 +4768,43 @@ static BOOL ACLoadConfigFile(NSString *path)
     v.frame = CGRectMake(0, 60, iw, 14);
     [info addSubview:v];
 
-    y = 146;
-    y = [self setRowC:card y:y width:w
+    y = 96;
+    y = [self setRowC:sv y:y width:w
                 title:@"使用说明"
                   sub:@"识图 / 分支 / 运行 怎么用"
                 color:[ACPurple() colorWithAlphaComponent:0.26]
                 block:^{ [self showHelp]; }];
 
-    y = [self setRowC:card y:y width:w
+    y = [self setRowC:sv y:y width:w
                 title:@"联系作者"
                   sub:@"点击跳转 QQ，反馈问题"
                 color:[ACOrange() colorWithAlphaComponent:0.24]
                 block:^{ [self openAuthor]; }];
 
-    y = [self setRowC:card y:y width:w
+    y = [self setRowC:sv y:y width:w
                 title:@"打赏作者"
                   sub:@"请作者喝杯奶茶，微信扫码随意打赏"
                 color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.88]
                 block:^{ [self showReward]; }];
 
-    y = [self setRowC:card y:y width:w
+    y = [self setRowC:sv y:y width:w
                 title:@"更新最新版本"
                   sub:@"暂未开通此功能"
                 color:[ACBlue() colorWithAlphaComponent:0.9]
                 block:^{ [self onCheckUpdate]; }];
 
-    [self setRowC:card y:y width:w
+    /* 拦截浏览器跳转开关 */
+    y = [self switchRowC:sv y:y width:w
+                  title:@"拦截浏览器跳转"
+                    sub:@"挡住 http 跳转、不跳 Safari"
+                     on:gBlockBrowserJump];
+
+    ch = y + 2.0;
+    if (ch < 256.0) ch = 256.0;
+    sv.contentSize = CGSizeMake(w, ch);
+
+    /* 完成固定贴在卡片底部，不用滚到底才点得到 */
+    [self setRowC:card y:314 width:w
             title:@"完成" sub:nil
             color:[ACGreen() colorWithAlphaComponent:0.88]
             block:^{ [self closeSheets]; }];
