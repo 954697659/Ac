@@ -5665,7 +5665,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     b.backgroundColor = [ACGreen() colorWithAlphaComponent:0.85];
     [card addSubview:b];
 
-    b = [self mini:@"打开微信" action:@selector(onOpenWeChat)];
+    b = [self mini:@"打开微信扫一扫" action:@selector(onOpenWeChat)];
     b.frame = CGRectMake(18, 348, w - 36, 40);
     b.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     b.backgroundColor = [ACBlue() colorWithAlphaComponent:0.9];
@@ -5916,28 +5916,45 @@ static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *ms
     });
 }
 
-/* 打开微信：优先用解出来的收款链接直达，兜底才拉微信首页 */
+/* 打开微信「扫一扫」：先确保赞赏码在相册里，再按 scheme 逐个尝试直达扫一扫，
+   全都不行才退回纯启动微信（不再用裸 weixin://，那条会被微信当成网页去加载、弹「页面无法访问」） */
 - (void)onOpenWeChat
 {
-    /* 只负责把微信拉起来。优先 bundleID 纯启动（微信不会解析任何链接），
-       失败才退回 weixin:// —— 后者在部分版本会被微信当成网页去加载，于是弹「页面无法访问」 */
-    [self prepareForLeave];
+    UIImage *img = ACRewardQRImage();
+    NSInteger level, st;
 
-    if (ACOpenAppByBundleID(@"com.tencent.xin")) return;
+    if (img) {
+        /* 剪贴板兜底：扫一扫里的图取不到时，用户还能长按粘贴 */
+        [UIPasteboard generalPasteboard].image = img;
 
-    [self openFirstURL:@[@"weixin://"] index:0];
+        /* 先把赞赏码落进相册，微信扫一扫的「相册」里才有第一张可选 */
+        level = ACRewardPhotoKeyLevel();
+        if (level != 0) {
+            st = ACPhotoStatus(level);
+            if (st == 3 || st == 4) {
+                ACSaveToAlbumReport(img, nil);
+            } else if (st == 0) {
+                ACPhotoRequest(level, ^(BOOL ok) {
+                    if (ok) ACSaveToAlbumReport(img, nil);
+                });
+            }
+        }
+    }
+
+    [self openFirstURL:@[@"weixin://dl/scan", @"weixin://scanqrcode"] index:0];
 }
 
-/* 打开微信并跳到「扫一扫」界面：按可用 scheme 逐个回退 */
+/* 兼容旧入口：跟「打开微信」同一条链路 */
 - (void)openWeChatScan
 {
-    /* 保留入口，统一退回「打开微信」 */
-    [self openFirstURL:@[@"weixin://"] index:0];
+    [self onOpenWeChat];
 }
 
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i
 {
     if (i >= urls.count) {
+        /* 深链全被拒：退到纯启动微信，至少让用户能自己点右上角「+」 */
+        if (ACOpenAppByBundleID(@"com.tencent.xin")) return;
         [self resumeAfterLeave];
         return;
     }
@@ -6002,7 +6019,7 @@ completionHandler:^(BOOL ok) {
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
-/* 添加动作里的整条行：宽满 / 高 56，标题左对齐、副标题下一行 */
+/* 添加动作里的整条行：宽满 / 高 46，标题左对齐、副标题下一行 */
 - (void)actionTile:(UIView *)card rect:(CGRect)f
              title:(NSString *)t sub:(NSString *)sub
              color:(UIColor *)c block:(void (^)(void))b
@@ -6048,13 +6065,13 @@ completionHandler:^(BOOL ok) {
     [btn addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
     if (b) objc_setAssociatedObject(btn, "blk", b, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
-    l1 = [self label:t size:15 color:[UIColor whiteColor] bold:YES];
-    l1.frame = CGRectMake(16, 8, f.size.width - 32, 21);
+    l1 = [self label:t size:14 color:[UIColor whiteColor] bold:YES];
+    l1.frame = CGRectMake(14, (f.size.height - 32) / 2.0, f.size.width - 28, 19);
     l1.userInteractionEnabled = NO;
     [btn addSubview:l1];
 
-    l2 = [self label:sub size:10 color:[UIColor colorWithWhite:1.0 alpha:0.76] bold:NO];
-    l2.frame = CGRectMake(16, 30, f.size.width - 32, 15);
+    l2 = [self label:sub size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.76] bold:NO];
+    l2.frame = CGRectMake(14, (f.size.height - 32) / 2.0 + 18, f.size.width - 28, 14);
     l2.userInteractionEnabled = NO;
     [btn addSubview:l2];
 
@@ -6072,23 +6089,23 @@ completionHandler:^(BOOL ok) {
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
-                    height:320];
+                    height:284];
     [self sheetCloseBtn:card];
 
-    [self actionRow:card rect:CGRectMake(12, 50, iw, 56)
+    [self actionRow:card rect:CGRectMake(12, 50, iw, 46)
               title:@"识图" sub:@"框选图案识别"
               color:[ACPurple() colorWithAlphaComponent:0.85] block:^{ [self addFind]; }];
 
-    [self actionRow:card rect:CGRectMake(12, 112, iw, 56)
+    [self actionRow:card rect:CGRectMake(12, 102, iw, 46)
               title:@"点击" sub:@"点一下记坐标"
               color:[ACBlue() colorWithAlphaComponent:0.85] block:^{ [self addTap]; }];
 
-    [self actionRow:card rect:CGRectMake(12, 174, iw, 56)
+    [self actionRow:card rect:CGRectMake(12, 154, iw, 46)
               title:@"提示" sub:@"顶部显示文字"
               color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
               block:^{ [self addText]; }];
 
-    [self actionRow:card rect:CGRectMake(12, 236, iw, 56)
+    [self actionRow:card rect:CGRectMake(12, 206, iw, 46)
               title:@"等待" sub:@"暂停 N 秒"
               color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
               block:^{ [self addWait]; }];
