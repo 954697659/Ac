@@ -1,13 +1,13 @@
 //
 //  Tweak.m
-//  AutoClicker —— 免越狱「识图 / 点击 / 等待」脚本式连点器
+//  AutoClicker —— 免越狱「识图 / 点击 / 提示」脚本式连点器
 //
 //  动作模型：
 //    识图   绑定一张模板图 + 阈值，命中后可选自动点击图像中心；
 //           自带「成功分支」与「失败分支」，两条分支里可以继续挂
-//           点击 / 等待 / 识图，可无限嵌套。
-//    点击   固定屏幕坐标。
-//    等待   毫秒数。
+//           点击 / 提示 / 识图，可无限嵌套。
+//    点击   固定屏幕坐标，可设按下时长与连点次数。
+//    提示   屏幕顶部显示一行文字，不暂停脚本。
 //
 //  执行：主流程顺序执行，识图按结果走对应分支，走完继续往下；
 //        整条脚本跑完自动从头循环，直到手动停止。
@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"7.5";
+static NSString * const kACVersion     = @"7.7";
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -420,8 +420,6 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"note"] = @"";
         d[@"dur"] = @(30);
         d[@"times"] = @(1);
-    } else if ([type isEqualToString:@"wait"]) {
-        d[@"ms"] = @500;
     } else if ([type isEqualToString:@"text"]) {
         d[@"text"] = @"提示";
         d[@"dur"]  = @(2.0);
@@ -468,6 +466,32 @@ static void ACSaveScript(void)
     [[NSUserDefaults standardUserDefaults] setObject:gScript forKey:@"AC_script_backup"];
 }
 
+/* 递归去掉分支里的等待动作 */
+static NSMutableDictionary *ACStripWait(NSMutableDictionary *d)
+{
+    NSArray *keys = @[@"ok", @"fail"];
+    NSInteger k;
+
+    for (k = 0; k < (NSInteger)keys.count; k++) {
+        id v = d[keys[(NSUInteger)k]];
+        NSMutableArray *keep;
+        NSUInteger i;
+
+        if (![v isKindOfClass:[NSArray class]]) continue;
+
+        keep = [NSMutableArray array];
+        for (i = 0; i < [(NSArray *)v count]; i++) {
+            id it = ((NSArray *)v)[i];
+
+            if (![it isKindOfClass:[NSMutableDictionary class]]) continue;
+            if ([((NSDictionary *)it)[@"type"] isEqualToString:@"wait"]) continue;
+            [keep addObject:ACStripWait((NSMutableDictionary *)it)];
+        }
+        d[keys[(NSUInteger)k]] = keep;
+    }
+    return d;
+}
+
 static void ACLoadScript(void)
 {
     id raw;
@@ -495,6 +519,8 @@ static void ACLoadScript(void)
             type = d[@"type"];
             if (![type isKindOfClass:[NSString class]]) continue;
 
+            if ([type isEqualToString:@"wait"]) continue;   /* 等待动作已移除，旧脚本跳过 */
+
             if ([type isEqualToString:@"find"]) {
                 if (![d[@"ok"] isKindOfClass:[NSMutableArray class]]) {
                     d[@"ok"] = [NSMutableArray array];
@@ -503,7 +529,7 @@ static void ACLoadScript(void)
                     d[@"fail"] = [NSMutableArray array];
                 }
             }
-            [out addObject:d];
+            [out addObject:ACStripWait(d)];
         }
     }
     gScript = out;
@@ -622,11 +648,6 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
                 ACExecTap(step);
                 ACNotify([NSString stringWithFormat:@"点击 (%.0f,%.0f)",
                           [step[@"x"] doubleValue], [step[@"y"] doubleValue]]);
-            } else if ([type isEqualToString:@"wait"]) {
-                int ms = (int)[step[@"ms"] integerValue];
-                if (ms < 0) ms = 0;
-                ACNotify([NSString stringWithFormat:@"等待 %d ms", ms]);
-                if (!ACWait(ms)) return NO;
             } else if ([type isEqualToString:@"find"]) {
                 if (!ACExecFind(step, depth)) return NO;
             } else if ([type isEqualToString:@"text"]) {
@@ -1688,7 +1709,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     if ([type isEqualToString:@"find"]) return [UIColor colorWithRed:0.56 green:0.36 blue:0.96 alpha:1.0];
     if ([type isEqualToString:@"tap"])  return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
     if ([type isEqualToString:@"text"]) return [UIColor colorWithRed:0.35 green:0.74 blue:0.66 alpha:1.0];
-    return [UIColor colorWithRed:0.94 green:0.63 blue:0.13 alpha:1.0];
+    return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
 }
 
 - (NSString *)badgeForType:(NSString *)type
@@ -1696,7 +1717,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     if ([type isEqualToString:@"find"]) return @"识图";
     if ([type isEqualToString:@"tap"])  return @"点击";
     if ([type isEqualToString:@"text"]) return @"提示";
-    return @"等待";
+    return @"点击";
 }
 
 - (NSString *)headingForStep:(NSDictionary *)step
@@ -1714,7 +1735,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         return @"点击动作";
     }
     if ([type isEqualToString:@"text"]) return @"提示";
-    return @"等待动作";
+    return @"点击动作";
 }
 
 - (NSString *)detailForStep:(NSDictionary *)step
@@ -2224,8 +2245,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         [self editFind:step];
     } else if ([type isEqualToString:@"tap"]) {
         [self editTap:step];
-    } else {
-        [self editWait:step];
+    } else if ([type isEqualToString:@"text"]) {
+        [self askText:step];
     }
 }
 
@@ -2331,23 +2352,6 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         [self refreshList];
         [self setHUD:[NSString stringWithFormat:@"已添加点击 (%.0f,%.0f)", p.x, p.y]];
     }];
-}
-
-- (void)addWait
-{
-    NSMutableDictionary *step;
-
-    [self stopIfRunning];
-
-    step = ACNewStep(@"wait");
-    [[self addTarget] addObject:step];
-
-    gEditTarget = nil;
-    gEditTargetName = nil;
-    ACSaveScript();
-    [self refreshList];
-    [self setHUD:@"已添加等待，可调时长"];
-    [self editWait:step];
 }
 
 - (void)addText
@@ -2729,8 +2733,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         nb.frame = CGRectMake(18, 78, iw, 44);
         nb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
         nb.layer.cornerRadius = 10;
-        nb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        nb.titleEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 0);
+        nb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
         nb.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
         [nb setTitle:(([n isKindOfClass:[NSString class]] && n.length > 0) ? n : @"点击输入备注")
             forState:UIControlStateNormal];
@@ -3143,8 +3146,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [card addSubview:pos];
 
     /* 按下时长 */
-    cap = [self label:@"按下时长" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.60] bold:NO];
-    cap.frame = CGRectMake(18, 120, 90, 16);
+    cap = [self label:@"按下时长 · 点右上数值可改" size:11.5
+                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, 120, w - 150, 16);
     [card addSubview:cap];
 
     val = [self label:[NSString stringWithFormat:@"%.0f ms", dur]
@@ -3160,25 +3164,19 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [card addSubview:val];
 
     {
-        UILabel *tip;
-
         b = [self mini:@"30ms" action:@selector(onTapDurPreset:)];
         b.tag = 30;
-        b.frame = CGRectMake(18, 142, 84, 32);
+        b.frame = CGRectMake((w - 120) / 2.0, 142, 120, 32);
         if ((NSInteger)dur == 30) {
             b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
         }
         [card addSubview:b];
-
-        tip = [self label:@"点右上角数值可输入自定义" size:10
-                    color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
-        tip.frame = CGRectMake(18 + 90, 150, iw - 90, 16);
-        [card addSubview:tip];
     }
 
     /* 执行次数 */
-    cap = [self label:@"执行次数" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.60] bold:NO];
-    cap.frame = CGRectMake(18, 186, 90, 16);
+    cap = [self label:@"执行次数 · 点右上数值可改" size:11.5
+                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, 186, w - 150, 16);
     [card addSubview:cap];
 
     val = [self label:[NSString stringWithFormat:@"%ld 次",
@@ -3195,21 +3193,15 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [card addSubview:val];
 
     {
-        UILabel *tip;
         NSInteger times = MAX(1, [step[@"times"] integerValue]);
 
         b = [self mini:@"1 次" action:@selector(onTapTimesPreset:)];
         b.tag = 1;
-        b.frame = CGRectMake(18, 208, 84, 32);
+        b.frame = CGRectMake((w - 120) / 2.0, 208, 120, 32);
         if (times == 1) {
             b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
         }
         [card addSubview:b];
-
-        tip = [self label:@"点右上角数值可输入自定义" size:10
-                    color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
-        tip.frame = CGRectMake(18 + 90, 216, iw - 90, 16);
-        [card addSubview:tip];
     }
 
     b = [self mini:@"重新取点（改坐标）" action:@selector(onTapPickAgain:)];
@@ -3365,88 +3357,6 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 {
     if (!_editingStep) return;
     [self askNote:_editingStep isFind:NO];
-}
-
-- (void)editWait:(NSMutableDictionary *)step
-{
-    UIView *card;
-    CGFloat w;
-    UILabel *val;
-    UILabel *cap;
-    UIButton *minus;
-    UIButton *plus;
-    UIButton *done;
-    NSArray *presets;
-    CGFloat pw;
-    NSUInteger i;
-
-    _editingStep = step;
-    card = [self openEditor:@"等待动作" height:248];
-    w = card.frame.size.width;
-
-    val = [self label:[NSString stringWithFormat:@"%ld ms", (long)[step[@"ms"] integerValue]]
-                size:24 color:[UIColor whiteColor] bold:YES];
-    val.textAlignment = NSTextAlignmentCenter;
-    val.frame = CGRectMake(0, 46, w, 32);
-    val.tag = 101;
-    [card addSubview:val];
-
-    cap = [self label:@"每步之间的停顿" size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.5] bold:NO];
-    cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(0, 80, w, 14);
-    [card addSubview:cap];
-
-    minus = [self mini:@"− 100" action:@selector(onWaitMinus:)];
-    minus.frame = CGRectMake(18, 100, 76, 34);
-    [card addSubview:minus];
-
-    plus = [self mini:@"+ 100" action:@selector(onWaitPlus:)];
-    plus.frame = CGRectMake(w - 94, 100, 76, 34);
-    [card addSubview:plus];
-
-    presets = @[@300, @500, @1000, @2000];
-    pw = (w - 36 - 3 * 6) / 4.0;
-    for (i = 0; i < presets.count; i++) {
-        UIButton *p = [self mini:[NSString stringWithFormat:@"%@", presets[i]]
-                          action:@selector(onWaitPreset:)];
-        p.tag = [presets[i] integerValue];
-        p.frame = CGRectMake(18 + i * (pw + 6), 146, pw, 34);
-        [card addSubview:p];
-    }
-
-    done = [self mini:@"完成" action:@selector(onDone:)];
-    done.frame = CGRectMake(18, 190, w - 36, 34);
-    done.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
-    [card addSubview:done];
-}
-
-- (void)onWaitMinus:(UIButton *)sender
-{
-    NSInteger ms = [_editingStep[@"ms"] integerValue] - 100;
-    if (ms < 0) ms = 0;
-    _editingStep[@"ms"] = @(ms);
-    [self editorValueLabel].text = [NSString stringWithFormat:@"%ld ms", (long)ms];
-    ACSaveScript();
-    [self refreshList];
-}
-
-- (void)onWaitPlus:(UIButton *)sender
-{
-    NSInteger ms = [_editingStep[@"ms"] integerValue] + 100;
-    if (ms > 60000) ms = 60000;
-    _editingStep[@"ms"] = @(ms);
-    [self editorValueLabel].text = [NSString stringWithFormat:@"%ld ms", (long)ms];
-    ACSaveScript();
-    [self refreshList];
-}
-
-- (void)onWaitPreset:(UIButton *)sender
-{
-    NSInteger ms = sender.tag;
-    _editingStep[@"ms"] = @(ms);
-    [self editorValueLabel].text = [NSString stringWithFormat:@"%ld ms", (long)ms];
-    ACSaveScript();
-    [self refreshList];
 }
 
 #pragma mark 配置文件
@@ -4006,7 +3916,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     t.frame = CGRectMake(0, 16, w - 24, 28);
     [info addSubview:t];
 
-    d = [self label:@"Ey苏桑连点器 · 免越狱注入版\n识图 / 点击 / 等待，识图可挂成功与失败分支\n完全免费，禁止倒卖"
+    d = [self label:@"Ey苏桑连点器 · 免越狱注入版\n识图 / 点击 / 提示，识图可挂成功与失败分支\n完全免费，禁止倒卖"
                size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
     d.numberOfLines = 0;
     d.textAlignment = NSTextAlignmentCenter;
