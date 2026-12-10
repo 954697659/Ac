@@ -207,13 +207,15 @@ static void ACGuardAddToWindow(UIWindow *w)
 
     /* 2x2 放在左上角，颜色全透明，肉眼看不见；
        注意不能设 alpha 或 hidden，否则这一层不参与渲染，系统就不会把它当安全内容 */
-    f = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 2, 2)];
+    f = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 4, 4)];
     f.secureTextEntry = YES;
     f.userInteractionEnabled = NO;
-    f.backgroundColor = [UIColor clearColor];
-    f.textColor = [UIColor clearColor];
+    f.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.02];   /* 留 2% 让它真去画 */
+    f.textColor = [UIColor colorWithWhite:1.0 alpha:0.02];
     f.tintColor = [UIColor clearColor];
-    f.text = @" ";
+    f.font = [UIFont systemFontOfSize:2.0];
+    f.text = @"•";
+    f.alpha = 1.0;
     f.tag = 9311;
     [w addSubview:f];
     [w bringSubviewToFront:f];
@@ -1098,6 +1100,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)keepBallOnScreen;
 - (void)snapBallToEdge:(BOOL)animated;
 - (void)onToggleFold:(UIButton *)b;
+- (void)onScreenCaptureChanged:(NSNotification *)n;
 - (void)layoutPanel;
 - (void)removeMask;
 - (void)closeSheets;
@@ -1275,6 +1278,12 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
                                                  name:UIDeviceOrientationDidChangeNotification
                                                object:nil];
     gLastUISize = ACScreenBounds().size;
+
+    /* 录屏状态变化：开着防录屏时把球藏起来 */
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onScreenCaptureChanged:)
+                                                 name:UIScreenCapturedDidChangeNotification
+                                               object:nil];
 
     /* 看门狗：每秒把悬浮窗重新顶到最上层，防止被 App 弹窗 / 广告 / 浮层盖住 */
     [self startTopWatchdog];
@@ -1471,6 +1480,16 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 }
 
 /* 悬浮球被摆到窗口外面（换方向、窗口尺寸突变）时每秒兜一次，绝不让它凭空消失 */
+/* 兜底：一旦系统在录屏（isCaptured），直接把球藏起来，录出来就没有球 */
+- (void)onScreenCaptureChanged:(NSNotification *)n
+{
+    BOOL cap = NO;
+
+    if (@available(iOS 11.0, *)) cap = [UIScreen mainScreen].isCaptured;
+
+    if (_ball) _ball.alpha = (gScreenGuard && cap) ? 0.0 : 1.0;
+}
+
 - (void)keepBallOnScreen
 {
     CGRect wb;
@@ -1511,6 +1530,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         } else {
             [self raiseOverlay];
             [self keepBallOnScreen];
+            if (gScreenGuard) [self onScreenCaptureChanged:nil];
             if (gScreenGuard) ACApplyScreenGuard(self.window);
         }
     }];
@@ -6168,6 +6188,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
         gScreenGuard = sw.on;
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_guard"];
         ACApplyScreenGuard(self.window);
+        [self onScreenCaptureChanged:nil];
         [self setHUD:(sw.on ? @"防录屏已开，悬浮球不进画面" : @"防录屏已关，悬浮球会进画面")];
         return;
     }
