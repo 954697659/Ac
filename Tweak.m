@@ -6040,13 +6040,16 @@ completionHandler:^(BOOL ok) {
     [btn addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
     if (b) objc_setAssociatedObject(btn, "blk", b, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
+    /* 两行文字整体在按钮里上下居中，并且水平居中 */
     l1 = [self label:t size:14 color:[UIColor whiteColor] bold:YES];
-    l1.frame = CGRectMake(14, (f.size.height - 32) / 2.0, f.size.width - 28, 19);
+    l1.textAlignment = NSTextAlignmentCenter;
+    l1.frame = CGRectMake(8, (f.size.height - 34) / 2.0, f.size.width - 16, 20);
     l1.userInteractionEnabled = NO;
     [btn addSubview:l1];
 
     l2 = [self label:sub size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.76] bold:NO];
-    l2.frame = CGRectMake(14, (f.size.height - 32) / 2.0 + 18, f.size.width - 28, 14);
+    l2.textAlignment = NSTextAlignmentCenter;
+    l2.frame = CGRectMake(8, (f.size.height - 34) / 2.0 + 19, f.size.width - 16, 14);
     l2.userInteractionEnabled = NO;
     [btn addSubview:l2];
 
