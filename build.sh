@@ -27,8 +27,10 @@ LDFLAGS="-Wl,-dead_strip -Wl,-x"
 
 rm -f *.o AutoClicker_*.dylib AutoClicker.dylib Tweak.obf.m
 
-# 标识符混淆：编译前把类名 / 函数名 / 全局变量名换掉，源码本身不动
-# 想临时关掉就把下面这个 1 改成 0
+# 标识符混淆 + 字符串加密：编译前把类名 / 函数名 / 全局变量名换掉，
+# 同时把 @"..." 文案、NSUserDefaults key、URL、SDK 关键词加密成运行期解码，
+# 产物里 strings 抓不到明文。源码本身不动。
+# 想全部关掉就把下面这个 1 改成 0；只想关字符串加密：AC_NO_STR=1 ./build.sh
 OBFUSCATE=1
 SRC="Tweak.m"
 if [ "$OBFUSCATE" = "1" ]; then

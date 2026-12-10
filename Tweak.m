@@ -192,6 +192,52 @@ static CGRect ACOverlayVisibleRect(UIWindow *win)
     return r;
 }
 
+/* ---------- 防录屏 / 防截屏 ----------
+   原理：把一个 isSecureTextEntry 的隐藏输入框塞进窗口，系统会把含它的整棵图层
+   当作"安全内容"，录屏 / 截图时这块直接黑掉。开和关只增删这一个输入框 */
+static BOOL gScreenGuard = NO;
+
+static void ACGuardAddToWindow(UIWindow *w)
+{
+    UITextField *f;
+
+    if (!w) return;
+    if (w.rootViewController.view == nil) return;
+    if ([w viewWithTag:9311] != nil) return;      /* 已经装过 */
+
+    f = [[UITextField alloc] initWithFrame:CGRectMake(1, 1, 1, 1)];
+    f.secureTextEntry = YES;
+    f.userInteractionEnabled = NO;
+    f.backgroundColor = [UIColor clearColor];
+    f.textColor = [UIColor clearColor];
+    f.tintColor = [UIColor clearColor];
+    f.text = @" ";
+    f.alpha = 0.01;                                /* 几乎全透明，肉眼看不见 */
+    f.tag = 9311;
+    [w addSubview:f];
+    [w bringSubviewToFront:f];
+}
+
+static void ACGuardDelFromWindow(UIWindow *w)
+{
+    UIView *v;
+
+    if (!w) return;
+    v = [w viewWithTag:9311];
+    if (v) [v removeFromSuperview];
+}
+
+static void ACApplyScreenGuard(void)
+{
+    @try {
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (!w) continue;
+            if (gScreenGuard) ACGuardAddToWindow(w);
+            else ACGuardDelFromWindow(w);
+        }
+    } @catch (NSException *e) {}
+}
+
 /* 上次排版时的界面尺寸，用来判断方向到底有没有变 */
 static CGSize gLastUISize = {0, 0};
 
@@ -1020,6 +1066,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)onDeviceOrientationChange:(NSNotification *)n;
 - (void)applyOrientationLayout;
 - (void)keepBallOnScreen;
+- (void)snapBallToEdge:(BOOL)animated;
 - (void)layoutPanel;
 - (void)removeMask;
 - (void)closeSheets;
@@ -1166,6 +1213,12 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_block_url"] : YES;
     [[NSUserDefaults standardUserDefaults] setBool:gBlockBrowserJump forKey:@"AC_block_url"];
     ACInstallURLBlock();
+
+    /* 防录屏 / 防截屏：默认关 */
+    gScreenGuard = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_guard"]
+        ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_guard"] : NO;
+    [[NSUserDefaults standardUserDefaults] setBool:gScreenGuard forKey:@"AC_guard"];
+    ACApplyScreenGuard();
 
     /* 广告加速跳过：默认开，可在设置里关掉 */
     gAdAccel = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_ad_accel"]
@@ -1427,6 +1480,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         } else {
             [self raiseOverlay];
             [self keepBallOnScreen];
+            if (gScreenGuard) ACApplyScreenGuard();
         }
     }];
     [[NSRunLoop mainRunLoop] addTimer:gTopWatchdogTimer forMode:NSRunLoopCommonModes];
@@ -1529,18 +1583,71 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 {
     CGPoint d = [g translationInView:self.window];
     CGRect f = _ball.frame;
-    CGRect sb = ACScreenBounds();
+    CGRect vis = ACOverlayVisibleRect(self.window);
 
     f.origin.x += d.x;
     f.origin.y += d.y;
-    if (f.origin.x < 0) f.origin.x = 0;
-    if (f.origin.y < 24) f.origin.y = 24;
-    if (CGRectGetMaxX(f) > sb.size.width) f.origin.x = sb.size.width - f.size.width;
-    if (CGRectGetMaxY(f) > sb.size.height - 24) f.origin.y = sb.size.height - 24 - f.size.height;
+    if (f.origin.x < vis.origin.x) f.origin.x = vis.origin.x;
+    if (f.origin.y < vis.origin.y + 24) f.origin.y = vis.origin.y + 24;
+    if (CGRectGetMaxX(f) > CGRectGetMaxX(vis)) {
+        f.origin.x = CGRectGetMaxX(vis) - f.size.width;
+    }
+    if (CGRectGetMaxY(f) > CGRectGetMaxY(vis) - 24) {
+        f.origin.y = CGRectGetMaxY(vis) - 24 - f.size.height;
+    }
 
     _ball.frame = f;
     [g setTranslation:CGPointZero inView:self.window];
-    [self layoutPanel];
+
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        [self snapBallToEdge:YES];      /* 松手自动吸到左右边缘 */
+    } else {
+        [self layoutPanel];
+    }
+}
+
+/* 吸附到最近的左右边缘，纵向保持原位并夹进可见区 */
+- (void)snapBallToEdge:(BOOL)animated
+{
+    CGRect vis;
+    CGRect f;
+    CGFloat x;
+
+    if (!_ball) return;
+
+    vis = ACOverlayVisibleRect(self.window);
+    f = _ball.frame;
+
+    /* 靠左还是靠右：以球心在可见区中线的哪一边为准 */
+    if (CGRectGetMidX(f) < CGRectGetMidX(vis)) {
+        x = vis.origin.x + 8.0;
+    } else {
+        x = CGRectGetMaxX(vis) - f.size.width - 8.0;
+    }
+    if (x < vis.origin.x) x = vis.origin.x;
+
+    f.origin.x = x;
+    if (f.origin.y < vis.origin.y + 24) f.origin.y = vis.origin.y + 24;
+    if (CGRectGetMaxY(f) > CGRectGetMaxY(vis) - 24) {
+        f.origin.y = CGRectGetMaxY(vis) - 24 - f.size.height;
+    }
+
+    if (animated) {
+        [UIView animateWithDuration:0.18
+                              delay:0
+                            options:UIViewAnimationOptionCurveEaseOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            _ball.frame = f;
+        } completion:^(BOOL finished) {
+            [self layoutPanel];
+        }];
+    } else {
+        _ball.frame = f;
+        [self layoutPanel];
+    }
 }
 
 #pragma mark 面板
@@ -2918,6 +3025,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 面板中心是按绝对坐标存的，换方向后清掉让它按新屏居中，别跑到屏幕外 */
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"AC_panel_center"];
+    [self snapBallToEdge:NO];      /* 换方向后同样贴着边缘 */
     [self layoutPanel];
 
     gLastUISize = nb.size;
@@ -5964,7 +6072,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 {
     NSInteger tag = sw.superview.tag;
 
-    /* 402 = 广告加速；其它都当拦截跳转 */
+    /* 402 = 广告加速；403 = 防录屏防截屏；其它都当拦截跳转 */
     if (tag == 402) {
         gAdAccel = sw.on;
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_ad_accel"];
@@ -5974,6 +6082,14 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
         } else {
             [self setHUD:@"广告加速已关"];
         }
+        return;
+    }
+
+    if (tag == 403) {
+        gScreenGuard = sw.on;
+        [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_guard"];
+        ACApplyScreenGuard();
+        [self setHUD:(sw.on ? @"防录屏已开，录屏截图全黑" : @"防录屏已关")];
         return;
     }
 
@@ -6069,6 +6185,12 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                     sub:[NSString stringWithFormat:@"点这里拖动倍速，当前 %.1f 倍", gAdRateMul]
                      on:gAdAccel rowTag:402
                tapBlock:^{ [self showAdRateSheet]; }];
+
+    /* 防录屏 / 防截屏开关 */
+    y = [self switchRowC:sv y:y width:w
+                  title:@"防录屏 / 防截屏"
+                    sub:@"开着时录屏截图是黑的"
+                     on:gScreenGuard rowTag:403];
 
     /* 拦截浏览器跳转开关 */
     y = [self switchRowC:sv y:y width:w
