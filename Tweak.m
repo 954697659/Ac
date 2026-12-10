@@ -290,6 +290,27 @@ static void ACShowBadge(NSString *text)
     });
 }
 
+/* 显示提示并指定停留时长（秒，<=0 表示一直显示），不阻塞脚本 */
+static void ACShowBadgeDur(NSString *text, double dur)
+{
+    __weak id ui = gUI;
+    if (!text) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([ui respondsToSelector:@selector(showBadgeDurInfo:)]) {
+            [ui performSelector:@selector(showBadgeDurInfo:)
+                     withObject:@[text, @(dur)]];
+        }
+    });
+}
+
+/* 时长文案 */
+static NSString *ACDurText(double d)
+{
+    if (d <= 0) return @"一直显示";
+    if (d == (double)(long)d) return [NSString stringWithFormat:@"%ld 秒", (long)d];
+    return [NSString stringWithFormat:@"%.1f 秒", d];
+}
+
 #pragma mark - 点击注入（免越狱可行通道）
 
 /* 依次尝试：
@@ -407,6 +428,7 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"ms"] = @500;
     } else if ([type isEqualToString:@"text"]) {
         d[@"text"] = @"提示";
+        d[@"dur"]  = @(1.5);
     }
     return d;
 }
@@ -577,9 +599,12 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
                 if (!ACExecFind(step, depth)) return NO;
             } else if ([type isEqualToString:@"text"]) {
                 NSString *t = step[@"text"];
+                NSNumber *dn = step[@"dur"];
+                double dur = dn ? [dn doubleValue] : 1.5;
                 if (![t isKindOfClass:[NSString class]] || t.length == 0) t = @"·";
-                ACShowBadge(t);
-                ACNotify([NSString stringWithFormat:@"提示：%@", t]);
+                if (dur < 0) dur = 0;
+                ACShowBadgeDur(t, dur);
+                ACNotify([NSString stringWithFormat:@"提示：%@（%@，不暂停）", t, ACDurText(dur)]);
             }
         }
     }
@@ -611,6 +636,9 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
 }
 @end
 
+/* 默认 NO：悬浮窗不能成为 key window。编辑文字时临时置 YES，否则键盘不会弹出 */
+static BOOL gAllowWindowKey = NO;
+
 @interface ACPassWindow : UIWindow
 @end
 
@@ -625,7 +653,7 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
 }
 - (BOOL)canBecomeKeyWindow
 {
-    return NO;
+    return gAllowWindowKey;
 }
 @end
 
@@ -644,6 +672,7 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
     UIButton      *_delBtn;
     UIView        *_badge;
     UILabel       *_badgeLabel;
+    NSInteger      _badgeToken;
     BOOL           _deleteMode;
     UIScrollView  *_scroll;
     UIView        *_holder;
@@ -942,11 +971,22 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
 
 - (void)showBadge:(NSString *)text
 {
+    [self showBadgeDurInfo:@[(text ?: @""), @(-1)]];
+}
+
+- (void)showBadgeDurInfo:(NSArray *)info
+{
     CGRect sb = [UIScreen mainScreen].bounds;
     CGSize fit;
     CGFloat w;
+    NSString *text = (info.count > 0) ? info[0] : @"";
+    double dur = (info.count > 1) ? [info[1] doubleValue] : 1.5;
+    NSInteger token;
+
+    if (dur < 0) dur = 1.5;
 
     if (![text isKindOfClass:[NSString class]] || text.length == 0) {
+        _badgeToken++;
         _badge.hidden = YES;
         return;
     }
@@ -975,6 +1015,15 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     _badge.frame = CGRectMake((sb.size.width - w) / 2.0, 58, w, 28);
     _badgeLabel.frame = CGRectMake(15, 0, w - 30, 28);
     _badge.hidden = NO;
+
+    _badgeToken++;
+    token = _badgeToken;
+    if (dur > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dur * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (token == _badgeToken) _badge.hidden = YES;
+        });
+    }
 }
 
 - (void)updateRunBtn
@@ -993,26 +1042,49 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     return [UIColor colorWithRed:0.94 green:0.63 blue:0.13 alpha:1.0];
 }
 
-- (NSString *)titleForStep:(NSDictionary *)step
+- (NSString *)badgeForType:(NSString *)type
+{
+    if ([type isEqualToString:@"find"]) return @"识图";
+    if ([type isEqualToString:@"tap"])  return @"点击";
+    if ([type isEqualToString:@"text"]) return @"提示";
+    return @"等待";
+}
+
+- (NSString *)headingForStep:(NSDictionary *)step
+{
+    NSString *type = step[@"type"];
+
+    if ([type isEqualToString:@"find"]) return @"识图动作";
+    if ([type isEqualToString:@"tap"])  return @"点击动作";
+    if ([type isEqualToString:@"text"]) return @"文本提示";
+    return @"等待动作";
+}
+
+- (NSString *)detailForStep:(NSDictionary *)step
 {
     NSString *type = step[@"type"];
 
     if ([type isEqualToString:@"find"]) {
         NSString *img = step[@"image"];
-        NSString *imgName = (img && [img isKindOfClass:[NSString class]] && img.length > 0) ? @"已选图" : @"未选图";
-        return [NSString stringWithFormat:@"识图 · %.2f · %@",
-                [step[@"thresh"] doubleValue], imgName];
+        BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
+
+        return [NSString stringWithFormat:@"阈值 %.2f · %@ · %@",
+                [step[@"thresh"] doubleValue],
+                [step[@"click"] boolValue] ? @"命中后点击" : @"只识别",
+                has ? @"已选图" : @"未选图"];
     }
     if ([type isEqualToString:@"tap"]) {
-        return [NSString stringWithFormat:@"点击 · (%.0f, %.0f)",
+        return [NSString stringWithFormat:@"坐标 (%.0f, %.0f)",
                 [step[@"x"] doubleValue], [step[@"y"] doubleValue]];
     }
     if ([type isEqualToString:@"text"]) {
         NSString *t = step[@"text"];
+        NSNumber *dn = step[@"dur"];
+        double dur = dn ? [dn doubleValue] : 1.5;
         if (![t isKindOfClass:[NSString class]] || t.length == 0) t = @"（未填写）";
-        return [NSString stringWithFormat:@"提示 · %@", t];
+        return [NSString stringWithFormat:@"%@ · 显示 %@", t, ACDurText(dur)];
     }
-    return [NSString stringWithFormat:@"等待 · %ld ms", (long)[step[@"ms"] integerValue]];
+    return [NSString stringWithFormat:@"%ld 毫秒", (long)[step[@"ms"] integerValue]];
 }
 
 - (void)refreshList
@@ -1049,95 +1121,149 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         NSString *type;
         UIView *card;
         UIView *dot;
-        UILabel *lab;
+        UILabel *head;
+        UILabel *detail;
+        UILabel *btxt;
         CGFloat indent;
         CGFloat cardW;
+        CGFloat cardH = 84;
+        CGFloat yAfter;
 
         if (![step isKindOfClass:[NSDictionary class]]) continue;
 
         type = step[@"type"];
-        indent = 12 + depth * 14.0;
+        indent = 12 + depth * 22.0;
         cardW = w - indent - 12;
 
-        card = [[UIView alloc] initWithFrame:CGRectMake(indent, y, cardW, 44)];
+        card = [[UIView alloc] initWithFrame:CGRectMake(indent, y, cardW, cardH)];
         card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
-        card.layer.cornerRadius = 11;
+        card.layer.cornerRadius = 14;
+        card.layer.borderWidth = 1.0;
+        card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
         if (_deleteMode) {
             card.backgroundColor = [UIColor colorWithRed:0.55 green:0.16 blue:0.16 alpha:0.45];
-            card.layer.borderWidth = 1.0;
             card.layer.borderColor = ACRedC().CGColor;
         }
         card.tag = (NSInteger)(1000 + i);
         [_holder addSubview:card];
 
-        dot = [[UIView alloc] initWithFrame:CGRectMake(10, 15, 14, 14)];
+        dot = [[UIView alloc] initWithFrame:CGRectMake(12, (cardH - 46) / 2.0, 46, 46)];
         dot.backgroundColor = [self colorForType:type];
-        dot.layer.cornerRadius = 7;
+        dot.layer.cornerRadius = 23;
         dot.userInteractionEnabled = NO;
         [card addSubview:dot];
 
-        lab = [self label:[self titleForStep:step] size:12.5 color:[UIColor whiteColor] bold:NO];
-        lab.frame = CGRectMake(32, 0, cardW - 44, 44);
-        lab.userInteractionEnabled = NO;
-        [card addSubview:lab];
+        btxt = [self label:[self badgeForType:type] size:12.5 color:[UIColor whiteColor] bold:YES];
+        btxt.textAlignment = NSTextAlignmentCenter;
+        btxt.frame = CGRectMake(0, 0, 46, 46);
+        btxt.userInteractionEnabled = NO;
+        [dot addSubview:btxt];
+
+        head = [self label:[self headingForStep:step] size:16 color:[UIColor whiteColor] bold:YES];
+        head.frame = CGRectMake(70, 18, cardW - 84, 22);
+        head.userInteractionEnabled = NO;
+        [card addSubview:head];
+
+        detail = [self label:[self detailForStep:step] size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+        detail.frame = CGRectMake(70, 44, cardW - 84, 18);
+        detail.userInteractionEnabled = NO;
+        [card addSubview:detail];
 
         {
             UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                                                action:@selector(onTapRow:)];
             t.cancelsTouchesInView = NO;
             [card addGestureRecognizer:t];
-            card.tag = (NSInteger)(1000 + i);
             objc_setAssociatedObject(card, "arr", steps, OBJC_ASSOCIATION_ASSIGN);
             objc_setAssociatedObject(card, "step", step, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(card, "idx", @(i), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
-        y += 44 + 6;
+        y += cardH + 8;
+        yAfter = y - 4;
 
         if ([type isEqualToString:@"find"]) {
-            y = [self renderBranch:step[@"ok"] name:@"成功分支" key:@"ok" y:y width:w depth:depth parent:step];
-            y = [self renderBranch:step[@"fail"] name:@"失败分支" key:@"fail" y:y width:w depth:depth parent:step];
+            UIView *line;
+            CGFloat top = yAfter;
+
+            line = [[UIView alloc] initWithFrame:CGRectMake(indent + 8, top, 2, 0)];
+            line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+            line.userInteractionEnabled = NO;
+            [_holder addSubview:line];
+
+            y = [self renderBranch:step[@"ok"] name:@"如果识图成功" subName:@"成功分支"
+                             glyph:@"如果" color:[UIColor colorWithRed:0.16 green:0.55 blue:0.95 alpha:1.0]
+                                 y:y width:w depth:depth branchKey:@"ok"];
+            y = [self renderBranch:step[@"fail"] name:@"否则" subName:@"识图失败时执行"
+                             glyph:@"否则" color:[UIColor colorWithRed:0.55 green:0.36 blue:0.90 alpha:1.0]
+                                 y:y width:w depth:depth branchKey:@"fail"];
+
+            line.frame = CGRectMake(indent + 8, top, 2, MAX(0.0, y - top - 10));
         }
     }
     return y;
 }
 
-- (CGFloat)renderBranch:(NSArray *)branch name:(NSString *)name key:(NSString *)key
-                      y:(CGFloat)y width:(CGFloat)w depth:(int)depth parent:(NSMutableDictionary *)parent
+- (CGFloat)renderBranch:(NSArray *)branch name:(NSString *)name subName:(NSString *)subName
+                  glyph:(NSString *)glyph color:(UIColor *)color
+                      y:(CGFloat)y width:(CGFloat)w depth:(int)depth branchKey:(NSString *)key
 {
-    UIView *bar;
-    UILabel *lab;
-    UIButton *add;
-    CGFloat indent = 12 + depth * 14.0 + 14.0;
+    UIView *card;
+    UILabel *head;
+    UILabel *sub;
+    UILabel *btxt;
+    UIButton *plus;
+    CGFloat indent = 12 + depth * 22.0 + 20.0;
     CGFloat barW = w - indent - 12;
+    CGFloat cardH = 84;
     BOOL targeted = (gEditTarget && (id)gEditTarget == (id)branch);
 
-    bar = [[UIView alloc] initWithFrame:CGRectMake(indent, y, barW, 26)];
-    [_holder addSubview:bar];
+    card = [[UIView alloc] initWithFrame:CGRectMake(indent, y, barW, cardH)];
+    card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    card.layer.cornerRadius = 14;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = (targeted ? color.CGColor
+                                       : [UIColor colorWithWhite:1.0 alpha:0.10].CGColor);
+    [_holder addSubview:card];
 
-    lab = [self label:[NSString stringWithFormat:@"%@ · %lu 个动作",
-                       name, (unsigned long)[branch count]]
-                size:11
-               color:[UIColor colorWithWhite:1.0 alpha:0.5]
-                bold:NO];
-    lab.frame = CGRectMake(2, 0, barW - 44, 26);
-    [bar addSubview:lab];
+    plus = [UIButton buttonWithType:UIButtonTypeSystem];
+    [plus setTitle:@"+" forState:UIControlStateNormal];
+    [plus setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    plus.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightMedium];
+    plus.backgroundColor = targeted ? color : [UIColor colorWithWhite:1.0 alpha:0.20];
+    plus.layer.cornerRadius = 14;
+    plus.frame = CGRectMake(10, (cardH - 28) / 2.0, 28, 28);
+    objc_setAssociatedObject(plus, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(plus, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [plus addTarget:self action:@selector(onTargetBranch:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:plus];
 
-    add = [UIButton buttonWithType:UIButtonTypeSystem];
-    [add setTitle:@"+ 加到这条分支" forState:UIControlStateNormal];
-    add.titleLabel.font = [UIFont systemFontOfSize:10.5];
-    [add setTitleColor:(targeted ? [UIColor colorWithRed:0.40 green:0.78 blue:1.0 alpha:1.0]
-                                 : [UIColor colorWithWhite:1.0 alpha:0.45])
-              forState:UIControlStateNormal];
-    add.frame = CGRectMake(barW - 108, 0, 108, 26);
-    add.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
-    objc_setAssociatedObject(add, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(add, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [add addTarget:self action:@selector(onTargetBranch:) forControlEvents:UIControlEventTouchUpInside];
-    [bar addSubview:add];
+    {
+        UIView *b = [[UIView alloc] initWithFrame:CGRectMake(48, (cardH - 46) / 2.0, 46, 46)];
+        b.backgroundColor = color;
+        b.layer.cornerRadius = 23;
+        b.userInteractionEnabled = NO;
+        [card addSubview:b];
 
-    y += 26;
+        btxt = [self label:glyph size:12.5 color:[UIColor whiteColor] bold:YES];
+        btxt.textAlignment = NSTextAlignmentCenter;
+        btxt.frame = CGRectMake(0, 0, 46, 46);
+        btxt.userInteractionEnabled = NO;
+        [b addSubview:btxt];
+    }
 
+    head = [self label:name size:15.5 color:[UIColor whiteColor] bold:YES];
+    head.frame = CGRectMake(106, 16, barW - 118, 22);
+    [card addSubview:head];
+
+    sub = [self label:[NSString stringWithFormat:@"%@ · %lu 个动作", subName, (unsigned long)[branch count]]
+                size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    sub.frame = CGRectMake(106, 42, barW - 118, 18);
+    [card addSubview:sub];
+
+    y += cardH + 8;
+
+    (void)key;
     return [self renderSteps:branch depth:depth + 1 y:y width:w];
 }
 
@@ -1318,11 +1444,13 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     UIView *card;
     CGFloat w, y;
     NSString *cur = step[@"text"];
+    NSNumber *dn = step[@"dur"];
+    double dur = dn ? [dn doubleValue] : 1.5;
     NSArray *presets = @[@"开始", @"执行中", @"循环一次", @"结束"];
 
     _editingStep = step;
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"文本提示" height:392];
+    card = [self sheetCard:@"文本提示" height:458];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -1330,6 +1458,12 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
                    sub:(cur.length ? cur : @"点这里用键盘输入")
                  color:[UIColor colorWithWhite:1.0 alpha:0.13]
                  block:^{ [self askText:step]; }];
+
+    y = [self sheetRow:card y:y width:w
+                 title:[NSString stringWithFormat:@"显示时长 · %@", ACDurText(dur)]
+                   sub:@"只控制显示多久，不暂停脚本"
+                 color:[UIColor colorWithWhite:1.0 alpha:0.13]
+                 block:^{ [self showTextDur:step]; }];
 
     for (NSString *p in presets) {
         NSString *val = p;
@@ -1349,12 +1483,78 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
+- (void)showTextDur:(NSMutableDictionary *)step
+{
+    UIView *card;
+    CGFloat w, y;
+    NSArray *opts = @[@0.5, @1, @1.5, @2, @3, @5, @0];
+    double curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 1.5;
+
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    card = [self sheetCard:@"提示显示时长" height:492];
+
+    y = 52;
+    for (NSNumber *o in opts) {
+        double d = [o doubleValue];
+        BOOL hit = (d <= 0) ? (curDur <= 0) : (fabs(curDur - d) < 0.001);
+        NSString *t = ACDurText(d);
+
+        y = [self sheetRow:card y:y width:w
+                     title:(hit ? [NSString stringWithFormat:@"✓ %@", t] : t)
+                       sub:nil
+                     color:[UIColor colorWithWhite:1.0 alpha:hit ? 0.20 : 0.07]
+                     block:^{
+            step[@"dur"] = @(d);
+            ACSaveScript();
+            [self refreshList];
+            [self editText:step];
+        }];
+    }
+
+    [self sheetRow:card y:y + 4 width:w
+             title:@"返回" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.13]
+             block:^{ [self editText:step]; }];
+}
+
+/* 找 App 自己的窗口（不是我们这个悬浮窗），用来兜底接收键盘 */
+- (UIWindow *)appKeyWindow
+{
+    UIApplication *app = [UIApplication sharedApplication];
+    UIWindow *best = nil;
+
+    for (UIWindow *w in app.windows) {
+        if (w == self.window) continue;
+        if (w.hidden || w.alpha < 0.01) continue;
+        if (w.isKeyWindow) return w;
+        if (!best && w.rootViewController) best = w;
+    }
+    if (best) return best;
+
+    for (UIWindow *w in app.windows) {
+        if (w == self.window) continue;
+        if (w.rootViewController) return w;
+    }
+    return nil;
+}
+
+- (UIViewController *)topVC:(UIViewController *)vc
+{
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
 - (void)askText:(NSMutableDictionary *)step
 {
-    UIViewController *vc = self.window.rootViewController;
     UIAlertController *al;
+    UIWindow *appWin;
+    UIViewController *host;
+    __block UITextField *field = nil;
+    __block BOOL ownKey = NO;
 
-    if (!vc) return;
+    if (!self.window) return;
 
     al = [UIAlertController alertControllerWithTitle:@"提示文字"
                                              message:@"执行到这一步时，显示在屏幕顶部"
@@ -1363,28 +1563,82 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         tf.text = step[@"text"];
         tf.placeholder = @"例如：进入第 2 步";
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        tf.returnKeyType = UIReturnKeyDone;
+        field = tf;
     }];
 
     [al addAction:[UIAlertAction actionWithTitle:@"取消"
-                                           style:UIAlertActionStyleCancel
-                                         handler:nil]];
+                                          style:UIAlertActionStyleCancel
+                                        handler:^(UIAlertAction *a) {
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+    }]];
     [al addAction:[UIAlertAction actionWithTitle:@"确定"
-                                           style:UIAlertActionStyleDefault
-                                         handler:^(UIAlertAction *a) {
-        UITextField *tf = al.textFields.firstObject;
-        step[@"text"] = tf.text ?: @"";
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        NSString *val = field.text ?: @"";
+
+        step[@"text"] = val;
         ACSaveScript();
         [self refreshList];
+
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             [self editText:step];
         });
     }]];
 
+    appWin = [self appKeyWindow];
+
+    /* 我们的悬浮窗默认 canBecomeKeyWindow = NO，键盘永远不会弹；
+       这里临时允许并抢成 key window，让弹窗和键盘都在最上层 */
+    gAllowWindowKey = YES;
+    [self.window makeKeyWindow];
+    ownKey = YES;
+
+    host = self.window.rootViewController;
+    if (host) host = [self topVC:host];
+
+    if (!host) {
+        gAllowWindowKey = NO;
+        host = [self topVC:appWin.rootViewController];
+        ownKey = NO;
+    }
+
+    if (!host) {
+        gAllowWindowKey = NO;
+        [self setHUD:@"拿不到窗口，键盘无法弹出"];
+        return;
+    }
+
     @try {
-        [vc presentViewController:al animated:YES completion:nil];
+        [host presentViewController:al animated:YES completion:^{
+            /* 保险：稍后主动抢一次输入焦点 */
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (field && !field.isFirstResponder && al.presentingViewController) {
+                    [field becomeFirstResponder];
+                }
+            });
+        }];
     } @catch (NSException *e) {
-        [self setHUD:@"键盘不可用，请直接用下面的预设"];
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+
+        host = appWin.rootViewController ? [self topVC:appWin.rootViewController] : nil;
+        if (host) {
+            @try {
+                [host presentViewController:al animated:YES completion:nil];
+            } @catch (NSException *e2) {
+                [self setHUD:@"键盘不可用，请直接用下面的预设"];
+            }
+        } else {
+            [self setHUD:@"键盘不可用，请直接用下面的预设"];
+        }
+        (void)ownKey;
     }
 }
 
