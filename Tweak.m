@@ -74,12 +74,14 @@ static CGFloat ACScreenScale(void)
 
 #pragma mark - 分辨率自适应
 
-/* 「分辨率」设置：auto 表示按每条动作自己记录的设备信息换算，
-   也可以强制指定一个基准机型的尺寸（用于导入别人做的脚本） */
+/* 「分辨率」设置存的是「屏幕像素分辨率」（例如 1170x2532），
+   不是布局尺寸。auto 表示按每条动作自己记录的信息换算；
+   指定一个像素分辨率，就是把脚本当成在那块屏幕上录的 */
 static BOOL ACManualBase(CGSize *size, CGFloat *scale)
 {
     NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
     NSArray *p;
+    CGFloat w, h, sc;
 
     if (![s isKindOfClass:[NSString class]] || s.length < 3) return NO;
     if ([s isEqualToString:@"auto"]) return NO;
@@ -87,11 +89,23 @@ static BOOL ACManualBase(CGSize *size, CGFloat *scale)
     p = [s componentsSeparatedByString:@"x"];
     if (p.count != 2) return NO;
 
-    size->width  = [p[0] doubleValue];
-    size->height = [p[1] doubleValue];
-    if (size->width < 200.0 || size->height < 300.0) return NO;
+    w = [p[0] doubleValue];
+    h = [p[1] doubleValue];
+    if (w < 200.0 || h < 300.0) return NO;
 
-    if (scale) *scale = (size->width < 380.0) ? 2.0 : 3.0;
+    if (w < 500.0) {
+        /* 旧版本存的是点尺寸（375x667 这种），按老逻辑兼容 */
+        size->width  = w;
+        size->height = h;
+        if (scale) *scale = (w < 380.0) ? 2.0 : 3.0;
+        return YES;
+    }
+
+    /* 像素分辨率 → 屏幕点尺寸 + 缩放倍数 */
+    sc = (w <= 820.0) ? 2.0 : 3.0;
+    size->width  = w / sc;
+    size->height = h / sc;
+    if (scale) *scale = sc;
     return YES;
 }
 
@@ -428,7 +442,7 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"ms"] = @500;
     } else if ([type isEqualToString:@"text"]) {
         d[@"text"] = @"提示";
-        d[@"dur"]  = @(1.5);
+        d[@"dur"]  = @(2.0);
     }
     return d;
 }
@@ -600,7 +614,7 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
             } else if ([type isEqualToString:@"text"]) {
                 NSString *t = step[@"text"];
                 NSNumber *dn = step[@"dur"];
-                double dur = dn ? [dn doubleValue] : 1.5;
+                double dur = dn ? [dn doubleValue] : 2.0;
                 if (![t isKindOfClass:[NSString class]] || t.length == 0) t = @"·";
                 if (dur < 0) dur = 0;
                 ACShowBadgeDur(t, dur);
@@ -681,6 +695,12 @@ static BOOL gAllowWindowKey = NO;
     UIView        *_mask;
     UIView        *_band;
     UIView        *_pickCard;
+    UIView        *_tapMark;
+    UIView        *_tapCard;
+    UILabel       *_tapPos;
+    id             _tapDone;
+    CGPoint        _tapPoint;
+    double         _tapStep;
     UIImageView   *_pickPreview;
     UILabel       *_pickPos;
     UIImage       *_pickShot;
@@ -1056,7 +1076,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
 
     if ([type isEqualToString:@"find"]) return @"识图动作";
     if ([type isEqualToString:@"tap"])  return @"点击动作";
-    if ([type isEqualToString:@"text"]) return @"文本提示";
+    if ([type isEqualToString:@"text"]) return @"提示";
     return @"等待动作";
 }
 
@@ -1080,7 +1100,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     if ([type isEqualToString:@"text"]) {
         NSString *t = step[@"text"];
         NSNumber *dn = step[@"dur"];
-        double dur = dn ? [dn doubleValue] : 1.5;
+        double dur = dn ? [dn doubleValue] : 2.0;
         if (![t isKindOfClass:[NSString class]] || t.length == 0) t = @"（未填写）";
         return [NSString stringWithFormat:@"%@ · 显示 %@", t, ACDurText(dur)];
     }
@@ -1435,7 +1455,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     gEditTargetName = nil;
     ACSaveScript();
     [self refreshList];
-    [self setHUD:@"已添加文本提示，写点字"];
+    [self setHUD:@"已添加提示，写点字"];
     [self editText:step];
 }
 
@@ -1445,12 +1465,11 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     CGFloat w, y;
     NSString *cur = step[@"text"];
     NSNumber *dn = step[@"dur"];
-    double dur = dn ? [dn doubleValue] : 1.5;
-    NSArray *presets = @[@"开始", @"执行中", @"循环一次", @"结束"];
+    double dur = dn ? [dn doubleValue] : 2.0;
 
     _editingStep = step;
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"文本提示" height:458];
+    card = [self sheetCard:@"提示" height:196];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -1459,28 +1478,11 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
                  color:[UIColor colorWithWhite:1.0 alpha:0.13]
                  block:^{ [self askText:step]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:[NSString stringWithFormat:@"显示时长 · %@", ACDurText(dur)]
-                   sub:@"只控制显示多久，不暂停脚本"
-                 color:[UIColor colorWithWhite:1.0 alpha:0.13]
-                 block:^{ [self showTextDur:step]; }];
-
-    for (NSString *p in presets) {
-        NSString *val = p;
-        y = [self sheetRow:card y:y width:w
-                     title:val sub:nil
-                     color:[UIColor colorWithWhite:1.0 alpha:0.07]
-                     block:^{
-            step[@"text"] = val;
-            ACSaveScript();
-            [self refreshList];
-            [self editText:step];
-        }];
-    }
-
-    [self sheetRow:card y:y + 4 width:w
-             title:@"关闭" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+    [self sheetRow:card y:y width:w
+             title:[NSString stringWithFormat:@"显示时长 · %@", ACDurText(dur)]
+               sub:@"只控制显示多久，不暂停脚本"
+             color:[UIColor colorWithWhite:1.0 alpha:0.13]
+             block:^{ [self showTextDur:step]; }];
 }
 
 - (void)showTextDur:(NSMutableDictionary *)step
@@ -1488,7 +1490,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     UIView *card;
     CGFloat w, y;
     NSArray *opts = @[@0.5, @1, @1.5, @2, @3, @5, @0];
-    double curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 1.5;
+    double curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
     card = [self sheetCard:@"提示显示时长" height:492];
@@ -2095,6 +2097,12 @@ static BOOL ACLoadConfigFile(NSString *path)
     dim = [[UIView alloc] initWithFrame:sb];
     dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
     dim.tag = 9901;
+    {
+        UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                           action:@selector(onDimTap:)];
+        t.cancelsTouchesInView = NO;
+        [dim addGestureRecognizer:t];
+    }
     [root addSubview:dim];
 
     w = MIN(sb.size.width - 56, 330);
@@ -2113,6 +2121,13 @@ static BOOL ACLoadConfigFile(NSString *path)
     [card addSubview:t];
 
     return card;
+}
+
+/* 点弹层以外的遮罩 = 关闭，不用非得按按钮 */
+- (void)onDimTap:(UITapGestureRecognizer *)g
+{
+    [self closeSheets];
+    _editingStep = nil;
 }
 
 - (void)closeSheets
@@ -2214,7 +2229,7 @@ static BOOL ACLoadConfigFile(NSString *path)
                  block:^{ [self showHelp]; }];
 
     y = [self sheetRow:card y:y width:w
-                 title:@"分辨率"
+                 title:@"屏幕分辨率"
                    sub:[self resolutionDesc]
                  color:[UIColor colorWithWhite:1.0 alpha:0.09]
                  block:^{ [self showResolution]; }];
@@ -2240,11 +2255,13 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
     CGRect sb = [UIScreen mainScreen].bounds;
+    CGFloat sc = ACScreenScale();
 
     if (![s isKindOfClass:[NSString class]] || s.length == 0 || [s isEqualToString:@"auto"]) {
-        return [NSString stringWithFormat:@"自适应 · 本机 %.0f×%.0f", sb.size.width, sb.size.height];
+        return [NSString stringWithFormat:@"屏幕像素 自适应 · 本机 %.0f×%.0f",
+                sb.size.width * sc, sb.size.height * sc];
     }
-    return [NSString stringWithFormat:@"基准 %@（固定）",
+    return [NSString stringWithFormat:@"屏幕像素 %@（固定）",
             [s stringByReplacingOccurrencesOfString:@"x" withString:@"×"]];
 }
 
@@ -2253,19 +2270,22 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIView *card;
     CGFloat w, y;
     NSArray *titles = @[@"自动 · 按脚本记录换算（推荐）",
-                        @"iPhone SE2 · 375×667",
-                        @"iPhone 13 / 14 · 390×844",
-                        @"iPhone 11 Pro Max · 414×896",
-                        @"iPhone 13 Pro Max · 428×926",
-                        @"iPhone 15 Pro · 393×852"];
-    NSArray *values = @[@"auto", @"375x667", @"390x844", @"414x896", @"428x926", @"393x852"];
+                        @"SE2 / SE3 / 8 · 750×1334",
+                        @"12 mini / 13 mini · 1080×2340",
+                        @"13 / 14 / 15 · 1170×2532",
+                        @"14 Pro / 15 Pro · 1176×2556",
+                        @"13 Pro Max / 14 Plus · 1284×2778",
+                        @"14 Pro Max / 15 Plus · 1290×2796",
+                        @"16 Pro Max · 1320×2868"];
+    NSArray *values = @[@"auto", @"750x1334", @"1080x2340", @"1170x2532",
+                        @"1176x2556", @"1284x2778", @"1290x2796", @"1320x2868"];
     NSString *cur = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
     NSUInteger i;
 
     if (![cur isKindOfClass:[NSString class]] || cur.length == 0) cur = @"auto";
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"分辨率" height:430];
+    card = [self sheetCard:@"屏幕分辨率" height:(52 + titles.count * 54 + 62)];
 
     y = 52;
     for (i = 0; i < titles.count; i++) {
@@ -2279,7 +2299,8 @@ static BOOL ACLoadConfigFile(NSString *path)
                      block:^{
             [[NSUserDefaults standardUserDefaults] setObject:val forKey:@"AC_base_res"];
             [[NSUserDefaults standardUserDefaults] synchronize];
-            [self setHUD:[NSString stringWithFormat:@"分辨率：%@", val]];
+            [self setHUD:[NSString stringWithFormat:@"屏幕分辨率：%@",
+                          [val isEqualToString:@"auto"] ? @"自适应" : val]];
             [self showResolution];
         }];
     }
@@ -2376,7 +2397,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"    按钮，再按「+」，动作就加进那条分支\n"
     @"5. 「−」进入删除模式，点哪条删哪条\n"
     @"6. 识图弹层里有「判断是否命中」，可当场测一次\n"
-    @"7. 「文本提示」会在屏幕顶部显示文字，看跑到哪步\n"
+    @"7. 「提示」会在屏幕顶部显示文字，默认显示 2 秒、不暂停脚本\n"
     @"8. 「•••」里可导出 / 导入 / 管理配置\n"
     @"9. 「▶」开始运行，整条跑完自动循环";
 
@@ -2421,7 +2442,7 @@ static BOOL ACLoadConfigFile(NSString *path)
                  block:^{ [self addWait]; }];
 
     y = [self sheetRow:card y:y width:w
-                 title:@"文本提示"
+                 title:@"提示"
                    sub:@"在屏幕顶部打一行字，看脚本跑到哪了"
                  color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
                  block:^{ [self addText]; }];
@@ -2638,6 +2659,12 @@ static BOOL ACLoadConfigFile(NSString *path)
     _pickCard = nil;
     _pickPreview = nil;
     _pickPos = nil;
+
+    [_tapCard removeFromSuperview];
+    _tapCard = nil;
+    [_tapMark removeFromSuperview];
+    _tapMark = nil;
+    _tapPos = nil;
 }
 
 - (void)makeMask
@@ -2678,17 +2705,185 @@ static BOOL ACLoadConfigFile(NSString *path)
     [self makeMask];
 
     tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskTap:)];
-    objc_setAssociatedObject(_mask, "done", done, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    _tapDone = [done copy];
+    _tapPoint = CGPointZero;
+    _tapStep = 1.0;
     [_mask addGestureRecognizer:tap];
     [self setHUD:@"点屏幕上要点击的位置"];
 }
 
 - (void)onMaskTap:(UITapGestureRecognizer *)g
 {
-    void (^done)(CGPoint) = objc_getAssociatedObject(_mask, "done");
     CGPoint p = [g locationInView:_mask];
 
+    /* 记住落点，先不移交，进入方向键微调 */
+    [g.view removeGestureRecognizer:g];
+    _tapPoint = p;
+
+    if ([_mask viewWithTag:999]) {
+        UILabel *h = (UILabel *)[_mask viewWithTag:999];
+        h.text = @"方向键可微调位置，确定后生效";
+    }
+
+    [self buildTapMark];
+    [self buildTapCard];
+    [self setHUD:[NSString stringWithFormat:@"落点 (%.0f,%.0f)，可微调", p.x, p.y]];
+}
+
+- (void)buildTapMark
+{
+    UIView *dot;
+
+    [_tapMark removeFromSuperview];
+
+    _tapMark = [[UIView alloc] initWithFrame:CGRectMake(_tapPoint.x - 22, _tapPoint.y - 22, 44, 44)];
+    _tapMark.userInteractionEnabled = NO;
+    _tapMark.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    _tapMark.layer.cornerRadius = 22;
+    _tapMark.layer.borderWidth = 2.0;
+    _tapMark.layer.borderColor = [UIColor colorWithRed:0.25 green:0.65 blue:1.0 alpha:1.0].CGColor;
+
+    dot = [[UIView alloc] initWithFrame:CGRectMake(19, 19, 6, 6)];
+    dot.userInteractionEnabled = NO;
+    dot.backgroundColor = [UIColor colorWithRed:0.35 green:0.75 blue:1.0 alpha:1.0];
+    dot.layer.cornerRadius = 3;
+    [_tapMark addSubview:dot];
+
+    [_mask addSubview:_tapMark];
+}
+
+- (void)buildTapCard
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    UIView *root = self.window.rootViewController.view;
+    CGFloat w = MIN(sb.size.width - 40, 300);
+    CGFloat h = 292;
+    CGFloat bcx = w / 2.0;
+    CGFloat bw = (w - 24 - 16) / 3.0;
+    CGFloat y0 = sb.size.height - h - 24;
+    UILabel *t, *hint, *cap;
+    UIButton *b;
+    NSArray *steps = @[@1, @5, @10];
+    int k;
+
+    [_tapCard removeFromSuperview];
+    if (y0 < 40) y0 = 40;
+
+    _tapCard = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
+    _tapCard.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.98];
+    _tapCard.layer.cornerRadius = 16;
+    _tapCard.layer.borderWidth = 1.0;
+    _tapCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    [root addSubview:_tapCard];
+
+    t = [self label:@"点击位置" size:15 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(0, 12, w, 20);
+    [_tapCard addSubview:t];
+
+    hint = [self label:@"点方向键微调，蓝圈就是实际落点" size:10.5
+                color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.frame = CGRectMake(6, 34, w - 12, 14);
+    [_tapCard addSubview:hint];
+
+    _tapPos = [self label:[NSString stringWithFormat:@"(%.0f, %.0f)", _tapPoint.x, _tapPoint.y]
+                    size:15 color:[UIColor whiteColor] bold:YES];
+    _tapPos.textAlignment = NSTextAlignmentCenter;
+    _tapPos.frame = CGRectMake(0, 52, w, 20);
+    [_tapCard addSubview:_tapPos];
+
+    b = [self padBtn:@"↑" tag:1 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(bcx - 22, 78, 44, 44);
+    [_tapCard addSubview:b];
+
+    b = [self padBtn:@"←" tag:2 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(bcx - 22 - 54, 128, 44, 44);
+    [_tapCard addSubview:b];
+
+    b = [self padBtn:@"↓" tag:3 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(bcx - 22, 128, 44, 44);
+    [_tapCard addSubview:b];
+
+    b = [self padBtn:@"→" tag:4 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(bcx - 22 + 54, 128, 44, 44);
+    [_tapCard addSubview:b];
+
+    cap = [self label:@"每次移动" size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    cap.frame = CGRectMake(12, 180, 70, 16);
+    [_tapCard addSubview:cap];
+
+    for (k = 0; k < 3; k++) {
+        double step = [steps[(NSUInteger)k] doubleValue];
+        BOOL hit = (fabs(step - _tapStep) < 0.001);
+
+        b = [self padBtn:[NSString stringWithFormat:@"%ld pt", (long)step] tag:(11 + k)
+                  action:@selector(setTapStep:)];
+        b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+        b.backgroundColor = hit ? ACBlue() : [UIColor colorWithWhite:1.0 alpha:0.14];
+        b.frame = CGRectMake(88 + k * (bw - 24), 176, bw - 26, 26);
+        [_tapCard addSubview:b];
+    }
+
+    b = [self padBtn:@"取消" tag:0 action:@selector(cancelTapPoint:)];
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    b.frame = CGRectMake(12, 228, bw, 44);
+    [_tapCard addSubview:b];
+
+    b = [self padBtn:@"确定" tag:0 action:@selector(confirmTapPoint:)];
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    b.backgroundColor = ACBlue();
+    b.frame = CGRectMake(12 + bw + 8, 228, bw, 44);
+    [_tapCard addSubview:b];
+}
+
+- (void)nudgeTap:(UIButton *)btn
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGPoint p = _tapPoint;
+    double d = (_tapStep <= 0) ? 1.0 : _tapStep;
+    NSInteger tag = btn.tag;
+
+    if (tag == 1) p.y -= d;
+    else if (tag == 2) p.x -= d;
+    else if (tag == 3) p.y += d;
+    else if (tag == 4) p.x += d;
+
+    if (p.x < 0) p.x = 0;
+    if (p.y < 0) p.y = 0;
+    if (p.x > sb.size.width - 1) p.x = sb.size.width - 1;
+    if (p.y > sb.size.height - 1) p.y = sb.size.height - 1;
+
+    _tapPoint = p;
+    _tapMark.frame = CGRectMake(p.x - 22, p.y - 22, 44, 44);
+    _tapPos.text = [NSString stringWithFormat:@"(%.0f, %.0f)", p.x, p.y];
+}
+
+- (void)setTapStep:(UIButton *)btn
+{
+    NSArray *steps = @[@1, @5, @10];
+    NSInteger k = btn.tag - 11;
+
+    if (k < 0 || k >= (NSInteger)steps.count) return;
+    _tapStep = [steps[(NSUInteger)k] doubleValue];
+    [self buildTapCard];
+}
+
+- (void)cancelTapPoint:(UIButton *)btn
+{
     [self removeMask];
+    _tapDone = nil;
+    [self setHUD:@"已取消，坐标没变"];
+}
+
+- (void)confirmTapPoint:(UIButton *)btn
+{
+    void (^done)(CGPoint) = _tapDone;
+    CGPoint p = _tapPoint;
+
+    [self removeMask];
+    _tapDone = nil;
+
     if (done) done(p);
 }
 
