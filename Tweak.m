@@ -5934,11 +5934,6 @@ static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *ms
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i
 {
     if (i >= urls.count) {
-        /* 只有微信深链才退到「纯启动微信」，网页链接失败就老老实实回来 */
-        NSString *firstURL = (urls.count > 0) ? (NSString *)urls[0] : nil;
-        if ([firstURL isKindOfClass:[NSString class]] && [firstURL hasPrefix:@"weixin://"]) {
-            if (ACOpenAppByBundleID(@"com.tencent.xin")) return;
-        }
         [self resumeAfterLeave];
         return;
     }
@@ -5961,9 +5956,14 @@ completionHandler:^(BOOL ok) {
 {
     /* 更新入口改为加群：直接跳 QQ 群链接。
        跳之前放行 3 秒，否则会被自家的 URL 拦截开关吃掉 */
+    NSURL *u = [NSURL URLWithString:@"https://qm.qq.com/q/NErA3OTn2w"];
+    UIApplication *app = [UIApplication sharedApplication];
+
     ACAllowOpenURLFor(3.0);
     [self prepareForLeave];
-    [self openFirstURL:@[@"https://qm.qq.com/q/NErA3OTn2w"] index:0];
+    [app openURL:u options:@{} completionHandler:^(BOOL ok) {
+        if (!ok) [self resumeAfterLeave];
+    }];
 }
 
 /* 添加动作里的整条行：宽满 / 高 46，标题左对齐、副标题下一行 */
