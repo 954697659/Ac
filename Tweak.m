@@ -1101,8 +1101,6 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)snapBallToEdge:(BOOL)animated;
 - (void)onToggleFold:(UIButton *)b;
 - (void)onScreenCaptureChanged:(NSNotification *)n;
-- (void)syncBallAppearance;
-- (void)guardHideForShot;
 - (void)onUserDidScreenshot:(NSNotification *)n;
 - (void)restoreBallAlpha;
 - (void)layoutPanel;
@@ -1491,38 +1489,11 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 /* 兜底：一旦系统在录屏（isCaptured），直接把球藏起来，录出来就没有球 */
 - (void)onScreenCaptureChanged:(NSNotification *)n
 {
-    [self syncBallAppearance];
-}
+    BOOL cap = NO;
 
-/* 球的透明度只有一个出口：录屏优先藏，其次看隐没隐身 */
-- (void)syncBallAppearance
-{
-    if (!_ball) return;
+    if (@available(iOS 11.0, *)) cap = [UIScreen mainScreen].isCaptured;
 
-    /* 防截屏开着：球彻底不上屏（alpha 0，一个像素都不留），
-       位置还在原地，点那块地方照样能呼出面板 */
-    if (gScreenGuard) {
-        _ball.alpha = 0.0;
-        return;
-    }
-
-    _ball.alpha = 1.0;
-}
-
-/* 截图是「电源键 + 音量+」一起按：音量键一响就抢先藏球，
-   等系统真正去抓画面的那一下，球已经不在层上了 */
-- (void)guardHideForShot
-{
-    if (!gScreenGuard || !_ball) return;
-
-    [NSObject cancelPreviousPerformRequestsWithTarget:self
-                                             selector:@selector(restoreBallAlpha)
-                                               object:nil];
-
-    if (_ball.alpha < 0.02) return;   /* 已经在藏，续个时间就行 */
-
-    _ball.alpha = 0.0;
-    [self performSelector:@selector(restoreBallAlpha) withObject:nil afterDelay:1.2];
+    if (_ball) _ball.alpha = (gScreenGuard && cap) ? 0.0 : 1.0;
 }
 
 /* 系统截图之后会发这个通知，已经拍下的那张改不了，但可以立刻把球收起来，
@@ -1540,7 +1511,8 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 
 - (void)restoreBallAlpha
 {
-    [self syncBallAppearance];
+    if (_ball) _ball.alpha = 1.0;
+    [self onScreenCaptureChanged:nil];
 }
 
 - (void)keepBallOnScreen
@@ -1683,7 +1655,6 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     [root addSubview:_ball];
 }
 
-/* 点球：隐身状态下先恢复，正常状态打开 / 收起面板 */
 /* 识图行右侧的收起 / 展开 */
 - (void)onToggleFold:(UIButton *)b
 {
@@ -6243,14 +6214,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_guard"];
         ACApplyScreenGuard(self.window);
         [self onScreenCaptureChanged:nil];
-
-        if (sw.on) {
-            CGRect f = _ball ? _ball.frame : CGRectZero;
-            [self setHUD:[NSString stringWithFormat:@"球已隐藏，点 (%d,%d) 附近呼出面板",
-                          (int)round(CGRectGetMidX(f)), (int)round(CGRectGetMidY(f))]];
-        } else {
-            [self setHUD:@"悬浮球已恢复显示"];
-        }
+        [self setHUD:(sw.on ? @"录屏时不再出现悬浮球" : @"录屏会露出悬浮球")];
         return;
     }
 
@@ -6349,8 +6313,8 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 
     /* 防录屏 / 防截屏开关 */
     y = [self switchRowC:sv y:y width:w
-                  title:@"防录屏 / 防截屏"
-                    sub:@"开启后球完全不上屏，点原位呼出"
+                  title:@"防录屏"
+                    sub:@"录屏时不出现悬浮球"
                      on:gScreenGuard rowTag:403];
 
     /* 拦截浏览器跳转开关 */
@@ -8139,17 +8103,6 @@ completionHandler:^(BOOL ok) {
     NSNumber *vol;
     CGFloat v;
 
-    /* 截图 = 电源键 + 音量+ 一起按。音量键一响就先把球藏掉，
-       不管快捷键开没开，等系统真去抓画面时球已经不在层上了 */
-    if (gScreenGuard) {
-        NSString *why = [ui objectForKey:@"AVSystemController_AudioVolumeChangeReasonNotificationParameter"];
-
-        if (![why isKindOfClass:[NSString class]] ||
-            [why isEqualToString:@"ExplicitVolumeChange"]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self guardHideForShot]; });
-        }
-    }
-
     if (![self volKeysOn]) return;
     if (_volSelfSet) return;              /* 自己刚拉过音量，忽略这次回调 */
 
@@ -8267,10 +8220,6 @@ completionHandler:^(BOOL ok) {
     if (_volSelfSet) {
         _volLast = v;
         return;
-    }
-
-    if (gScreenGuard) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self guardHideForShot]; });
     }
 
     if (v > _volLast + 0.001) {
