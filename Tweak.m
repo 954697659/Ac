@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.2";
+static NSString * const kACVersion     = @"9.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -432,6 +432,8 @@ static NSMutableDictionary *ACNewStep(NSString *type)
     } else if ([type isEqualToString:@"text"]) {
         d[@"text"] = @"提示";
         d[@"dur"]  = @(2.0);
+    } else if ([type isEqualToString:@"wait"]) {
+        d[@"dur"] = @(2.0);      /* 等待秒数，默认 2 秒 */
     }
     return d;
 }
@@ -475,32 +477,6 @@ static void ACSaveScript(void)
     [[NSUserDefaults standardUserDefaults] setObject:gScript forKey:@"AC_script_backup"];
 }
 
-/* 递归去掉分支里的等待动作 */
-static NSMutableDictionary *ACStripWait(NSMutableDictionary *d)
-{
-    NSArray *keys = @[@"ok", @"fail"];
-    NSInteger k;
-
-    for (k = 0; k < (NSInteger)keys.count; k++) {
-        id v = d[keys[(NSUInteger)k]];
-        NSMutableArray *keep;
-        NSUInteger i;
-
-        if (![v isKindOfClass:[NSArray class]]) continue;
-
-        keep = [NSMutableArray array];
-        for (i = 0; i < [(NSArray *)v count]; i++) {
-            id it = ((NSArray *)v)[i];
-
-            if (![it isKindOfClass:[NSMutableDictionary class]]) continue;
-            if ([((NSDictionary *)it)[@"type"] isEqualToString:@"wait"]) continue;
-            [keep addObject:ACStripWait((NSMutableDictionary *)it)];
-        }
-        d[keys[(NSUInteger)k]] = keep;
-    }
-    return d;
-}
-
 static void ACLoadScript(void)
 {
     id raw;
@@ -528,8 +504,6 @@ static void ACLoadScript(void)
             type = d[@"type"];
             if (![type isKindOfClass:[NSString class]]) continue;
 
-            if ([type isEqualToString:@"wait"]) continue;   /* 等待动作已移除，旧脚本跳过 */
-
             if ([type isEqualToString:@"find"]) {
                 if (![d[@"ok"] isKindOfClass:[NSMutableArray class]]) {
                     d[@"ok"] = [NSMutableArray array];
@@ -538,7 +512,7 @@ static void ACLoadScript(void)
                     d[@"fail"] = [NSMutableArray array];
                 }
             }
-            [out addObject:ACStripWait(d)];
+            [out addObject:d];
         }
     }
     gScript = out;
@@ -730,6 +704,13 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
                           [step[@"x"] doubleValue], [step[@"y"] doubleValue]]);
             } else if ([type isEqualToString:@"find"]) {
                 if (!ACExecFind(step, depth)) return NO;
+            } else if ([type isEqualToString:@"wait"]) {
+                double sec = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
+
+                if (sec < 1) sec = 1;
+                if (sec > 999) sec = 999;
+                ACNotify([NSString stringWithFormat:@"等待 %.0f 秒", sec]);
+                if (!ACWait((int)(sec * 1000.0))) return NO;
             } else if ([type isEqualToString:@"text"]) {
                 NSString *t = step[@"text"];
                 NSNumber *dn = step[@"dur"];
@@ -1814,6 +1795,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     if ([type isEqualToString:@"find"]) return [UIColor colorWithRed:0.56 green:0.36 blue:0.96 alpha:1.0];
     if ([type isEqualToString:@"tap"])  return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
     if ([type isEqualToString:@"text"]) return [UIColor colorWithRed:0.35 green:0.74 blue:0.66 alpha:1.0];
+    if ([type isEqualToString:@"wait"]) return [UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:1.0];
     return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
 }
 
@@ -1822,6 +1804,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     if ([type isEqualToString:@"find"]) return @"识图";
     if ([type isEqualToString:@"tap"])  return @"点击";
     if ([type isEqualToString:@"text"]) return @"提示";
+    if ([type isEqualToString:@"wait"]) return @"等待";
     return @"点击";
 }
 
@@ -1840,6 +1823,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         return @"点击动作";
     }
     if ([type isEqualToString:@"text"]) return @"提示";
+    if ([type isEqualToString:@"wait"]) return @"等待";
     return @"点击动作";
 }
 
@@ -1865,6 +1849,13 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         if (times < 1) times = 1;
         return [NSString stringWithFormat:@"按下 %.0fms · %ld 次 · (%.0f, %.0f)",
                 dur, (long)times, [step[@"x"] doubleValue], [step[@"y"] doubleValue]];
+    }
+    if ([type isEqualToString:@"wait"]) {
+        double sec = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
+
+        if (sec < 1) sec = 1;
+        if (sec > 999) sec = 999;
+        return [NSString stringWithFormat:@"暂停 %.0f 秒", sec];
     }
     if ([type isEqualToString:@"text"]) {
         NSString *t = step[@"text"];
@@ -2353,6 +2344,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         [self editTap:step];
     } else if ([type isEqualToString:@"text"]) {
         [self editText:step];
+    } else if ([type isEqualToString:@"wait"]) {
+        [self editWait:step];
     }
 }
 
@@ -2477,6 +2470,99 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [self editText:step];
 }
 
+- (void)addWait
+{
+    NSMutableDictionary *step;
+
+    [self stopIfRunning];
+
+    step = ACNewStep(@"wait");
+    [[self addTarget] addObject:step];
+
+    gEditTarget = nil;
+    gEditTargetName = nil;
+    ACSaveScript();
+    [self refreshList];
+    [self setHUD:@"已添加等待 2 秒"];
+    [self editWait:step];
+}
+
+- (void)editWait:(NSMutableDictionary *)step
+{
+    UIView *card;
+    CGFloat w, iw;
+    UILabel *cap;
+    UIButton *b;
+    double sec = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
+
+    if (sec < 1) sec = 1;
+    if (sec > 999) sec = 999;
+
+    _editingStep = step;
+
+    card = [self openEditor:@"等待动作" height:206];
+    w = card.frame.size.width;
+    iw = w - 36;
+
+    cap = [self label:@"执行到这一步时暂停，时间到自动继续"
+                size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 50, iw, 15);
+    [card addSubview:cap];
+
+    {
+        CGFloat bwn = 150.0;
+
+        b = [self mini:[NSString stringWithFormat:@"等待 %.0f 秒", sec]
+               action:@selector(onWaitInput:)];
+        b.tag = 111;
+        b.frame = CGRectMake(18 + (iw - bwn) / 2.0, 74, bwn, 48);
+        b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+        [card addSubview:b];
+    }
+
+    cap = [self label:@"点上面按钮输入自定义，1 ~ 999 秒"
+                size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 128, iw, 13);
+    [card addSubview:cap];
+
+    b = [self mini:@"完成" action:@selector(onDone:)];
+    b.frame = CGRectMake(18, 154, iw, 38);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
+    [card addSubview:b];
+}
+
+/* 等待秒数：1 ~ 999 */
+- (void)onWaitInput:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self askNumber:@"等待时长"
+               hint:@"暂停多少秒，1 ~ 999"
+              value:[NSString stringWithFormat:@"%.0f",
+                     (step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0)]
+            decimal:NO minValue:1 maxValue:999
+              apply:^(double v) {
+        step[@"dur"] = @(v);
+        ACSaveScript();
+        [self refreshList];
+
+        /* 面板还在就直接改按钮文字，不再整块重建 */
+        UIButton *b = (UIButton *)[self.window.rootViewController.view viewWithTag:111];
+        if ([b isKindOfClass:[UIButton class]]) {
+            [b setTitle:[NSString stringWithFormat:@"等待 %.0f 秒", v]
+               forState:UIControlStateNormal];
+        }
+    }];
+}
+
 - (void)editText:(NSMutableDictionary *)step
 {
     UIView *card;
@@ -2511,33 +2597,37 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 - (void)showTextDur:(NSMutableDictionary *)step
 {
     UIView *card;
-    CGFloat w, y;
-    NSArray *opts = @[@0.5, @1, @1.5, @2, @3, @5, @0];
+    CGFloat w;
     double curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"提示显示时长" height:492];
+    card = [self sheetCard:@"提示显示时长" height:232];
 
-    y = 52;
-    for (NSNumber *o in opts) {
-        double d = [o doubleValue];
-        BOOL hit = (d <= 0) ? (curDur <= 0) : (fabs(curDur - d) < 0.001);
-        NSString *t = ACDurText(d);
-
-        y = [self sheetRow:card y:y width:w
-                     title:(hit ? [NSString stringWithFormat:@"✓ %@", t] : t)
-                       sub:nil
-                     color:[UIColor colorWithWhite:1.0 alpha:hit ? 0.20 : 0.07]
-                     block:^{
-            step[@"dur"] = @(d);
+    /* 只留一个「当前时长」按钮，点它弹键盘输入自定义 */
+    [self sheetRow:card
+                 y:52
+             width:w
+             title:[NSString stringWithFormat:@"%@（点此输入）", ACDurText(curDur)]
+               sub:@"1 秒以下会一闪而过，最长 600 秒"
+             color:[ACCyan() colorWithAlphaComponent:0.22]
+             block:^{
+        [self askNumber:@"提示显示时长"
+                   hint:@"填秒数，0.5 ~ 600"
+                  value:[NSString stringWithFormat:@"%.1f", curDur]
+                decimal:YES minValue:0.5 maxValue:600
+                  apply:^(double v) {
+            step[@"dur"] = @(v);
             ACSaveScript();
             [self refreshList];
             [self editText:step];
         }];
-    }
+    }];
 
-    [self sheetRow:card y:y + 4 width:w
-             title:@"返回" sub:nil
+    [self sheetRow:card
+                 y:116
+             width:w
+             title:@"返回"
+               sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13]
              block:^{ [self editText:step]; }];
 }
@@ -3377,7 +3467,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     _editingStep = step;
 
-    card = [self openEditor:@"点击动作" height:300];
+    card = [self openEditor:@"点击动作" height:268];
     w = card.frame.size.width;
     iw = w - 36;
     colW = (iw - 10) / 2.0;
@@ -3407,88 +3497,44 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     pos.frame = CGRectMake(18, 96, iw, 14);
     [card addSubview:pos];
 
-    /* 两栏：按下时长 / 执行次数（数值可点，改自定义）*/
-    cap = [self label:@"按下时长" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, 118, 62, 16);
-    [card addSubview:cap];
-
-    val = [self label:[NSString stringWithFormat:@"%.0f ms", dur]
-                size:12.5 color:ACCyan() bold:YES];
-    val.textAlignment = NSTextAlignmentRight;
-    val.frame = CGRectMake(18 + 60, 116, colW - 60, 18);
-    val.userInteractionEnabled = YES;
-    {
-        UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                             action:@selector(onTapDurInput:)];
-        [val addGestureRecognizer:tv];
-    }
-    [card addSubview:val];
-
-    cap = [self label:@"执行次数" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(cx2, 118, 62, 16);
-    [card addSubview:cap];
-
-    val = [self label:[NSString stringWithFormat:@"%ld 次", (long)times]
-                size:12.5 color:ACCyan() bold:YES];
-    val.textAlignment = NSTextAlignmentRight;
-    val.frame = CGRectMake(cx2 + 60, 116, colW - 60, 18);
-    val.userInteractionEnabled = YES;
-    {
-        UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                             action:@selector(onTapTimesInput:)];
-        [val addGestureRecognizer:tv];
-    }
-    [card addSubview:val];
-
-    b = [self mini:@"30ms" action:@selector(onTapDurPreset:)];
-    b.tag = 30;
-    b.frame = CGRectMake(18, 142, colW, 34);
-    if ((NSInteger)dur == 30) {
-        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
-    }
+    /* 两个参数按钮：点一下弹键盘输入 */
+    b = [self mini:[NSString stringWithFormat:@"%.0f ms", dur]
+           action:@selector(onTapDurInput:)];
+    b.frame = CGRectMake(18, 118, colW, 40);
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+    b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.42].CGColor;
     [card addSubview:b];
 
-    b = [self mini:@"1 次" action:@selector(onTapTimesPreset:)];
-    b.tag = 1;
-    b.frame = CGRectMake(cx2, 142, colW, 34);
-    if (times == 1) {
-        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
-    }
+    b = [self mini:(times == 1 ? @"1 次" : [NSString stringWithFormat:@"%ld 次", (long)times])
+           action:@selector(onTapTimesInput:)];
+    b.frame = CGRectMake(cx2, 118, colW, 40);
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+    b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.42].CGColor;
     [card addSubview:b];
 
-    cap = [self label:@"点上方数值可输入自定义" size:10
+    cap = [self label:@"左：按下时长  右：执行次数（点按钮输入）" size:10
                 color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(18, 182, iw, 14);
+    cap.frame = CGRectMake(18, 164, iw, 14);
     [card addSubview:cap];
 
     b = [self mini:@"重新取点（改坐标）" action:@selector(onTapPickAgain:)];
-    b.frame = CGRectMake(18, 204, iw, 36);
+    b.frame = CGRectMake(18, 186, iw, 38);
     [card addSubview:b];
 
     b = [self mini:@"完成" action:@selector(onDone:)];
-    b.frame = CGRectMake(18, 248, iw, 36);
+    b.frame = CGRectMake(18, 230, iw, 38);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
     [card addSubview:b];
 }
 
-- (void)onTapDurPreset:(UIButton *)sender
-{
-    if (!_editingStep) return;
-    _editingStep[@"dur"] = @(sender.tag);
-    ACSaveScript();
-    [self editTap:_editingStep];
-}
-
-- (void)onTapTimesPreset:(UIButton *)sender
-{
-    if (!_editingStep) return;
-    _editingStep[@"times"] = @(sender.tag);
-    ACSaveScript();
-    [self editTap:_editingStep];
-}
-
-/* 通用数字输入框（复用键盘弹出的窗口切换处理） */
+/* 通用数字输入器：弹一个带数字键盘的输入框，确定后夹到 [mn, mx] 再回调 */
 - (void)askNumber:(NSString *)title hint:(NSString *)hint value:(NSString *)value
           decimal:(BOOL)decimal minValue:(double)mn maxValue:(double)mx
             apply:(void (^)(double))apply
@@ -3517,20 +3563,19 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         gAllowWindowKey = NO;
         if (appWin) [appWin makeKeyWindow];
     }]];
-
     [al addAction:[UIAlertAction actionWithTitle:@"确定"
                                           style:UIAlertActionStyleDefault
                                         handler:^(UIAlertAction *a) {
         double v = [(field.text ?: @"") doubleValue];
 
-        if (!(v > 0)) v = mn;
         if (v < mn) v = mn;
         if (v > mx) v = mx;
 
         gAllowWindowKey = NO;
         if (appWin) [appWin makeKeyWindow];
 
-        blk(v);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ blk(v); });
     }]];
 
     appWin = [self appKeyWindow];
@@ -4273,7 +4318,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
-                    height:264];
+                    height:328];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -4293,6 +4338,12 @@ static BOOL ACLoadConfigFile(NSString *path)
                    sub:@"屏幕顶部显示一行字，不暂停脚本"
                  color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
                  block:^{ [self addText]; }];
+
+    [self sheetRow:card y:y width:w
+             title:@"等待"
+               sub:@"暂停 N 秒再继续，1 ~ 999 秒"
+             color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
+             block:^{ [self addWait]; }];
 }
 
 - (void)onDeleteMode
@@ -4436,6 +4487,28 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 96, 296);
     card = [self sheetCard:@"功能" height:292];
+
+    /* sheetCard 自己按 330 建卡，这里统一压到 w，并把卡重新居中 */
+    {
+        CGRect cf = card.frame;
+        CGRect sb = [UIScreen mainScreen].bounds;
+
+        cf.size.width = w;
+        card.frame = cf;
+        card.center = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
+
+        for (UIView *v in card.subviews) {
+            CGRect vf = v.frame;
+
+            if (vf.size.height <= 1.0 && vf.size.width > w - 1.0) {
+                vf.size.width = w;          /* 顶部那条分隔线跟着改宽 */
+                v.frame = vf;
+            } else if (vf.size.width > w - 1.0) {
+                vf.size.width = w - 40.0;   /* 标题之类按新宽度收一下 */
+                v.frame = vf;
+            }
+        }
+    }
 
     {
         UIButton *x = [UIButton buttonWithType:UIButtonTypeCustom];
