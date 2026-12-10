@@ -3682,20 +3682,26 @@ static BOOL ACSetSystemVolume(CGFloat v)
                         color:[self colorForType:type]];
         [card addSubview:dot];
 
-        head = [self label:[self headingForStep:step] size:11.5 color:[UIColor whiteColor] bold:YES];
-        head.frame = CGRectMake(37, 4,
-                                cardW - ([type isEqualToString:@"find"] ? 86 : 58), 15);
-        head.userInteractionEnabled = NO;
-        [card addSubview:head];
+        /* 标题 + 副标题当成一整块竖着居中，行高怎么变都不会顶到上沿 */
+        {
+            CGFloat headH = 15.0;
+            CGFloat detH = 12.0;
+            CGFloat textW = cardW - ([type isEqualToString:@"find"] ? 86 : 58);
+            CGFloat top = (cardH - (headH + 1.0 + detH)) / 2.0;
 
-        detail = [self label:[self detailForStep:step] size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-        detail.frame = CGRectMake(37, 19,
-                                  cardW - ([type isEqualToString:@"find"] ? 86 : 58), 12);
-        detail.userInteractionEnabled = NO;
-        [card addSubview:detail];
+            head = [self label:[self headingForStep:step] size:11.5 color:[UIColor whiteColor] bold:YES];
+            head.frame = CGRectMake(37, top, textW, headH);
+            head.userInteractionEnabled = NO;
+            [card addSubview:head];
+
+            detail = [self label:[self detailForStep:step] size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+            detail.frame = CGRectMake(37, top + headH + 1.0, textW, detH);
+            detail.userInteractionEnabled = NO;
+            [card addSubview:detail];
+        }
 
         arrow = [self label:@"›" size:12 color:[UIColor colorWithWhite:1.0 alpha:0.18] bold:NO];
-        arrow.frame = CGRectMake(cardW - 15, 11, 10, 16);
+        arrow.frame = CGRectMake(cardW - 15, (cardH - 16) / 2.0, 10, 16);
         arrow.userInteractionEnabled = NO;
         [card addSubview:arrow];
 
@@ -4377,7 +4383,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         step[@"dur"] = @(v);
         ACSaveScript();
         [self refreshList];
-        [self editText:step];
+        [self closeSheets];            /* 确定完直接回主页面，不再弹提示面板 */
+        [self setHUD:[NSString stringWithFormat:@"提示显示 %.1f 秒", v]];
     }];
 }
 
