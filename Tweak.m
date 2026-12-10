@@ -5635,13 +5635,12 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, qw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"打赏作者" height:452];
+    card = [self sheetCard:@"打赏作者" height:436];
 
-    t = [self label:@"感谢支持，扫码随意打赏\n（微信 / 支付宝都能扫）"
-               size:11 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    t.numberOfLines = 2;
+    t = [self label:@"感谢支持-扫码随意打赏"
+               size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.58] bold:NO];
     t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(18, 52, w - 36, 32);
+    t.frame = CGRectMake(18, 54, w - 36, 22);
     [card addSubview:t];
 
     qw = 186.0;
@@ -5653,25 +5652,19 @@ static BOOL ACLoadConfigFile(NSString *path)
     qr.image = ACRewardQRImage();
     [card addSubview:qr];
 
-    t = [self label:@"感谢支持-扫码随意打赏"
-               size:10 color:[UIColor colorWithWhite:1.0 alpha:0.44] bold:NO];
-    t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(18, 276, w - 36, 20);
-    [card addSubview:t];
-
     b = [self mini:@"保存图片到相册" action:@selector(onSaveRewardQR)];
-    b.frame = CGRectMake(18, 302, w - 36, 40);
+    b.frame = CGRectMake(18, 286, w - 36, 40);
     b.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     b.backgroundColor = [ACGreen() colorWithAlphaComponent:0.85];
     [card addSubview:b];
 
-    b = [self mini:@"打开微信扫一扫" action:@selector(onOpenWeChat)];
-    b.frame = CGRectMake(18, 348, w - 36, 40);
+    b = [self mini:@"打开微信" action:@selector(onOpenWeChat)];
+    b.frame = CGRectMake(18, 332, w - 36, 40);
     b.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     b.backgroundColor = [ACBlue() colorWithAlphaComponent:0.9];
     [card addSubview:b];
 
-    [self sheetRow:card y:396 width:w
+    [self sheetRow:card y:380 width:w
              title:@"关闭" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -5916,32 +5909,14 @@ static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *ms
     });
 }
 
-/* 打开微信「扫一扫」：先确保赞赏码在相册里，再按 scheme 逐个尝试直达扫一扫，
-   全都不行才退回纯启动微信（不再用裸 weixin://，那条会被微信当成网页去加载、弹「页面无法访问」） */
+/* 打开微信：只把微信拉到前台，不传任何深链、不写相册（深链会被微信当成网页去加载、弹「页面无法访问」） */
 - (void)onOpenWeChat
 {
-    UIImage *img = ACRewardQRImage();
-    NSInteger level, st;
+    [self prepareForLeave];
 
-    if (img) {
-        /* 剪贴板兜底：扫一扫里的图取不到时，用户还能长按粘贴 */
-        [UIPasteboard generalPasteboard].image = img;
+    if (ACOpenAppByBundleID(@"com.tencent.xin")) return;
 
-        /* 先把赞赏码落进相册，微信扫一扫的「相册」里才有第一张可选 */
-        level = ACRewardPhotoKeyLevel();
-        if (level != 0) {
-            st = ACPhotoStatus(level);
-            if (st == 3 || st == 4) {
-                ACSaveToAlbumReport(img, nil);
-            } else if (st == 0) {
-                ACPhotoRequest(level, ^(BOOL ok) {
-                    if (ok) ACSaveToAlbumReport(img, nil);
-                });
-            }
-        }
-    }
-
-    [self openFirstURL:@[@"weixin://dl/scan", @"weixin://scanqrcode"] index:0];
+    [self openFirstURL:@[@"weixin://"] index:0];
 }
 
 /* 兼容旧入口：跟「打开微信」同一条链路 */
