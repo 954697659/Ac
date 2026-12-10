@@ -52,7 +52,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.39";
+static NSString * const kACVersion     = @"9.41";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -842,6 +842,9 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)restoreOverlayAfterPick;
 - (UISlider *)acVolumeSliderIn:(UIView *)v;
 - (void)normalizeSystemVolume:(CGFloat)v;
+- (BOOL)installSystemVolumeObserver;
+- (void)removeSystemVolumeObserver;
+- (void)onSystemVolumeChanged:(NSNotification *)n;
 - (void)onAppBackground:(NSNotification *)n;
 - (void)endBackgroundTaskIfNeeded;
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i;
@@ -6270,6 +6273,75 @@ completionHandler:^(BOOL ok) {
 
 #pragma mark 音量键快捷键
 
+/* 系统音量通知：走 AVSystemController 的私有通知中心，
+   这是唯一不依赖音频会话、按下就有回调的通道 */
+- (BOOL)installSystemVolumeObserver
+{
+    Class cls = NSClassFromString(@"AVSystemController");
+    id ctl = nil;
+
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                    name:@"AVSystemController_SystemVolumeDidChangeNotification"
+                                                  object:nil];
+
+    if (!cls) {
+        dlopen("/System/Library/PrivateFrameworks/MediaToolbox.framework/MediaToolbox", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/AVFCore.framework/AVFCore", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY);
+        cls = NSClassFromString(@"AVSystemController");
+    }
+    if (!cls) return NO;
+
+    ctl = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("sharedAVSystemController"));
+    if (!ctl) return NO;
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onSystemVolumeChanged:)
+                                                 name:@"AVSystemController_SystemVolumeDidChangeNotification"
+                                               object:nil];
+    return YES;
+}
+
+- (void)removeSystemVolumeObserver
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                    name:@"AVSystemController_SystemVolumeDidChangeNotification"
+                                                  object:nil];
+}
+
+- (void)onSystemVolumeChanged:(NSNotification *)n
+{
+    NSDictionary *ui = [n userInfo];
+    NSString *reason;
+    NSNumber *vol;
+    CGFloat v;
+
+    if (![self volKeysOn]) return;
+    if (_volSelfSet) return;              /* 自己刚拉过音量，忽略这次回调 */
+
+    reason = [ui objectForKey:@"AVSystemController_AudioVolumeChangeReasonNotificationParameter"];
+    /* 只认硬件按键造成的音量变化；切歌、插拔耳机、系统自己调的都跳过 */
+    if ([reason isKindOfClass:[NSString class]] &&
+        ![reason isEqualToString:@"ExplicitVolumeChange"]) {
+        return;
+    }
+
+    vol = [ui objectForKey:@"AVSystemController_AudioVolumeNotificationParameter"];
+    if (![vol isKindOfClass:[NSNumber class]]) return;
+
+    v = vol.floatValue;
+
+    if (v > _volLast + 0.001) {
+        _volLast = v;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self onVolumeKey:YES]; });
+    } else if (v < _volLast - 0.001) {
+        _volLast = v;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self onVolumeKey:NO]; });
+    } else {
+        _volLast = v;
+    }
+}
+
 - (BOOL)volKeysOn
 {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_vol_keys"];
@@ -6303,6 +6375,18 @@ completionHandler:^(BOOL ok) {
         [session addObserver:self forKeyPath:@"outputVolume"
                      options:NSKeyValueObservingOptionNew context:NULL];
 
+        /* 主通道：AVSystemController 的私有通知。不依赖音频会话是否激活，
+           硬件音量键一按就推过来，比 outputVolume 的 KVO 靠谱得多 */
+        if (![self installSystemVolumeObserver]) {
+            /* 拿不到私有通知才退一步：激活音频会话，让 KVO 能收到按键 */
+            BOOL (*setCat)(id, SEL, id, NSError **) = (BOOL (*)(id, SEL, id, NSError **))objc_msgSend;
+            BOOL (*setAct)(id, SEL, BOOL, NSError **) = (BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend;
+
+            setCat(session, sel_registerName("setCategory:error:"),
+                   @"AVAudioSessionCategoryAmbient", NULL);
+            setAct(session, sel_registerName("setActive:error:"), YES, NULL);
+        }
+
         /* 造一个离屏 MPVolumeView，用来在音量到顶/到底时把音量拉回中间，
            这样按键永远能触发变化（否则最大音量再按 + 收不到 KVO） */
         if (!_volView) {
@@ -6320,8 +6404,18 @@ completionHandler:^(BOOL ok) {
             }
         }
 
+        /* 音量正好在顶格或底格时，再按同方向的键系统音量不会变，
+           回调自然就收不到（表现就是"按了没反应"），先把音量拉到中间 */
+        if (_volLast >= 0.985 || _volLast <= 0.015) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self normalizeSystemVolume:self->_volLast];
+            });
+        }
+
         NSLog(@"[AutoClicker] 音量键快捷键已开启");
     } else if (_volSession) {
+        [self removeSystemVolumeObserver];
         @try {
             [_volSession removeObserver:self forKeyPath:@"outputVolume"];
         } @catch (NSException *e) {
@@ -6413,10 +6507,14 @@ completionHandler:^(BOOL ok) {
     if (![self volKeysOn]) return;
     if (_pickingRect || _mask) return;   /* 正在框选就别抢按键 */
     {
-        /* 有弹层开着就先不理音量键，免得调阈值时误触发运行 */
+        /* 只有「编辑小窗」开着时才拦，免得拖滑块时误触发运行；
+           常规弹层（设置 / 功能 / 打赏 / 配置）不再拦，按了就有反应 */
         UIView *root = self.window.rootViewController.view;
         for (UIView *sv in root.subviews) {
-            if (sv.tag == 9901 || sv.tag == 9902) return;
+            if (sv.tag == 7777 || sv.tag == 8888) {
+                [self setHUD:@"先关掉当前编辑窗口"];
+                return;
+            }
         }
     }
 
