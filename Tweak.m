@@ -45,7 +45,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.24";
+static NSString * const kACVersion     = @"9.31";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -756,6 +756,9 @@ static BOOL gAllowWindowKey = NO;
 
 /* 测一次识图时会临时把悬浮窗 alpha 置 0，这时看门狗不要抢着恢复 */
 static BOOL gOverlayMuted = NO;
+static NSTimer *gTapNudgeTimer = nil;
+static NSTimer *gPickNudgeTimer = nil;
+static UIBackgroundTaskIdentifier gACBGTask = UIBackgroundTaskInvalid;
 
 /* 打赏收款码，下载成功后存这里，打开微信时复制到剪贴板 / 存相册 */
 static UIImage *gRewardQR = nil;
@@ -812,6 +815,15 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)setup;
 - (void)reattachOverlay;
 - (void)openWeChatScan;
+- (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel;
+- (void)holdTapBegan:(UILongPressGestureRecognizer *)g;
+- (void)holdPickBegan:(UILongPressGestureRecognizer *)g;
+- (void)stopHoldTimers;
+- (void)restoreOverlayAfterPick;
+- (UISlider *)acVolumeSliderIn:(UIView *)v;
+- (void)normalizeSystemVolume:(CGFloat)v;
+- (void)onAppBackground:(NSNotification *)n;
+- (void)endBackgroundTaskIfNeeded;
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i;
 - (void)raiseOverlay;
 - (void)setHUD:(NSString *)text;
@@ -863,6 +875,8 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     BOOL           _panelOpen;
     id              _volSession;
     CGFloat         _volLast;
+    id              _volView;
+    BOOL            _volSelfSet;
     UIView         *_openSwipeCard;
     NSMutableArray *_dragArr;
     UIView         *_dragCard;
@@ -902,6 +916,8 @@ static const CGFloat kACOverlayLevel = 9000000.0;
         [nc addObserver:self selector:@selector(onAppWantSave:)
                    name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
         /* 回前台：把悬浮窗捞回来 */
+        [nc addObserver:self selector:@selector(onAppBackground:)
+                   name:UIApplicationDidEnterBackgroundNotification object:nil];
         [nc addObserver:self selector:@selector(onAppReturn:)
                    name:UIApplicationDidBecomeActiveNotification object:nil];
         [nc addObserver:self selector:@selector(onAppReturn:)
@@ -915,6 +931,14 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     [self buildBall];
     [self buildPanel];
     [self refreshList];
+
+    /* 上次退出时面板是开着的，就恢复成开着，回来不用再点一次 */
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"AC_panel_open"] && _panel) {
+        _panelOpen = YES;
+        _panel.hidden = NO;
+        _panel.alpha = 1.0;
+        [self refreshList];
+    }
     /* 音量键常开：音量+ 开始运行，音量− 停止运行 */
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
     [self volumeKeys:YES];
@@ -928,10 +952,45 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 /* 回到前台后把悬浮窗和面板恢复出来 */
 - (void)onAppReturn:(NSNotification *)n
 {
+    [self endBackgroundTaskIfNeeded];
+
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self reattachOverlay];
+
+        /* 回来时把面板按上次的状态摆好，不需要再点一次小球 */
+        if (self->_panelOpen && self->_panel) {
+            self->_panel.hidden = NO;
+            self->_panel.alpha = 1.0;
+            [self refreshList];
+        }
+
+        [self raiseOverlay];
     });
+}
+
+/* 切到别的 App 时申请一段后台时间，让运行中的脚本能继续走一会儿 */
+- (void)onAppBackground:(NSNotification *)n
+{
+    UIApplication *app = [UIApplication sharedApplication];
+
+    if (gACBGTask != UIBackgroundTaskInvalid) return;
+
+    gACBGTask = [app beginBackgroundTaskWithName:@"AutoClickerKeepAlive"
+                               expirationHandler:^{
+        if (gACBGTask != UIBackgroundTaskInvalid) {
+            [[UIApplication sharedApplication] endBackgroundTask:gACBGTask];
+            gACBGTask = UIBackgroundTaskInvalid;
+        }
+    }];
+}
+
+- (void)endBackgroundTaskIfNeeded
+{
+    if (gACBGTask == UIBackgroundTaskInvalid) return;
+
+    [[UIApplication sharedApplication] endBackgroundTask:gACBGTask];
+    gACBGTask = UIBackgroundTaskInvalid;
 }
 
 /* 掉后台再回来时窗口／视图可能被系统收走，这里整块重建并恢复状态 */
@@ -1869,11 +1928,12 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 {
     _panelOpen = !_panelOpen;
     _panel.hidden = !_panelOpen;
+    [[NSUserDefaults standardUserDefaults] setBool:_panelOpen forKey:@"AC_panel_open"];
     if (_panelOpen) {
         [self refreshList];
     } else {
         _deleteMode = NO;
-        _delBtn.backgroundColor = ACOrange();
+        [self refreshDeleteButton];
         [self closeSheets];
         ACSaveScript();
     }
@@ -3086,7 +3146,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     _editingStep = step;
 
-    /* 固定 4:3 版式：宽 236 → 全局 315，区域多一行搜索范围 351 */
+    /* 4:3 版式：宽 236 → 全局 315，区域多一行搜索范围 351 */
     card = [self openEditor:@"" height:(regional ? 351.0 : 315.0)];
     w = card.frame.size.width;
     iw = w - 36;
@@ -3094,7 +3154,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     /* 标题 + 关闭 */
     cap = [self label:@"识图动作" size:15 color:[UIColor whiteColor] bold:YES];
-    cap.frame = CGRectMake(18, 0, w - 60, 44);
+    cap.frame = CGRectMake(18, 0, w - 60, 42);
     [card addSubview:cap];
 
     close = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -3102,8 +3162,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [close setTitleColor:[UIColor colorWithWhite:0.10 alpha:1.0] forState:UIControlStateNormal];
     close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
     close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-    close.layer.cornerRadius = 13;
-    close.frame = CGRectMake(w - 40, 8, 26, 26);
+    close.layer.cornerRadius:13;
+    close.frame = CGRectMake(w - 40, 7, 26, 26);
     [close addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:close];
 
@@ -3113,7 +3173,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         BOOL hn = ([n isKindOfClass:[NSString class]] && n.length > 0);
         UIButton *nb = [self mini:@"备注" action:@selector(onFindNote:)];
 
-        nb.frame = CGRectMake(18, 46, iw, 32);
+        nb.frame = CGRectMake(18, 44, iw, 30);
         nb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
         nb.layer.cornerRadius = 10;
         nb.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
@@ -3126,16 +3186,16 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     /* 识别模式：全局 / 区域 */
     b = [self modeChip:@"全局识图" tag:0 on:!regional];
-    b.frame = CGRectMake(18, 82, half, 26);
+    b.frame = CGRectMake(18, 78, half, 26);
     b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     [card addSubview:b];
 
     b = [self modeChip:@"区域识图" tag:1 on:regional];
-    b.frame = CGRectMake(26 + half, 82, half, 26);
+    b.frame = CGRectMake(26 + half, 78, half, 26);
     b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     [card addSubview:b];
 
-    y = 112;
+    y = 108;
 
     if (regional) {
         CGRect r = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
@@ -3156,7 +3216,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         y += 30;
     }
 
-    /* 识别图像：左缩略图 + 右侧按钮，省掉两行 */
+    /* 识别图像：左缩略图，右侧「截图选择图像」+「测一次」上下排 */
     {
         UIView *box = [[UIView alloc] initWithFrame:CGRectMake(18, y, 56, 56)];
         CGFloat rx = 86.0, rw2 = iw - 68.0;
@@ -3176,7 +3236,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         }
 
         b = [self mini:@"截图选择图像" action:@selector(onFindPick:)];
-        b.frame = CGRectMake(rx, y + 1, rw2, 28);
+        b.frame = CGRectMake(rx, y, rw2, 27);
         b.backgroundColor = [UIColor colorWithRed:0.62 green:0.22 blue:0.80 alpha:0.22];
         b.layer.cornerRadius = 9;
         b.layer.borderWidth = 1.0;
@@ -3186,16 +3246,22 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
                 forState:UIControlStateNormal];
         [card addSubview:b];
 
+        b = [self mini:@"测一次" action:@selector(onFindTest:)];
+        b.frame = CGRectMake(rx, y + 29, rw2, 27);
+        b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        b.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
+        [card addSubview:b];
+
+        y += 58;
+
         cap = [self label:(timg ? [NSString stringWithFormat:@"已选 · %.0f×%.0f",
                                    timg.size.width, timg.size.height]
-                               : @"未选择，点上方按钮")
-                    size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+                               : @"未选择图像")
+                    size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
         cap.textAlignment = NSTextAlignmentCenter;
-        cap.frame = CGRectMake(rx, y + 32, rw2, 24);
-        cap.numberOfLines = 2;
+        cap.frame = CGRectMake(18, y, iw, 12);
         [card addSubview:cap];
-
-        y += 64;
+        y += 16;
     }
 
     /* 第一行：阈值 + 命中后是否点击 */
@@ -3209,11 +3275,15 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
     [card addSubview:b];
 
-    b = [self mini:([step[@"click"] boolValue] ? @"命中 · 点击" : @"命中 · 只识别")
+    b = [self mini:([step[@"click"] boolValue] ? @"命中后点击" : @"命中后不点")
            action:@selector(onFindToggleClick:)];
     b.frame = CGRectMake(26 + half, y, half, 30);
     b.tag = 102;
-    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+    b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.15];
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.40].CGColor;
     [card addSubview:b];
     y += 34;
 
@@ -3244,19 +3314,13 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         y += 34;
     }
 
-    /* 第三行：测一次 + 完成 */
-    b = [self mini:@"测一次" action:@selector(onFindTest:)];
-    b.frame = CGRectMake(18, y, half, 32);
-    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    /* 完成（整行） */
+    b = [self mini:@"完成" action:@selector(onDone:)];
+    b.frame = CGRectMake(18, y, iw, 32);
+    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     b.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
     [card addSubview:b];
-
-    b = [self mini:@"完成" action:@selector(onDone:)];
-    b.frame = CGRectMake(26 + half, y, half, 32);
-    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.24];
-    [card addSubview:b];
-    y += 38;
+    y += 36;
 
     /* 测试结果 / 参数提示 */
     {
@@ -3267,10 +3331,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
             : [UIColor colorWithWhite:1.0 alpha:0.38];
 
         cap = [self label:(hs ? gFindTestMsg : @"隔 1~60 秒 · 重复 0~99 次 · 0 为不重复")
-                    size:9.5 color:rc bold:hs];
+                    size:9 color:rc bold:hs];
         cap.textAlignment = NSTextAlignmentCenter;
-        cap.numberOfLines = 2;
-        cap.frame = CGRectMake(12, y, w - 24, 24);
+        cap.frame = CGRectMake(12, y, w - 24, 14);
         cap.tag = 104;
         [card addSubview:cap];
     }
@@ -3298,8 +3361,11 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [self pickRectThen:^(CGRect rect) {
         if (!step) return;
 
+        [self restoreOverlayAfterPick];
+
         if (rect.size.width < 8 || rect.size.height < 8) {
             [self setHUD:@"框选太小，已取消"];
+            [self editFind:step];
             return;
         }
 
@@ -3310,8 +3376,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         step[@"rh"] = @(rect.size.height);
         ACSaveScript();
         [self setHUD:@"搜索范围已保存"];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+        [self editFind:step];
     }];
 }
 
@@ -3478,15 +3543,22 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         if (!step) return;
         shot = ACSnapshot();
         s = ACScreenScale();
+        [self restoreOverlayAfterPick];
+
         if (!shot || rect.size.width < 8 || rect.size.height < 8) {
             [self setHUD:@"框选太小，已取消"];
+            [self editFind:step];
             return;
         }
 
         cg = CGImageCreateWithImageInRect(shot.CGImage,
                                           CGRectMake(rect.origin.x * s, rect.origin.y * s,
                                                      rect.size.width * s, rect.size.height * s));
-        if (!cg) return;
+        if (!cg) {
+            [self setHUD:@"裁剪失败，再试一次"];
+            [self editFind:step];
+            return;
+        }
         crop = [UIImage imageWithCGImage:cg scale:s orientation:UIImageOrientationUp];
         CGImageRelease(cg);
 
@@ -3498,10 +3570,10 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
             ACSaveScript();
             [self refreshList];
             [self setHUD:@"图片已更新"];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ [self editFind:step]; });
+            [self editFind:step];
         } else {
             [self setHUD:@"模板保存失败"];
+            [self editFind:step];
         }
     }];
 }
@@ -4742,12 +4814,21 @@ completionHandler:^(BOOL ok) {
              block:^{ [self addWait]; }];
 }
 
+- (void)refreshDeleteButton
+{
+    if (!_delBtn) return;
+
+    _delBtn.backgroundColor = _deleteMode ? ACRedC() : [UIColor colorWithWhite:1.0 alpha:0.07];
+    _delBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.09].CGColor;
+    [_delBtn setTitle:@"−" forState:UIControlStateNormal];
+    [_delBtn setTitleColor:(_deleteMode ? [UIColor whiteColor] : ACOrange())
+                  forState:UIControlStateNormal];
+}
+
 - (void)onDeleteMode
 {
     _deleteMode = !_deleteMode;
-    _delBtn.backgroundColor = _deleteMode ? ACRedC() : [UIColor colorWithWhite:1.0 alpha:0.07];
-    [_delBtn setTitleColor:(_deleteMode ? [UIColor whiteColor] : ACOrange())
-                  forState:UIControlStateNormal];
+    [self refreshDeleteButton];
     [self refreshList];
 }
 
@@ -5206,6 +5287,8 @@ completionHandler:^(BOOL ok) {
 
 - (void)removeMask
 {
+    [self stopHoldTimers];
+
     [_mask removeFromSuperview];
     _mask = nil;
     _band = nil;
@@ -5250,6 +5333,26 @@ completionHandler:^(BOOL ok) {
         _panel.hidden = YES;
         [self closeSheets];
     }
+}
+
+/* 框选/取点结束后把面板与悬浮窗恢复回来，避免停在“没有面板”的状态 */
+- (void)restoreOverlayAfterPick
+{
+    gOverlayMuted = NO;
+
+    if (self.window) {
+        self.window.hidden = NO;
+        if (self.window.alpha < 0.99) self.window.alpha = 1.0;
+    }
+
+    _panelOpen = YES;
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_panel_open"];
+    if (_panel) {
+        _panel.hidden = NO;
+        _panel.alpha = 1.0;
+    }
+
+    [self raiseOverlay];
 }
 
 - (void)pickPointThen:(void (^)(CGPoint))done
@@ -5352,18 +5455,22 @@ completionHandler:^(BOOL ok) {
 
     b = [self padBtn:@"↑" tag:1 action:@selector(nudgeTap:)];
     b.frame = CGRectMake(bcx - 22, 78, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
     [_tapCard addSubview:b];
 
     b = [self padBtn:@"←" tag:2 action:@selector(nudgeTap:)];
     b.frame = CGRectMake(bcx - 22 - 54, 128, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
     [_tapCard addSubview:b];
 
     b = [self padBtn:@"↓" tag:3 action:@selector(nudgeTap:)];
     b.frame = CGRectMake(bcx - 22, 128, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
     [_tapCard addSubview:b];
 
     b = [self padBtn:@"→" tag:4 action:@selector(nudgeTap:)];
     b.frame = CGRectMake(bcx - 22 + 54, 128, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
     [_tapCard addSubview:b];
 
     b = [self padBtn:@"取消" tag:0 action:@selector(cancelTapPoint:)];
@@ -5400,6 +5507,81 @@ completionHandler:^(BOOL ok) {
     _tapPoint = p;
     _tapMark.frame = CGRectMake(p.x - 22, p.y - 22, 44, 44);
     _tapPos.text = [NSString stringWithFormat:@"(%.0f, %.0f)", p.x, p.y];
+}
+
+- (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel
+{
+    UILongPressGestureRecognizer *g =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:sel];
+
+    g.minimumPressDuration = 0.28;
+    g.allowableMovement = 40.0;
+    g.cancelsTouchesInView = YES;
+    [b addGestureRecognizer:g];
+}
+
+- (void)stopHoldTimers
+{
+    if (gTapNudgeTimer) {
+        [gTapNudgeTimer invalidate];
+        gTapNudgeTimer = nil;
+    }
+    if (gPickNudgeTimer) {
+        [gPickNudgeTimer invalidate];
+        gPickNudgeTimer = nil;
+    }
+}
+
+- (void)holdTapBegan:(UILongPressGestureRecognizer *)g
+{
+    UIButton *b = (UIButton *)g.view;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        [self stopHoldTimers];
+        [self nudgeTap:b];
+
+        __weak typeof(self) ws = self;
+        __weak UIButton *wb = b;
+        NSTimer *tm = [NSTimer timerWithTimeInterval:0.055 repeats:YES
+                                                block:^(NSTimer *t) {
+            __strong typeof(ws) ss = ws;
+            UIButton *bb = wb;
+            if (!ss || !bb) { [t invalidate]; return; }
+            [ss nudgeTap:bb];
+        }];
+        gTapNudgeTimer = tm;
+        [[NSRunLoop mainRunLoop] addTimer:tm forMode:NSRunLoopCommonModes];
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled ||
+               g.state == UIGestureRecognizerStateFailed) {
+        [self stopHoldTimers];
+    }
+}
+
+- (void)holdPickBegan:(UILongPressGestureRecognizer *)g
+{
+    UIButton *b = (UIButton *)g.view;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        [self stopHoldTimers];
+        [self nudgePick:b];
+
+        __weak typeof(self) ws = self;
+        __weak UIButton *wb = b;
+        NSTimer *tm = [NSTimer timerWithTimeInterval:0.05 repeats:YES
+                                                block:^(NSTimer *t) {
+            __strong typeof(ws) ss = ws;
+            UIButton *bb = wb;
+            if (!ss || !bb) { [t invalidate]; return; }
+            [ss nudgePick:bb];
+        }];
+        gPickNudgeTimer = tm;
+        [[NSRunLoop mainRunLoop] addTimer:tm forMode:NSRunLoopCommonModes];
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled ||
+               g.state == UIGestureRecognizerStateFailed) {
+        [self stopHoldTimers];
+    }
 }
 
 - (void)cancelTapPoint:(UIButton *)btn
@@ -5703,18 +5885,22 @@ completionHandler:^(BOOL ok) {
 
         up = [self padBtn:@"↑" tag:1 action:@selector(nudgePick:)];
         up.frame = CGRectMake(mid, 192, 44, 44);
+        [self attachHoldRepeat:up action:@selector(holdPickBegan:)];
         [card addSubview:up];
 
         left = [self padBtn:@"←" tag:2 action:@selector(nudgePick:)];
         left.frame = CGRectMake(mid - 54, 242, 44, 44);
+        [self attachHoldRepeat:left action:@selector(holdPickBegan:)];
         [card addSubview:left];
 
         down = [self padBtn:@"↓" tag:3 action:@selector(nudgePick:)];
         down.frame = CGRectMake(mid, 242, 44, 44);
+        [self attachHoldRepeat:down action:@selector(holdPickBegan:)];
         [card addSubview:down];
 
         right = [self padBtn:@"→" tag:4 action:@selector(nudgePick:)];
         right.frame = CGRectMake(mid + 54, 242, 44, 44);
+        [self attachHoldRepeat:right action:@selector(holdPickBegan:)];
         [card addSubview:right];
     }
 
@@ -5790,6 +5976,7 @@ completionHandler:^(BOOL ok) {
 
     [self removeMask];
     _pickingRect = NO;
+    [self restoreOverlayAfterPick];
     [self setHUD:@"已取消框选"];
 }
 
@@ -5845,6 +6032,24 @@ completionHandler:^(BOOL ok) {
         _volLast = [[session valueForKey:@"outputVolume"] floatValue];
         [session addObserver:self forKeyPath:@"outputVolume"
                      options:NSKeyValueObservingOptionNew context:NULL];
+
+        /* 造一个离屏 MPVolumeView，用来在音量到顶/到底时把音量拉回中间，
+           这样按键永远能触发变化（否则最大音量再按 + 收不到 KVO） */
+        if (!_volView) {
+            Class mv = NSClassFromString(@"MPVolumeView");
+
+            if (!mv) {
+                dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer", RTLD_LAZY);
+                mv = NSClassFromString(@"MPVolumeView");
+            }
+            if (mv) {
+                _volView = [[mv alloc] initWithFrame:CGRectMake(-320, -320, 40, 40)];
+                ((UIView *)_volView).alpha = 0.01;
+                [self.window addSubview:(UIView *)_volView];
+                [(UIView *)_volView setUserInteractionEnabled:NO];
+            }
+        }
+
         NSLog(@"[AutoClicker] 音量键快捷键已开启");
     } else if (_volSession) {
         @try {
@@ -5852,6 +6057,10 @@ completionHandler:^(BOOL ok) {
         } @catch (NSException *e) {
         }
         _volSession = nil;
+        if (_volView) {
+            [(UIView *)_volView removeFromSuperview];
+            _volView = nil;
+        }
         NSLog(@"[AutoClicker] 音量键快捷键已关闭");
     }
 }
@@ -5877,6 +6086,12 @@ completionHandler:^(BOOL ok) {
     }
 
     v = [[object valueForKey:@"outputVolume"] floatValue];
+
+    if (_volSelfSet) {
+        _volLast = v;
+        return;
+    }
+
     if (v > _volLast + 0.001) {
         _volLast = v;
         dispatch_async(dispatch_get_main_queue(), ^{ [self onVolumeKey:YES]; });
@@ -5884,6 +6099,43 @@ completionHandler:^(BOOL ok) {
         _volLast = v;
         dispatch_async(dispatch_get_main_queue(), ^{ [self onVolumeKey:NO]; });
     }
+
+    [self normalizeSystemVolume:v];
+}
+
+/* 音量贴到顶/底时把系统音量拉回 0.5，保证下一次按键仍能触发 */
+- (UISlider *)acVolumeSliderIn:(UIView *)v
+{
+    if ([v isKindOfClass:[UISlider class]]) return (UISlider *)v;
+
+    for (UIView *sv in v.subviews) {
+        UISlider *r = [self acVolumeSliderIn:sv];
+
+        if (r) return r;
+    }
+    return nil;
+}
+
+- (void)normalizeSystemVolume:(CGFloat)v
+{
+    UISlider *sl;
+
+    if (v < 0.985 && v > 0.015) return;
+    if (!_volView) return;
+
+    sl = [self acVolumeSliderIn:(UIView *)_volView];
+    if (!sl) return;
+
+    _volSelfSet = YES;
+    [sl setValue:0.5 animated:NO];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        self->_volSelfSet = NO;
+        if (self->_volSession) {
+            self->_volLast = [[self->_volSession valueForKey:@"outputVolume"] floatValue];
+        }
+    });
 }
 
 - (void)onVolumeKey:(BOOL)up
