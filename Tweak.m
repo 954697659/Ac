@@ -57,7 +57,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.49";
+static NSString * const kACVersion     = @"1.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -827,6 +827,16 @@ static NSInteger gACBGRenew = 0;
 static UIImage *gRewardQR = nil;
 static NSTimer *gTopWatchdogTimer = nil;
 static BOOL gBlockBrowserJump = NO;
+
+/* 广告加速跳过 */
+static BOOL gAdAccel = YES;
+static CFAbsoluteTime gAdWindowUntil = 0;   /* 广告窗口内才提速，不误伤正常视频 */
+static NSInteger gAdSkipped = 0;
+static NSInteger gAdBoosted = 0;
+static IMP gOrigSetRate = NULL;
+static IMP gOrigTimerSched = NULL;
+static IMP gOrigTimerMake = NULL;
+static id gAdEndToken = nil;          /* 激励视频播完的通知监听 */
 static CFAbsoluteTime gURLBypassUntil = 0;   /* 这个时间点之前的跳转放行（自己要用的一次） */
 static IMP gOrigOpenURL = NULL;
 static IMP gOrigOpenURL3 = NULL;
@@ -889,6 +899,12 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)setVolume:(float)v;
 @end
 
+static void ACInstallAdAccel(void);
+static void ACAdSweep(void);
+static BOOL ACAdAccelActive(void);
+static BOOL ACIsRewardAd(id vc);
+static void ACBoostRewardSession(UIViewController *vc);
+
 @interface ACManager : NSObject
 @property (nonatomic, strong) UIWindow *window;
 - (void)setup;
@@ -897,9 +913,11 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)stopTopWatchdog;
 - (void)prepareForLeave;
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
-                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on;
-- (void)onBlockURLRow:(UIButton *)sender;
-- (void)onBlockURLSwitch:(UISwitch *)sw;
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag;
+- (void)actionTile:(UIView *)card rect:(CGRect)f title:(NSString *)t sub:(NSString *)sub
+             color:(UIColor *)c block:(void (^)(void))b;
+- (void)onSwitchRow:(UIButton *)sender;
+- (void)onSwitchRowToggle:(UISwitch *)sw;
 - (void)resumeAfterLeave;
 - (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel;
 - (void)holdTapBegan:(UILongPressGestureRecognizer *)g;
@@ -1037,6 +1055,12 @@ static const CGFloat kACOverlayLevel = 9000000.0;
         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_block_url"] : YES;
     [[NSUserDefaults standardUserDefaults] setBool:gBlockBrowserJump forKey:@"AC_block_url"];
     ACInstallURLBlock();
+
+    /* 广告加速跳过：默认开，可在设置里关掉 */
+    gAdAccel = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_ad_accel"]
+        ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_ad_accel"] : YES;
+    [[NSUserDefaults standardUserDefaults] setBool:gAdAccel forKey:@"AC_ad_accel"];
+    ACInstallAdAccel();
 
     /* 音量键常开：音量+ 开始运行，音量− 停止运行 */
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
@@ -1549,6 +1573,34 @@ static IMP gOrigPush = NULL;
 
 static void acPresentVC(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void))
 {
+    /* 激励视频：要拿奖励，不能秒关，交给 ACBoostRewardSession 加速后自己收 */
+    if (ACAdAccelActive() && ACIsAdController(vc) && ACIsRewardAd(vc)) {
+        ACBoostRewardSession(vc);
+        if (gOrigPresent) {
+            ((void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))gOrigPresent)
+                (self, _cmd, vc, NO, nil);
+        }
+        if (completion) completion();
+        return;
+    }
+
+    /* 插屏 / 全屏广告：让它出现（不然 SDK 回调不认），0.28 秒后直接关掉 = 秒跳过 */
+    if (ACAdAccelActive() && ACIsAdController(vc)) {
+        gAdWindowUntil = CFAbsoluteTimeGetCurrent() + 30.0;
+        gAdSkipped++;
+
+        if (gOrigPresent) {
+            ((void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))gOrigPresent)
+                (self, _cmd, vc, NO, nil);
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            @try { [vc dismissViewControllerAnimated:NO completion:nil]; } @catch (NSException *e) {}
+        });
+        if (completion) completion();
+        return;
+    }
+
     if (ACBlockActive() && ACIsBlockedController(vc)) {
         ACReportBlocked(nil);
         if (completion) completion();
@@ -1663,6 +1715,302 @@ static void ACInstallURLBlock(void)
 
     ACInstallLSBlock();
     ACInstallViewBlock();
+}
+
+/* ---------------- 广告加速跳过 ---------------- */
+/* 思路：不碰网络、不碰 SDK 私有类，只做三件事
+   ① 广告全屏控制器一 present 就立刻收掉（秒跳过）
+   ② 广告窗口期内把播放器倍速拉到 8~32 倍（激励视频几秒放完）
+   ③ 启动/回前台扫几遍窗口，清掉开屏广告那种独立 window */
+
+static BOOL ACAdAccelActive(void)
+{
+    return gAdAccel;
+}
+
+/* 类名命中这些词就当广告。故意不用太短的 "ad"，避免误伤 Load... 这类名字 */
+static BOOL ACIsAdController(id vc)
+{
+    static NSArray *keys = nil;
+    Class c;
+    NSInteger i;
+    NSString *n;
+
+    if (!vc) return NO;
+
+    if (!keys) {
+        keys = @[@"gdt", @"bunative", @"buad", @"csj", @"pangle", @"ksad", @"mobads",
+                 @"wmad", @"admob", @"splash", @"interstitial", @"rewardvideo",
+                 @"rewordvideo", @"fullscreenvideo", @"advert", @"adsdk", @"adviewcontroller",
+                 @"adfullscreen", @"adwebview", @"adreward", @"skipad", @"adplayer"];
+    }
+
+    c = [vc class];
+    for (i = 0; i < 6 && c; i++) {
+        n = [NSStringFromClass(c) lowercaseString];
+        if (n.length) {
+            NSUInteger k;
+
+            for (k = 0; k < keys.count; k++) {
+                if ([n rangeOfString:keys[k]].location != NSNotFound) return YES;
+            }
+        }
+        c = [c superclass];
+    }
+    return NO;
+}
+
+/* 激励视频：这类不能秒关，得让它把"奖励条件"走完，否则一分奖励都拿不到 */
+static BOOL ACIsRewardAd(id vc)
+{
+    static NSArray *keys = nil;
+    Class c;
+    NSInteger i;
+    NSString *n;
+
+    if (!vc) return NO;
+
+    if (!keys) {
+        keys = @[@"reward", @"reword", @"激励"];
+    }
+
+    c = [vc class];
+    for (i = 0; i < 5 && c; i++) {
+        n = [NSStringFromClass(c) lowercaseString];
+        if (n.length) {
+            NSUInteger k;
+
+            for (k = 0; k < keys.count; k++) {
+                if ([n rangeOfString:keys[k]].location != NSNotFound) return YES;
+            }
+        }
+        c = [c superclass];
+    }
+    return NO;
+}
+
+/* 广告页里如果有「领取奖励 / 确定 / 知道了」这类按钮，替用户点一下再关页面。
+   走的是本项目验证过唯一可用的通道：UIControl sendActionsForControlEvents: */
+static BOOL ACTryClaimReward(UIView *v, NSInteger depth)
+{
+    static NSArray *keys = nil;
+    NSArray *subs = nil;
+
+    if (!v || depth > 5) return NO;
+    if (!keys) keys = @[@"领取", @"立即领取", @"开心收下", @"确定", @"知道了", @"完成"];
+
+    @try {
+        if ([v isKindOfClass:[UIControl class]]) {
+            UIControl *c = (UIControl *)v;
+            NSString *t = nil;
+            NSInteger k;
+
+            if ([v isKindOfClass:[UIButton class]]) {
+                t = [(UIButton *)v titleForState:UIControlStateNormal];
+                if (!t.length) t = [(UIButton *)v titleLabel].text;
+            }
+            if (!t.length) {
+                /* 自定义控件：看它下面的 UILabel 写了什么 */
+                NSArray *kids = v.subviews;
+                NSUInteger j;
+
+                for (j = 0; j < kids.count; j++) {
+                    UIView *kid = kids[j];
+
+                    if ([kid isKindOfClass:[UILabel class]]) {
+                        NSString *s2 = [(UILabel *)kid text];
+
+                        if (s2.length && s2.length <= 8) { t = s2; break; }
+                    }
+                }
+            }
+
+            if (t.length && t.length <= 10) {
+                for (k = 0; k < (NSInteger)keys.count; k++) {
+                    if ([t rangeOfString:keys[(NSUInteger)k]].location != NSNotFound) {
+                        [c sendActionsForControlEvents:UIControlEventTouchUpInside];
+                        return YES;
+                    }
+                }
+            }
+        }
+
+        subs = v.subviews;
+        {
+            NSUInteger i;
+
+            for (i = 0; i < subs.count; i++) {
+                if (ACTryClaimReward(subs[i], depth + 1)) return YES;
+            }
+        }
+    } @catch (NSException *e) {
+        return NO;
+    }
+    return NO;
+}
+
+/* 激励视频：只加速、不打断。视频播完（或兜底 45 秒）后再把页面收掉，
+   这时候 SDK 的"观看完成"回调已经跑过，奖励正常到账 */
+static void ACBoostRewardSession(UIViewController *vc)
+{
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+
+    if (gAdEndToken) {
+        [nc removeObserver:gAdEndToken];
+        gAdEndToken = nil;
+    }
+
+    gAdWindowUntil = CFAbsoluteTimeGetCurrent() + 120.0;
+
+    gAdEndToken = [nc addObserverForName:@"AVPlayerItemDidPlayToEndTimeNotification"
+                                  object:nil
+                                   queue:[NSOperationQueue mainQueue]
+                              usingBlock:^(NSNotification *note) {
+        if (!gAdEndToken) return;
+        [nc removeObserver:gAdEndToken];
+        gAdEndToken = nil;
+
+        /* 给 SDK 1 秒发奖励 → 点掉「领取奖励」→ 1.2 秒后关页面 */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            ACTryClaimReward([vc view], 0);
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                @try {
+                    if (vc.presentingViewController) [vc dismissViewControllerAnimated:NO completion:nil];
+                } @catch (NSException *e) {}
+            });
+        });
+    }];
+
+    /* 兜底：倒计时特别长的，45 秒后也点领取再收掉，免得卡在广告页 */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        ACTryClaimReward([vc view], 0);
+        @try {
+            if (vc.presentingViewController) [vc dismissViewControllerAnimated:NO completion:nil];
+        } @catch (NSException *e) {}
+    });
+}
+
+/* 广告期内把 SDK 自己的倒计时定时器压到 1/8：15 秒的跳过按钮 2 秒就数完 */
+static NSTimeInterval ACAdTick(NSTimeInterval ti, id target)
+{
+    if (!ACAdAccelActive()) return ti;
+    if (CFAbsoluteTimeGetCurrent() >= gAdWindowUntil) return ti;
+    if (ti <= 0.05) return ti;
+    if ([target isKindOfClass:[ACManager class]]) return ti;   /* 自己的看门狗不许加速 */
+
+    ti = ti / 8.0;
+    if (ti < 0.02) ti = 0.02;
+    return ti;
+}
+
+static id acTimerSched(id self, SEL _cmd, NSTimeInterval ti, id target, SEL sel, id userInfo, BOOL repeats)
+{
+    ti = ACAdTick(ti, target);
+    if (!gOrigTimerSched) return nil;
+    return ((id (*)(id, SEL, NSTimeInterval, id, SEL, id, BOOL))gOrigTimerSched)
+        (self, _cmd, ti, target, sel, userInfo, repeats);
+}
+
+static id acTimerMake(id self, SEL _cmd, NSTimeInterval ti, id target, SEL sel, id userInfo, BOOL repeats)
+{
+    ti = ACAdTick(ti, target);
+    if (!gOrigTimerMake) return nil;
+    return ((id (*)(id, SEL, NSTimeInterval, id, SEL, id, BOOL))gOrigTimerMake)
+        (self, _cmd, ti, target, sel, userInfo, repeats);
+}
+
+static void ACAdSweep(void)
+{
+    UIApplication *app;
+    NSArray *wins;
+    NSUInteger i;
+    NSInteger n = 0;
+
+    if (!ACAdAccelActive()) return;
+
+    app = [UIApplication sharedApplication];
+    wins = app.windows;
+
+    for (i = 0; i < wins.count; i++) {
+        UIWindow *win = wins[i];
+        UIViewController *root = nil;
+
+        @try { root = win.rootViewController; } @catch (NSException *e) { continue; }
+        if (!root) continue;
+
+        if ([root isKindOfClass:[ACRootVC class]]) continue;
+        if (ACIsAdController(root)) {
+            win.hidden = YES;
+            n++;
+        }
+    }
+    if (n > 0) gAdSkipped += n;
+}
+
+/* 播放器倍速：只在广告窗口内生效 */
+static void acSetRate(id self, SEL _cmd, float rate)
+{
+    if (rate > 0.0f && ACAdAccelActive() && CFAbsoluteTimeGetCurrent() < gAdWindowUntil) {
+        float r = rate * 8.0f;
+
+        if (r > 32.0f) r = 32.0f;
+        rate = r;
+        gAdBoosted++;
+    }
+    if (gOrigSetRate) ((void (*)(id, SEL, float))gOrigSetRate)(self, _cmd, rate);
+}
+
+static void ACInstallAdAccel(void)
+{
+    static BOOL done = NO;
+    Class p;
+    Method m;
+
+    if (done) return;
+    done = YES;
+
+    if (!NSClassFromString(@"AVPlayer")) {
+        dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
+    }
+
+    p = NSClassFromString(@"AVPlayer");
+    if (p) {
+        m = class_getInstanceMethod(p, sel_registerName("setRate:"));
+        if (m) {
+            gOrigSetRate = method_getImplementation(m);
+            method_setImplementation(m, (IMP)acSetRate);
+        }
+    }
+
+    /* 广告倒计时定时器加速（只压缩广告窗口内的） */
+    m = class_getClassMethod([NSTimer class], sel_registerName("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"));
+    if (m) {
+        gOrigTimerSched = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acTimerSched);
+    }
+
+    m = class_getClassMethod([NSTimer class], sel_registerName("timerWithTimeInterval:target:selector:userInfo:repeats:"));
+    if (m) {
+        gOrigTimerMake = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acTimerMake);
+    }
+
+    /* 开屏广告：启动后扫几遍，间隔逐渐拉开，扫完就停，不留计时器 */
+    {
+        double plan[6] = {1.0, 2.0, 4.0, 7.0, 11.0, 16.0};
+        int i;
+
+        for (i = 0; i < 6; i++) {
+            double d = plan[i];
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ ACAdSweep(); });
+        }
+    }
 }
 
 /* ---------------- 音量键相关 ---------------- */
@@ -1958,22 +2306,19 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
 
-    title = [self label:@"Ey苏桑连点器" size:16.5 color:[UIColor whiteColor] bold:YES];
+    title = [self label:@"Ey苏桑连点器1.0版" size:16.5 color:[UIColor whiteColor] bold:YES];
     title.textAlignment = NSTextAlignmentCenter;
     title.tag = 9101;
-    title.frame = CGRectMake(0, 10, w, 22);
-    title.attributedText = [[NSAttributedString alloc] initWithString:@"Ey苏桑连点器"
-        attributes:@{NSKernAttributeName: @(0.5),
+    title.adjustsFontSizeToFitWidth = YES;
+    title.minimumScaleFactor = 0.72;
+    title.frame = CGRectMake(2, 17, w - 56, 24);
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"Ey苏桑连点器1.0版"
+        attributes:@{NSKernAttributeName: @(0.2),
                      NSForegroundColorAttributeName: [UIColor whiteColor],
                      NSFontAttributeName: [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold]}];
     [_panelHeader addSubview:title];
 
-    sub = [self label:[NSString stringWithFormat:@"识图点击引擎 · v%@", kACVersion]
-                 size:9 color:[UIColor colorWithWhite:1.0 alpha:0.32] bold:NO];
-    sub.textAlignment = NSTextAlignmentCenter;
-    sub.tag = 9102;
-    sub.frame = CGRectMake(0, 31, w, 13);
-    [_panelHeader addSubview:sub];
+    sub = nil;   /* 副标题不要了，标题整体居中 */
 
     closeRing = [[UIView alloc] initWithFrame:CGRectMake(w - 44, 14, 30, 30)];
     closeRing.tag = 9103;
@@ -2182,12 +2527,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
     /* 头部：标题、副标题、✕ 跟着宽度走 */
     {
         UIView *v1 = [_panelHeader viewWithTag:9101];
-        UIView *v2 = [_panelHeader viewWithTag:9102];
         UIView *v3 = [_panelHeader viewWithTag:9103];
         UIView *v4 = [_panelHeader viewWithTag:9104];
 
-        v1.frame = CGRectMake(0, 10, w, 22);
-        v2.frame = CGRectMake(0, 31, w, 13);
+        v1.frame = CGRectMake(2, 17, w - 56, 24);
         v3.frame = CGRectMake(w - 44, 14, 30, 30);
         v4.frame = CGRectMake(w - 44, 14, 30, 30);
     }
@@ -5008,7 +5351,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 /* 设置页专用开关行：标题 + 小字 + 右侧 UISwitch，整行点也能切 */
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
-                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
 {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     UILabel *l1, *l2;
@@ -5020,7 +5363,8 @@ static BOOL ACLoadConfigFile(NSString *path)
     b.layer.cornerRadius = 12;
     b.layer.borderWidth = 1.0;
     b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
-    [b addTarget:self action:@selector(onBlockURLRow:) forControlEvents:UIControlEventTouchUpInside];
+    b.tag = tag;
+    [b addTarget:self action:@selector(onSwitchRow:) forControlEvents:UIControlEventTouchUpInside];
     [host addSubview:b];
 
     l1 = [self label:title size:12.5 color:[UIColor whiteColor] bold:YES];
@@ -5038,24 +5382,39 @@ static BOOL ACLoadConfigFile(NSString *path)
     sw.on = on;
     sw.tag = 306;
     sw.transform = CGAffineTransformMakeScale(0.80, 0.80);
-    [sw addTarget:self action:@selector(onBlockURLSwitch:) forControlEvents:UIControlEventValueChanged];
+    [sw addTarget:self action:@selector(onSwitchRowToggle:) forControlEvents:UIControlEventValueChanged];
     [b addSubview:sw];
 
     return y + h + 4;
 }
 
-- (void)onBlockURLRow:(UIButton *)sender
+- (void)onSwitchRow:(UIButton *)sender
 {
     UISwitch *sw = (UISwitch *)[sender viewWithTag:306];
 
     if (!sw) return;
 
     sw.on = !sw.on;
-    [self onBlockURLSwitch:sw];
+    [self onSwitchRowToggle:sw];
 }
 
-- (void)onBlockURLSwitch:(UISwitch *)sw
+- (void)onSwitchRowToggle:(UISwitch *)sw
 {
+    NSInteger tag = sw.superview.tag;
+
+    /* 402 = 广告加速；其它都当拦截跳转 */
+    if (tag == 402) {
+        gAdAccel = sw.on;
+        [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_ad_accel"];
+        if (sw.on) {
+            ACAdSweep();
+            [self setHUD:@"广告加速已开，弹广告直接跳过"];
+        } else {
+            [self setHUD:@"广告加速已关"];
+        }
+        return;
+    }
+
     gBlockBrowserJump = sw.on;
     [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_block_url"];
     [self setHUD:(sw.on ? @"已拦截浏览器跳转" : @"已放行浏览器跳转")];
@@ -5142,11 +5501,17 @@ static BOOL ACLoadConfigFile(NSString *path)
                 color:[ACBlue() colorWithAlphaComponent:0.9]
                 block:^{ [self onCheckUpdate]; }];
 
+    /* 广告加速跳过开关 */
+    y = [self switchRowC:sv y:y width:w
+                  title:@"广告加速跳过"
+                    sub:@"开屏插屏秒跳，激励视频加速领奖"
+                     on:gAdAccel rowTag:402];
+
     /* 拦截浏览器跳转开关 */
     y = [self switchRowC:sv y:y width:w
                   title:@"拦截浏览器跳转"
                     sub:@"不跳 Safari / App Store"
-                     on:gBlockBrowserJump];
+                     on:gBlockBrowserJump rowTag:401];
 
     ch = y + 2.0;
     if (ch < 256.0) ch = 256.0;
@@ -5374,42 +5739,69 @@ completionHandler:^(BOOL ok) {
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
+/* 添加动作里的小格子：宽 116 / 高 54，两列两行，比原来四行竖排省一半高度 */
+- (void)actionTile:(UIView *)card rect:(CGRect)f
+             title:(NSString *)t sub:(NSString *)sub
+             color:(UIColor *)c block:(void (^)(void))b
+{
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    UILabel *l1, *l2;
+
+    btn.frame = f;
+    btn.backgroundColor = c;
+    btn.layer.cornerRadius = 13;
+    btn.layer.borderWidth = 1.0;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [btn addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    if (b) objc_setAssociatedObject(btn, "blk", b, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    l1 = [self label:t size:14.5 color:[UIColor whiteColor] bold:YES];
+    l1.textAlignment = NSTextAlignmentCenter;
+    l1.frame = CGRectMake(4, 9, f.size.width - 8, 19);
+    l1.userInteractionEnabled = NO;
+    [btn addSubview:l1];
+
+    l2 = [self label:sub size:9 color:[UIColor colorWithWhite:1.0 alpha:0.74] bold:NO];
+    l2.textAlignment = NSTextAlignmentCenter;
+    l2.frame = CGRectMake(4, 29, f.size.width - 8, 14);
+    l2.userInteractionEnabled = NO;
+    [btn addSubview:l2];
+
+    [card addSubview:btn];
+}
+
 - (void)onAddAction
 {
     UIView *card;
-    CGFloat w, y;
+    CGFloat w, iw, tw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    iw = w - 24;
+    tw = (iw - 8) / 2;
+
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
-                    height:328];
+                    height:178];
     [self sheetCloseBtn:card];
 
-    y = 52;
-    y = [self sheetRow:card y:y width:w
-                 title:@"识图"
-                   sub:@"框选一块图案，按相似度判断成功 / 失败"
-                 color:[ACPurple() colorWithAlphaComponent:0.85]
-                 block:^{ [self addFind]; }];
+    [self actionTile:card rect:CGRectMake(12, 50, tw, 54)
+               title:@"识图" sub:@"框选图案识别"
+               color:[ACPurple() colorWithAlphaComponent:0.85] block:^{ [self addFind]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"点击"
-                   sub:@"在屏幕上点一下，记录这个坐标"
-                 color:[ACBlue() colorWithAlphaComponent:0.85]
-                 block:^{ [self addTap]; }];
+    [self actionTile:card rect:CGRectMake(12 + tw + 8, 50, tw, 54)
+               title:@"点击" sub:@"点一下记坐标"
+               color:[ACBlue() colorWithAlphaComponent:0.85] block:^{ [self addTap]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"提示"
-                   sub:@"屏幕顶部显示一行字，不暂停脚本"
-                 color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
-                 block:^{ [self addText]; }];
+    [self actionTile:card rect:CGRectMake(12, 112, tw, 54)
+               title:@"提示" sub:@"顶部显示文字"
+               color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
+               block:^{ [self addText]; }];
 
-    [self sheetRow:card y:y width:w
-             title:@"等待"
-               sub:@"暂停 N 秒再继续，1 ~ 999 秒"
-             color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
-             block:^{ [self addWait]; }];
+    [self actionTile:card rect:CGRectMake(12 + tw + 8, 112, tw, 54)
+               title:@"等待" sub:@"暂停 N 秒"
+               color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
+               block:^{ [self addWait]; }];
 }
 
 - (void)refreshDeleteButton
