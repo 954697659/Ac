@@ -5599,7 +5599,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     y = [self setRowC:sv y:y width:w
                 title:@"更新最新版本"
-                  sub:@"暂未开通此功能"
+                  sub:@"跳转 QQ 群，拿新版 / 反馈问题"
                 color:[ACBlue() colorWithAlphaComponent:0.9]
                 block:^{ [self onCheckUpdate]; }];
 
@@ -5928,8 +5928,11 @@ static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *ms
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i
 {
     if (i >= urls.count) {
-        /* 深链全被拒：退到纯启动微信，至少让用户能自己点右上角「+」 */
-        if (ACOpenAppByBundleID(@"com.tencent.xin")) return;
+        /* 只有微信深链才退到「纯启动微信」，网页链接失败就老老实实回来 */
+        id first = urls.firstObject;
+        if ([first isKindOfClass:[NSString class]] && [(NSString *)first hasPrefix:@"weixin://"]) {
+            if (ACOpenAppByBundleID(@"com.tencent.xin")) return;
+        }
         [self resumeAfterLeave];
         return;
     }
@@ -5947,51 +5950,14 @@ completionHandler:^(BOOL ok) {
     }];
 }
 
+/* 「更新最新版本」= 打开作者 QQ 群邀请页（外面默认拦截浏览器跳转，这里单独放行一次） */
 - (void)onCheckUpdate
 {
-    UIView *card;
-    UILabel *t;
-    CGFloat w;
-
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 254);
-    card = [self sheetCard:@"更新最新版本" height:186];
-
-    t = [self label:@"暂未开通此功能"
-               size:16 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(0, 54, w, 24);
-    [card addSubview:t];
-
-    [self sheetRow:card y:100 width:w
-             title:@"知道了" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
-}
-
-- (void)showHelp
-{
-    UIView *card;
-    UILabel *t;
-    CGFloat w;
-    NSString *txt =
-    @"1  「+」加动作：识图 / 点击 / 提示 / 等待\n"
-    @"2  识图＝截屏框住目标，命中就点它\n"
-    @"3  「如果 / 否则」＝命中、未命中各走一条\n"
-    @"4  「▶」循环跑，「−」进删除模式\n"
-    @"5  音量+ 开始、音量− 停止\n"
-    @"6  「•••」导出 / 导入加密配置\n"
-    @"7  面板可拖动、双指缩放，长按卡片排序";
-
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"使用说明" height:252];
-
-    t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
-    t.numberOfLines = 0;
-    t.frame = CGRectMake(18, 54, w - 36, 146);
-    [card addSubview:t];
-
-    [self sheetRow:card y:198 width:w
-             title:@"知道了" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+    /* 更新入口改为加群：直接跳 QQ 群链接。
+       跳之前放行 3 秒，否则会被自家的 URL 拦截开关吃掉 */
+    ACAllowOpenURLFor(3.0);
+    [self prepareForLeave];
+    [self openFirstURL:@[@"https://qm.qq.com/q/NErA3OTn2w"] index:0];
 }
 
 /* 添加动作里的整条行：宽满 / 高 46，标题左对齐、副标题下一行 */
@@ -6067,7 +6033,7 @@ completionHandler:^(BOOL ok) {
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
-                    height:284];
+                    height:264];
     [self sheetCloseBtn:card];
 
     [self actionRow:card rect:CGRectMake(12, 50, iw, 46)
