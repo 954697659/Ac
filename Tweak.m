@@ -1499,11 +1499,14 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 {
     if (!_ball) return;
 
-    BOOL cap = NO;
+    /* 防截屏开着：球彻底不上屏（alpha 0，一个像素都不留），
+       位置还在原地，点那块地方照样能呼出面板 */
+    if (gScreenGuard) {
+        _ball.alpha = 0.0;
+        return;
+    }
 
-    if (@available(iOS 11.0, *)) cap = [UIScreen mainScreen].isCaptured;
-
-    _ball.alpha = (gScreenGuard && cap) ? 0.0 : 1.0;
+    _ball.alpha = 1.0;
 }
 
 /* 截图是「电源键 + 音量+」一起按：音量键一响就抢先藏球，
@@ -6240,7 +6243,14 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_guard"];
         ACApplyScreenGuard(self.window);
         [self onScreenCaptureChanged:nil];
-        [self setHUD:(sw.on ? @"录屏时不再出现悬浮球" : @"录屏会露出悬浮球")];
+
+        if (sw.on) {
+            CGRect f = _ball ? _ball.frame : CGRectZero;
+            [self setHUD:[NSString stringWithFormat:@"球已隐藏，点 (%d,%d) 附近呼出面板",
+                          (int)round(CGRectGetMidX(f)), (int)round(CGRectGetMidY(f))]];
+        } else {
+            [self setHUD:@"悬浮球已恢复显示"];
+        }
         return;
     }
 
@@ -6340,7 +6350,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     /* 防录屏 / 防截屏开关 */
     y = [self switchRowC:sv y:y width:w
                   title:@"防录屏 / 防截屏"
-                    sub:@"录屏自动藏球，系统截图拦不住"
+                    sub:@"开启后球完全不上屏，点原位呼出"
                      on:gScreenGuard rowTag:403];
 
     /* 拦截浏览器跳转开关 */
