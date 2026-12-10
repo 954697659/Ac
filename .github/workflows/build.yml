@@ -1,1 +1,61 @@
 
+
+Blame
+57 lines (47 loc) · 1.53 KB
+name: build-dylib
+
+on: [push, workflow_dispatch]
+
+# 同一个分支连着推两次，取消前一次排队的，省机时
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 主力：Apple 芯片的 macos-15 池子最大，排队最不容易超时
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$(ls -1d /Applications/Xcode*.app | tail -1)"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build dylib
+        run: chmod +x build.sh && ./build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoClicker-dylib
+          path: AutoClicker.dylib
+          if-no-files-found: error
+
+  # 兜底：主力挂了（排不到机器 / 内部错误）才跑，换一个镜像重来一次
+  build-retry:
+    needs: build
+    if: failure() && github.run_attempt == 1
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$(ls -1d /Applications/Xcode*.app | tail -1)"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build dylib
+        run: chmod +x build.sh && ./build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoClicker-dylib
+          path: AutoClicker.dylib
+          if-no-files-found: error
