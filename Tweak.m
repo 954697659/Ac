@@ -45,7 +45,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.18";
+static NSString * const kACVersion     = @"9.24";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -761,10 +761,11 @@ static BOOL gOverlayMuted = NO;
 static UIImage *gRewardQR = nil;
 
 /* 打赏收款码图片地址，换码只改这里 */
-static NSString * const kACRewardQRURL = @"https://s41.ax1x.com/2026/12/10/puppPds.jpg";
+static NSString * const kACRewardQRURL = @"https://s41.ax1x.com/2026/12/10/pup9C6O.jpg";
 
 /* 从收款码里解出来的链接（wxp:// 微信收款 / https://qr.alipay.com 支付宝） */
 static NSString *gRewardQRPayload = nil;
+static __weak UILabel *gRewardDbg = nil;
 
 /* 悬浮窗层级：远高于 App 自己的弹窗 / 广告 / 键盘之外的浮层（键盘窗口约 1e7，落在它下面） */
 static const CGFloat kACOverlayLevel = 9000000.0;
@@ -809,6 +810,10 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 @interface ACManager : NSObject
 @property (nonatomic, strong) UIWindow *window;
 - (void)setup;
+- (void)reattachOverlay;
+- (void)openWeChatScan;
+- (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i;
+- (void)raiseOverlay;
 - (void)setHUD:(NSString *)text;
 @end
 
@@ -896,6 +901,15 @@ static const CGFloat kACOverlayLevel = 9000000.0;
                    name:UIApplicationWillResignActiveNotification object:nil];
         [nc addObserver:self selector:@selector(onAppWantSave:)
                    name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+        /* 回前台：把悬浮窗捞回来 */
+        [nc addObserver:self selector:@selector(onAppReturn:)
+                   name:UIApplicationDidBecomeActiveNotification object:nil];
+        [nc addObserver:self selector:@selector(onAppReturn:)
+                   name:UIApplicationWillEnterForegroundNotification object:nil];
+        if (@available(iOS 13.0, *)) {
+            [nc addObserver:self selector:@selector(onAppReturn:)
+                       name:UISceneDidActivateNotification object:nil];
+        }
     }
 
     [self buildBall];
@@ -909,6 +923,71 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     [self startTopWatchdog];
 
     NSLog(@"[AutoClicker] 已加载");
+}
+
+/* 回到前台后把悬浮窗和面板恢复出来 */
+- (void)onAppReturn:(NSNotification *)n
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self reattachOverlay];
+    });
+}
+
+/* 掉后台再回来时窗口／视图可能被系统收走，这里整块重建并恢复状态 */
+- (void)reattachOverlay
+{
+    if (!self.window || !self.window.rootViewController ||
+        !_ball || _ball.superview == nil) {
+        BOOL wasOpen = _panelOpen;
+
+        self.window = nil;
+        _ball = nil;
+        _ballIcon = nil;
+        _panel = nil;
+        _panelInner = nil;
+        _panelHeader = nil;
+        _scroll = nil;
+        _holder = nil;
+        _bar = nil;
+        _dock = nil;
+        _tip = nil;
+        _tipDot = nil;
+        _delBtn = nil;
+        _runBtn = nil;
+
+        if (![self buildWindow]) return;
+
+        gUI = self;
+        [self buildBall];
+        [self buildPanel];
+        _panelOpen = wasOpen;
+        _panel.hidden = !_panelOpen;
+        [self refreshList];
+        [self volumeKeys:YES];
+        [self raiseOverlay];
+        return;
+    }
+
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *fs = nil;
+
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            if (sc.activationState == UISceneActivationStateForegroundActive) {
+                fs = (UIWindowScene *)sc;
+                break;
+            }
+        }
+        if (fs && self.window.windowScene != fs) self.window.windowScene = fs;
+    }
+
+    gOverlayMuted = NO;
+    self.window.hidden = NO;
+    self.window.alpha = 1.0;
+    if (_panel) _panel.hidden = !_panelOpen;
+    [self raiseOverlay];
+    [self refreshList];
 }
 
 /* 把悬浮窗重新顶到最上层 */
@@ -943,7 +1022,11 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     timer = [NSTimer timerWithTimeInterval:1.0
                                    repeats:YES
                                      block:^(NSTimer *t) {
-        [self raiseOverlay];
+        if (!self.window || !_ball || _ball.superview == nil) {
+            [self reattachOverlay];
+        } else {
+            [self raiseOverlay];
+        }
     }];
     [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
@@ -2991,23 +3074,27 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 - (void)editFind:(NSMutableDictionary *)step
 {
     UIView *card;
-    CGFloat w, iw, bw, y;
+    CGFloat w, iw, half, y;
     UILabel *cap;
     UIButton *b, *close;
     NSString *img = step[@"image"];
     BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
     BOOL regional = [step[@"regional"] boolValue];
     double thresh = step[@"thresh"] ? [step[@"thresh"] doubleValue] : kDefaultThreshold;
+    UIImage *timg = has ? [UIImage imageWithContentsOfFile:
+                           [ACDir() stringByAppendingPathComponent:img]] : nil;
 
     _editingStep = step;
 
-    card = [self openEditor:@"" height:(regional ? 636.0 : 604.0)];
+    /* 固定 4:3 版式：宽 236 → 全局 315，区域多一行搜索范围 351 */
+    card = [self openEditor:@"" height:(regional ? 351.0 : 315.0)];
     w = card.frame.size.width;
     iw = w - 36;
+    half = (iw - 8) / 2.0;
 
     /* 标题 + 关闭 */
-    cap = [self label:@"识图动作" size:15.5 color:[UIColor whiteColor] bold:YES];
-    cap.frame = CGRectMake(18, 0, w - 60, 46);
+    cap = [self label:@"识图动作" size:15 color:[UIColor whiteColor] bold:YES];
+    cap.frame = CGRectMake(18, 0, w - 60, 44);
     [card addSubview:cap];
 
     close = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -3015,8 +3102,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [close setTitleColor:[UIColor colorWithWhite:0.10 alpha:1.0] forState:UIControlStateNormal];
     close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
     close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-    close.layer.cornerRadius = 14;
-    close.frame = CGRectMake(w - 42, 9, 28, 28);
+    close.layer.cornerRadius = 13;
+    close.frame = CGRectMake(w - 40, 8, 26, 26);
     [close addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:close];
 
@@ -3026,10 +3113,10 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         BOOL hn = ([n isKindOfClass:[NSString class]] && n.length > 0);
         UIButton *nb = [self mini:@"备注" action:@selector(onFindNote:)];
 
-        nb.frame = CGRectMake(18, 50, iw, 38);
+        nb.frame = CGRectMake(18, 46, iw, 32);
         nb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
         nb.layer.cornerRadius = 10;
-        nb.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        nb.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
         [nb setTitle:(hn ? n : @"备注（点这里填写）") forState:UIControlStateNormal];
         [nb setTitleColor:(hn ? [UIColor whiteColor]
                              : [UIColor colorWithWhite:1.0 alpha:0.35])
@@ -3038,193 +3125,155 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     }
 
     /* 识别模式：全局 / 区域 */
-    bw = (iw - 8) / 2.0;
-
     b = [self modeChip:@"全局识图" tag:0 on:!regional];
-    b.frame = CGRectMake(18, 96, bw, 34);
+    b.frame = CGRectMake(18, 82, half, 26);
+    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     [card addSubview:b];
 
     b = [self modeChip:@"区域识图" tag:1 on:regional];
-    b.frame = CGRectMake(26 + bw, 96, bw, 34);
+    b.frame = CGRectMake(26 + half, 82, half, 26);
+    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     [card addSubview:b];
 
-    y = 136;
+    y = 112;
 
     if (regional) {
         CGRect r = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
                               [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
         NSString *t = (r.size.width >= 8 && r.size.height >= 8)
-            ? [NSString stringWithFormat:@"搜索范围 %.0f×%.0f  (%.0f,%.0f) · 点此重设",
+            ? [NSString stringWithFormat:@"范围 %.0f×%.0f @%.0f,%.0f · 点此重设",
                r.size.width, r.size.height, r.origin.x, r.origin.y]
-            : @"还没框选搜索范围 · 点此框选";
+            : @"未框选搜索范围 · 点此框选";
 
         b = [self mini:t action:@selector(onFindSetRegion:)];
-        b.frame = CGRectMake(18, y, iw, 32);
-        b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        b.frame = CGRectMake(18, y, iw, 26);
+        b.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
         b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.14];
         b.layer.borderWidth = 1.0;
         b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.38].CGColor;
         [b setTitleColor:ACCyan() forState:UIControlStateNormal];
         [card addSubview:b];
-        y += 38;
+        y += 30;
     }
 
-    /* 识别图像 */
-    cap = [self label:@"识别图像" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, y, iw, 15);
-    [card addSubview:cap];
-    y += 17;
-
-    b = [self mini:@"截图选择识别图像" action:@selector(onFindPick:)];
-    b.frame = CGRectMake(18, y, iw, 40);
-    b.backgroundColor = [UIColor colorWithRed:0.62 green:0.22 blue:0.80 alpha:0.22];
-    b.layer.cornerRadius = 10;
-    b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [UIColor colorWithRed:0.78 green:0.42 blue:0.98 alpha:0.85].CGColor;
-    b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    [b setTitleColor:[UIColor colorWithRed:0.85 green:0.58 blue:1.0 alpha:1.0]
-            forState:UIControlStateNormal];
-    [card addSubview:b];
-    y += 44;
-
-    /* 预览框 */
+    /* 识别图像：左缩略图 + 右侧按钮，省掉两行 */
     {
-        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(18, y, iw, 88)];
-        UIImage *timg = has ? [UIImage imageWithContentsOfFile:
-                               [ACDir() stringByAppendingPathComponent:img]] : nil;
+        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(18, y, 56, 56)];
+        CGFloat rx = 86.0, rw2 = iw - 68.0;
 
         box.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
-        box.layer.cornerRadius = 10;
+        box.layer.cornerRadius = 9;
         box.layer.borderWidth = 1.0;
         box.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
         box.layer.masksToBounds = YES;
         [card addSubview:box];
 
         if (timg) {
-            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, iw - 8, 80)];
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(3, 3, 50, 50)];
             iv.image = timg;
             iv.contentMode = UIViewContentModeScaleAspectFit;
             [box addSubview:iv];
         }
 
-        y += 92;
-
-        cap = [self label:(timg ? [NSString stringWithFormat:@"已选择 · %.0f×%.0f",
-                                   timg.size.width, timg.size.height]
-                               : @"未选择")
-                    size:10 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-        cap.textAlignment = NSTextAlignmentCenter;
-        cap.frame = CGRectMake(18, y, iw, 14);
-        [card addSubview:cap];
-        y += 20;
-    }
-
-    /* 阈值 */
-    cap = [self label:@"匹配阈值 · 越高越严格" size:11
-                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, y, iw, 15);
-    [card addSubview:cap];
-    y += 17;
-
-    {
-        CGFloat tw2 = 120.0;
-
-        b = [self mini:[NSString stringWithFormat:@"%.2f", thresh]
-               action:@selector(onFindThreshCustom:)];
-        b.frame = CGRectMake(18 + (iw - tw2) / 2.0, y, tw2, 34);
-        b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-        [b setTitleColor:ACCyan() forState:UIControlStateNormal];
-        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.20];
+        b = [self mini:@"截图选择图像" action:@selector(onFindPick:)];
+        b.frame = CGRectMake(rx, y + 1, rw2, 28);
+        b.backgroundColor = [UIColor colorWithRed:0.62 green:0.22 blue:0.80 alpha:0.22];
+        b.layer.cornerRadius = 9;
         b.layer.borderWidth = 1.0;
-        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+        b.layer.borderColor = [UIColor colorWithRed:0.78 green:0.42 blue:0.98 alpha:0.85].CGColor;
+        b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        [b setTitleColor:[UIColor colorWithRed:0.85 green:0.58 blue:1.0 alpha:1.0]
+                forState:UIControlStateNormal];
         [card addSubview:b];
-        y += 42;
+
+        cap = [self label:(timg ? [NSString stringWithFormat:@"已选 · %.0f×%.0f",
+                                   timg.size.width, timg.size.height]
+                               : @"未选择，点上方按钮")
+                    size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+        cap.textAlignment = NSTextAlignmentCenter;
+        cap.frame = CGRectMake(rx, y + 32, rw2, 24);
+        cap.numberOfLines = 2;
+        [card addSubview:cap];
+
+        y += 64;
     }
 
-    /* 命中后点击 */
-    b = [self mini:([step[@"click"] boolValue] ? @"命中后：点击图像 ✓" : @"命中后：只识别不点击")
-           action:@selector(onFindToggleClick:)];
-    b.frame = CGRectMake(18, y, iw, 34);
-    b.tag = 102;
+    /* 第一行：阈值 + 命中后是否点击 */
+    b = [self mini:[NSString stringWithFormat:@"阈值 %.2f", thresh]
+           action:@selector(onFindThreshCustom:)];
+    b.frame = CGRectMake(18, y, half, 30);
+    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+    b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
     [card addSubview:b];
-    y += 42;
 
-    /* 未找到：重复本动作 */
-    cap = [self label:@"未找到时继续重复本动作" size:11
-                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, y, iw, 15);
-    [card addSubview:cap];
-    y += 17;
+    b = [self mini:([step[@"click"] boolValue] ? @"命中 · 点击" : @"命中 · 只识别")
+           action:@selector(onFindToggleClick:)];
+    b.frame = CGRectMake(26 + half, y, half, 30);
+    b.tag = 102;
+    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [card addSubview:b];
+    y += 34;
 
+    /* 第二行：未找到时的间隔与重复次数 */
     {
         double rSec = step[@"retry"] ? [step[@"retry"] doubleValue] : 1.0;
         NSInteger rCnt = step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0;
-        CGFloat cw = (iw - 10) / 2.0;
 
         b = [self mini:[NSString stringWithFormat:@"隔 %@", ACDurText(rSec)]
                action:@selector(onFindRetrySec:)];
-        b.frame = CGRectMake(18, y, cw, 34);
-        b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        b.frame = CGRectMake(18, y, half, 30);
+        b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
         [b setTitleColor:ACCyan() forState:UIControlStateNormal];
-        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.15];
         b.layer.borderWidth = 1.0;
-        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.42].CGColor;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.40].CGColor;
         [card addSubview:b];
 
         b = [self mini:(rCnt <= 0 ? @"不重复" : [NSString stringWithFormat:@"重复 %ld 次", (long)rCnt])
                action:@selector(onFindRetryCnt:)];
-        b.frame = CGRectMake(28 + cw, y, cw, 34);
-        b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        b.frame = CGRectMake(26 + half, y, half, 30);
+        b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
         [b setTitleColor:ACCyan() forState:UIControlStateNormal];
-        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.15];
         b.layer.borderWidth = 1.0;
-        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.42].CGColor;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.40].CGColor;
         [card addSubview:b];
-        y += 40;
+        y += 34;
     }
 
-    cap = [self label:@"点按钮改秒数 1~60 / 次数 0~99 · 0 表示不重复"
-                size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.38] bold:NO];
-    cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(18, y, iw, 13);
-    [card addSubview:cap];
-    y += 19;
-
-    /* 测一次 */
-    b = [self mini:@"判断是否命中（测一次）" action:@selector(onFindTest:)];
-    b.frame = CGRectMake(18, y, iw, 36);
+    /* 第三行：测一次 + 完成 */
+    b = [self mini:@"测一次" action:@selector(onFindTest:)];
+    b.frame = CGRectMake(18, y, half, 32);
+    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     b.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
     [card addSubview:b];
-    y += 44;
 
+    b = [self mini:@"完成" action:@selector(onDone:)];
+    b.frame = CGRectMake(26 + half, y, half, 32);
+    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.24];
+    [card addSubview:b];
+    y += 38;
+
+    /* 测试结果 / 参数提示 */
     {
         BOOL hs = (gFindTestMsg.length > 0);
         UIColor *rc = hs
             ? (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.82 blue:0.60 alpha:1.0]
                            : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0])
-            : [UIColor colorWithWhite:1.0 alpha:0.45];
+            : [UIColor colorWithWhite:1.0 alpha:0.38];
 
-        cap = [self label:(hs ? gFindTestMsg : @"点上面按钮，对当前画面测一次")
+        cap = [self label:(hs ? gFindTestMsg : @"隔 1~60 秒 · 重复 0~99 次 · 0 为不重复")
                     size:9.5 color:rc bold:hs];
         cap.textAlignment = NSTextAlignmentCenter;
-        cap.frame = CGRectMake(12, y, w - 24, 14);
+        cap.numberOfLines = 2;
+        cap.frame = CGRectMake(12, y, w - 24, 24);
         cap.tag = 104;
         [card addSubview:cap];
-        y += 20;
     }
-
-    /* 取消 / 确定 */
-    bw = (iw - 10) / 2.0;
-
-    b = [self mini:@"取消" action:@selector(onDone:)];
-    b.frame = CGRectMake(18, y, bw, 40);
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-    [card addSubview:b];
-
-    b = [self mini:@"确定" action:@selector(onDone:)];
-    b.frame = CGRectMake(28 + bw, y, bw, 40);
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.26];
-    [card addSubview:b];
 }
 
 /* 全局 / 区域模式切换 */
@@ -4382,7 +4431,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y, iw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"设置" height:352];
+    card = [self sheetCard:@"设置" height:368];
     iw = w - 24;
 
     /* 欢迎卡：压到 86 高 */
@@ -4451,7 +4500,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, qw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"打赏作者" height:432];
+    card = [self sheetCard:@"打赏作者" height:452];
 
     t = [self label:@"感谢支持，扫码随意打赏\n（微信 / 支付宝都能扫）"
                size:11 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
@@ -4469,7 +4518,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     qr.image = gRewardQR;
     [card addSubview:qr];
 
-    t = [self label:(gRewardQR ? @"点「打开微信」自动把这张码带去微信" : @"收款码加载中…")
+    t = [self label:(gRewardQR ? @"点下方按钮：自动打开微信扫一扫" : @"收款码加载中…")
                size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
     t.numberOfLines = 2;
     t.textAlignment = NSTextAlignmentCenter;
@@ -4493,9 +4542,11 @@ static BOOL ACLoadConfigFile(NSString *path)
                     [weakSelf decodeQR:img done:^(NSString *payload) {
                         if (!weakSelf) return;
                         if (payload.length) {
-                            wHint.text = @"已识别二维码内容，点按钮直接进收款页";
+                            NSString *show = payload;
+                            if (show.length > 46) show = [show substringToIndex:46];
+                            wHint.text = [NSString stringWithFormat:@"码内容：%@", show];
                         } else {
-                            wHint.text = @"点「打开微信」自动把这张码带去微信";
+                            wHint.text = @"赞赏码只有微信扫一扫能识别：点按钮后选「相册」";
                         }
                     }];
                 } else {
@@ -4505,20 +4556,20 @@ static BOOL ACLoadConfigFile(NSString *path)
         }] resume];
     }
 
-    b = [self mini:@"打开微信" action:@selector(onOpenWeChat)];
+    b = [self mini:@"打开微信扫一扫" action:@selector(onOpenWeChat)];
     b.frame = CGRectMake(18, 312, w - 36, 42);
     b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     b.backgroundColor = [ACBlue() colorWithAlphaComponent:0.9];
     [card addSubview:b];
 
-    t = [self label:@"已自动存相册并复制：微信「+ → 扫一扫 → 相册」选它即可"
+    t = [self label:@"已存相册并复制：扫一扫打开后点右下「相册」选这张码即可"
                size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
     t.numberOfLines = 2;
     t.textAlignment = NSTextAlignmentCenter;
     t.frame = CGRectMake(18, 360, w - 36, 24);
     [card addSubview:t];
 
-    [self sheetRow:card y:390 width:w
+    [self sheetRow:card y:394 width:w
              title:@"关闭" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -4562,25 +4613,41 @@ static BOOL ACLoadConfigFile(NSString *path)
     BOOL isWeChat = ([p hasPrefix:@"wxp://"] || [p hasPrefix:@"weixin://"]);
     BOOL isAlipay = ([p containsString:@"qr.alipay.com"] || [p hasPrefix:@"alipays://"]);
 
+    /* 码里本身就是收款深链：一步直达，不用开扫一扫 */
     if (isWeChat || isAlipay) {
         [app openURL:[NSURL URLWithString:p] options:@{} completionHandler:nil];
         return;
     }
 
-    /* 没解出链接：把码存相册 + 复制，再拉微信自己扫 */
+    /* 其余情况：先把码备好（相册 + 剪贴板），再拉微信并直接打开「扫一扫」 */
     if (gRewardQR) {
         [UIPasteboard generalPasteboard].image = gRewardQR;
         UIImageWriteToSavedPhotosAlbum(gRewardQR, nil, nil, NULL);
     }
 
-    /* 不查 canOpenURL：注入的 dylib 没有 LSApplicationQueriesSchemes */
-    [app openURL:[NSURL URLWithString:@"weixin://"]
-         options:@{}
+    [self openWeChatScan];
+}
+
+/* 打开微信并跳到「扫一扫」界面：按可用 scheme 逐个回退 */
+- (void)openWeChatScan
+{
+    NSArray *urls = @[@"weixin://dl/scan", @"weixin://scanqrcode", @"weixin://"];
+
+    [self openFirstURL:urls index:0];
+}
+
+- (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i
+{
+    if (i >= urls.count) return;
+
+    UIApplication *app = [UIApplication sharedApplication];
+    NSURL *u = [NSURL URLWithString:urls[i]];
+
+    [app openURL:u
+        options:@{}
 completionHandler:^(BOOL ok) {
         if (ok) return;
-        [app openURL:[NSURL URLWithString:@"weixin://dl/scan"]
-             options:@{}
-   completionHandler:nil];
+        [self openFirstURL:urls index:i + 1];
     }];
 }
 
