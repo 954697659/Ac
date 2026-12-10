@@ -45,7 +45,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.32";
+static NSString * const kACVersion     = @"9.33";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -758,7 +758,8 @@ static BOOL gAllowWindowKey = NO;
 static BOOL gOverlayMuted = NO;
 static NSTimer *gTapNudgeTimer = nil;
 static NSTimer *gPickNudgeTimer = nil;
-static UIBackgroundTaskIdentifier gACBGTask = UIBackgroundTaskInvalid;
+static UIBackgroundTaskIdentifier gACBGTask = 0;
+static BOOL gACBGTaskValid = NO;
 
 /* 打赏收款码，下载成功后存这里，打开微信时复制到剪贴板 / 存相册 */
 static UIImage *gRewardQR = nil;
@@ -974,23 +975,24 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 {
     UIApplication *app = [UIApplication sharedApplication];
 
-    if (gACBGTask != UIBackgroundTaskInvalid) return;
+    if (gACBGTaskValid) return;
 
     gACBGTask = [app beginBackgroundTaskWithName:@"AutoClickerKeepAlive"
                                expirationHandler:^{
-        if (gACBGTask != UIBackgroundTaskInvalid) {
-            [[UIApplication sharedApplication] endBackgroundTask:gACBGTask];
-            gACBGTask = UIBackgroundTaskInvalid;
-        }
+        if (!gACBGTaskValid) return;
+
+        [[UIApplication sharedApplication] endBackgroundTask:gACBGTask];
+        gACBGTaskValid = NO;
     }];
+    gACBGTaskValid = (gACBGTask != UIBackgroundTaskInvalid);
 }
 
 - (void)endBackgroundTaskIfNeeded
 {
-    if (gACBGTask == UIBackgroundTaskInvalid) return;
+    if (!gACBGTaskValid) return;
 
     [[UIApplication sharedApplication] endBackgroundTask:gACBGTask];
-    gACBGTask = UIBackgroundTaskInvalid;
+    gACBGTaskValid = NO;
 }
 
 /* 掉后台再回来时窗口／视图可能被系统收走，这里整块重建并恢复状态 */
