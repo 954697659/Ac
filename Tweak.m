@@ -205,14 +205,15 @@ static void ACGuardAddToWindow(UIWindow *w)
     if (w.rootViewController.view == nil) return;
     if ([w viewWithTag:9311] != nil) return;      /* 已经装过 */
 
-    f = [[UITextField alloc] initWithFrame:CGRectMake(1, 1, 1, 1)];
+    /* 2x2 放在左上角，颜色全透明，肉眼看不见；
+       注意不能设 alpha 或 hidden，否则这一层不参与渲染，系统就不会把它当安全内容 */
+    f = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 2, 2)];
     f.secureTextEntry = YES;
     f.userInteractionEnabled = NO;
     f.backgroundColor = [UIColor clearColor];
     f.textColor = [UIColor clearColor];
     f.tintColor = [UIColor clearColor];
     f.text = @" ";
-    f.alpha = 0.01;                                /* 几乎全透明，肉眼看不见 */
     f.tag = 9311;
     [w addSubview:f];
     [w bringSubviewToFront:f];
@@ -227,12 +228,14 @@ static void ACGuardDelFromWindow(UIWindow *w)
     if (v) [v removeFromSuperview];
 }
 
-static void ACApplyScreenGuard(void)
+/* 只盯悬浮窗：开了就把安全输入框塞进悬浮窗，让系统把这一层当成不可拍摄内容，
+   游戏画面本身不受影响；关掉时把整屏所有窗口里残留的都清掉 */
+static void ACApplyScreenGuard(UIWindow *target)
 {
     @try {
         for (UIWindow *w in [UIApplication sharedApplication].windows) {
             if (!w) continue;
-            if (gScreenGuard) ACGuardAddToWindow(w);
+            if (gScreenGuard && w == target) ACGuardAddToWindow(w);
             else ACGuardDelFromWindow(w);
         }
     } @catch (NSException *e) {}
@@ -240,6 +243,33 @@ static void ACApplyScreenGuard(void)
 
 /* 上次排版时的界面尺寸，用来判断方向到底有没有变 */
 static CGSize gLastUISize = {0, 0};
+
+/* 识图行的展开 / 收起状态，按步骤对象的地址记，只活在内存里，不写进脚本 */
+static NSMutableSet *gFoldedSteps = nil;
+
+static NSString *ACFoldKey(id step)
+{
+    if (!step) return nil;
+    return [NSString stringWithFormat:@"%p", step];
+}
+
+static BOOL ACFolded(id step)
+{
+    NSString *k = ACFoldKey(step);
+
+    if (!k || !gFoldedSteps) return NO;
+    return [gFoldedSteps containsObject:k];
+}
+
+static void ACToggleFold(id step)
+{
+    NSString *k = ACFoldKey(step);
+
+    if (!k) return;
+    if (!gFoldedSteps) gFoldedSteps = [[NSMutableSet alloc] init];
+    if ([gFoldedSteps containsObject:k]) [gFoldedSteps removeObject:k];
+    else [gFoldedSteps addObject:k];
+}
 
 /* 这条动作要把点击坐标从旧屏幕搬到当前屏幕的倍率 */
 static CGPoint ACScalePointForStep(NSDictionary *step, CGPoint p)
@@ -1067,6 +1097,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)applyOrientationLayout;
 - (void)keepBallOnScreen;
 - (void)snapBallToEdge:(BOOL)animated;
+- (void)onToggleFold:(UIButton *)b;
 - (void)layoutPanel;
 - (void)removeMask;
 - (void)closeSheets;
@@ -1170,6 +1201,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 {
     if (self.window) return;
     if (![self buildWindow]) return;
+    if (gScreenGuard) ACApplyScreenGuard(self.window);
 
     gUI = self;
     ACLoadScript();
@@ -1218,7 +1250,6 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     gScreenGuard = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_guard"]
         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_guard"] : NO;
     [[NSUserDefaults standardUserDefaults] setBool:gScreenGuard forKey:@"AC_guard"];
-    ACApplyScreenGuard();
 
     /* 广告加速跳过：默认开，可在设置里关掉 */
     gAdAccel = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_ad_accel"]
@@ -1480,7 +1511,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         } else {
             [self raiseOverlay];
             [self keepBallOnScreen];
-            if (gScreenGuard) ACApplyScreenGuard();
+            if (gScreenGuard) ACApplyScreenGuard(self.window);
         }
     }];
     [[NSRunLoop mainRunLoop] addTimer:gTopWatchdogTimer forMode:NSRunLoopCommonModes];
@@ -1577,6 +1608,17 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     [_ball addGestureRecognizer:tap];
 
     [root addSubview:_ball];
+}
+
+/* 识图行右侧的收起 / 展开 */
+- (void)onToggleFold:(UIButton *)b
+{
+    id step = objc_getAssociatedObject(b, "step");
+
+    if (!step) return;
+
+    ACToggleFold(step);
+    [self refreshList];
 }
 
 - (void)onBallPan:(UIPanGestureRecognizer *)g
@@ -3601,12 +3643,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:dot];
 
         head = [self label:[self headingForStep:step] size:11.5 color:[UIColor whiteColor] bold:YES];
-        head.frame = CGRectMake(37, 4, cardW - 58, 15);
+        head.frame = CGRectMake(37, 4,
+                                cardW - ([type isEqualToString:@"find"] ? 92 : 58), 15);
         head.userInteractionEnabled = NO;
         [card addSubview:head];
 
         detail = [self label:[self detailForStep:step] size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-        detail.frame = CGRectMake(37, 19, cardW - 58, 12);
+        detail.frame = CGRectMake(37, 19,
+                                  cardW - ([type isEqualToString:@"find"] ? 92 : 58), 12);
         detail.userInteractionEnabled = NO;
         [card addSubview:detail];
 
@@ -3614,6 +3658,36 @@ static BOOL ACSetSystemVolume(CGFloat v)
         arrow.frame = CGRectMake(cardW - 15, 11, 10, 16);
         arrow.userInteractionEnabled = NO;
         [card addSubview:arrow];
+
+        /* 识图行最右边：收起 / 展开两条分支，列表长的时候一收就清爽了 */
+        if ([type isEqualToString:@"find"] && !_deleteMode) {
+            BOOL folded = ACFolded(step);
+            NSArray *okA = [step[@"ok"] isKindOfClass:[NSArray class]] ? step[@"ok"] : nil;
+            NSArray *failA = [step[@"fail"] isKindOfClass:[NSArray class]] ? step[@"fail"] : nil;
+            NSUInteger cnt = okA.count + failA.count;
+
+            arrow.hidden = YES;
+
+            if (cnt > 0) {
+                UIButton *fold = [UIButton buttonWithType:UIButtonTypeCustom];
+
+                fold.tag = 9401;
+                fold.frame = CGRectMake(cardW - 34, (cardH - 26) / 2.0, 26, 26);
+                fold.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+                fold.layer.cornerRadius = 13;
+                fold.layer.borderWidth = 1.0;
+                fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+                fold.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+                [fold setTitle:(folded ? @"▸" : @"▾") forState:UIControlStateNormal];
+                [fold setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.62]
+                           forState:UIControlStateNormal];
+                [fold setTitleColor:[UIColor whiteColor] forState:UIControlStateHighlighted];
+                objc_setAssociatedObject(fold, "step", step, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [fold addTarget:self action:@selector(onToggleFold:)
+                       forControlEvents:UIControlEventTouchUpInside];
+                [card addSubview:fold];
+            }
+        }
 
         {
             UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -3651,7 +3725,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         y += cardH + 4;
         yAfter = y - 2;
 
-        if ([type isEqualToString:@"find"]) {
+        if ([type isEqualToString:@"find"] && !ACFolded(step)) {
             UIView *line;
             CGFloat top = yAfter;
 
@@ -3962,6 +4036,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
     NSString *type = step[@"type"];
 
     if (!step) return;
+
+    /* 点在右侧收起 / 展开按钮上就别再弹编辑器了 */
+    {
+        UIView *hit = [g.view hitTest:[g locationInView:g.view] withEvent:nil];
+
+        if (hit && hit.tag == 9401) return;
+    }
 
     if (_openSwipeCard == g.view) {
         [self closeSwipe];
@@ -6088,8 +6169,8 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     if (tag == 403) {
         gScreenGuard = sw.on;
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_guard"];
-        ACApplyScreenGuard();
-        [self setHUD:(sw.on ? @"防录屏已开，录屏截图全黑" : @"防录屏已关")];
+        ACApplyScreenGuard(self.window);
+        [self setHUD:(sw.on ? @"防录屏已开，悬浮球不进画面" : @"防录屏已关，悬浮球会进画面")];
         return;
     }
 
@@ -6189,7 +6270,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     /* 防录屏 / 防截屏开关 */
     y = [self switchRowC:sv y:y width:w
                   title:@"防录屏 / 防截屏"
-                    sub:@"开着时录屏截图是黑的"
+                    sub:@"只隐藏悬浮球，不动游戏画面"
                      on:gScreenGuard rowTag:403];
 
     /* 拦截浏览器跳转开关 */
