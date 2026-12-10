@@ -177,6 +177,18 @@ static void ACNotify(NSString *msg)
     });
 }
 
+/* 运行期在屏幕顶部显示一行动态提示，用于监督脚本跑到哪一步 */
+static void ACShowBadge(NSString *text)
+{
+    __weak id ui = gUI;
+    if (!text) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([ui respondsToSelector:@selector(showBadge:)]) {
+            [ui performSelector:@selector(showBadge:) withObject:text];
+        }
+    });
+}
+
 #pragma mark - 点击注入（免越狱可行通道）
 
 /* 依次尝试：
@@ -292,6 +304,8 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"y"] = @0;
     } else if ([type isEqualToString:@"wait"]) {
         d[@"ms"] = @500;
+    } else if ([type isEqualToString:@"text"]) {
+        d[@"text"] = @"提示";
     }
     return d;
 }
@@ -444,6 +458,11 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
                 if (!ACWait(ms)) return NO;
             } else if ([type isEqualToString:@"find"]) {
                 if (!ACExecFind(step, depth)) return NO;
+            } else if ([type isEqualToString:@"text"]) {
+                NSString *t = step[@"text"];
+                if (![t isKindOfClass:[NSString class]] || t.length == 0) t = @"·";
+                ACShowBadge(t);
+                ACNotify([NSString stringWithFormat:@"提示：%@", t]);
             }
         }
     }
@@ -506,6 +525,8 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
     UIImageView   *_ballIcon;
     UIView        *_panel;
     UIButton      *_delBtn;
+    UIView        *_badge;
+    UILabel       *_badgeLabel;
     BOOL           _deleteMode;
     UIScrollView  *_scroll;
     UIView        *_holder;
@@ -513,6 +534,12 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
     UIButton      *_runBtn;
     UIView        *_mask;
     UIView        *_band;
+    UIView        *_pickCard;
+    UIImageView   *_pickPreview;
+    UILabel       *_pickPos;
+    UIImage       *_pickShot;
+    id             _pickDone;
+    CGRect         _pickRect;
     CGPoint        _dragStart;
     BOOL           _panelOpen;
     BOOL           _pickingRect;
@@ -714,7 +741,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         [grid addSubview:sq];
     }
 
-    title = [self label:@"连点器" size:16 color:[UIColor whiteColor] bold:YES];
+    title = [self label:@"Ey苏桑连点器" size:16 color:[UIColor whiteColor] bold:YES];
     title.textAlignment = NSTextAlignmentCenter;
     title.frame = CGRectMake(0, 0, w, 54);
     [header addSubview:title];
@@ -796,6 +823,43 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     _tip.text = text;
 }
 
+- (void)showBadge:(NSString *)text
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGSize fit;
+    CGFloat w;
+
+    if (![text isKindOfClass:[NSString class]] || text.length == 0) {
+        _badge.hidden = YES;
+        return;
+    }
+
+    if (!_badge) {
+        _badge = [[UIView alloc] init];
+        _badge.userInteractionEnabled = NO;
+        _badge.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.72];
+        _badge.layer.cornerRadius = 14;
+        _badge.layer.borderWidth = 1.0;
+        _badge.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+
+        _badgeLabel = [[UILabel alloc] init];
+        _badgeLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+        _badgeLabel.textColor = [UIColor whiteColor];
+        _badgeLabel.userInteractionEnabled = NO;
+        [_badge addSubview:_badgeLabel];
+
+        [self.window.rootViewController.view addSubview:_badge];
+    }
+
+    _badgeLabel.text = text;
+    fit = [_badgeLabel sizeThatFits:CGSizeMake(sb.size.width - 80, 18)];
+    w = MIN(sb.size.width - 48, fit.width + 30);
+    _badgeLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _badge.frame = CGRectMake((sb.size.width - w) / 2.0, 58, w, 28);
+    _badgeLabel.frame = CGRectMake(15, 0, w - 30, 28);
+    _badge.hidden = NO;
+}
+
 - (void)updateRunBtn
 {
     [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
@@ -808,6 +872,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
 {
     if ([type isEqualToString:@"find"]) return [UIColor colorWithRed:0.56 green:0.36 blue:0.96 alpha:1.0];
     if ([type isEqualToString:@"tap"])  return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
+    if ([type isEqualToString:@"text"]) return [UIColor colorWithRed:0.35 green:0.74 blue:0.66 alpha:1.0];
     return [UIColor colorWithRed:0.94 green:0.63 blue:0.13 alpha:1.0];
 }
 
@@ -824,6 +889,11 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     if ([type isEqualToString:@"tap"]) {
         return [NSString stringWithFormat:@"点击 · (%.0f, %.0f)",
                 [step[@"x"] doubleValue], [step[@"y"] doubleValue]];
+    }
+    if ([type isEqualToString:@"text"]) {
+        NSString *t = step[@"text"];
+        if (![t isKindOfClass:[NSString class]] || t.length == 0) t = @"（未填写）";
+        return [NSString stringWithFormat:@"提示 · %@", t];
     }
     return [NSString stringWithFormat:@"等待 · %ld ms", (long)[step[@"ms"] integerValue]];
 }
@@ -1107,6 +1177,98 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     [self editWait:step];
 }
 
+- (void)addText
+{
+    NSMutableDictionary *step;
+
+    [self stopIfRunning];
+
+    step = ACNewStep(@"text");
+    [[self addTarget] addObject:step];
+
+    gEditTarget = nil;
+    gEditTargetName = nil;
+    ACSaveScript();
+    [self refreshList];
+    [self setHUD:@"已添加文本提示，写点字"];
+    [self editText:step];
+}
+
+- (void)editText:(NSMutableDictionary *)step
+{
+    UIView *card;
+    CGFloat w, y;
+    NSString *cur = step[@"text"];
+    NSArray *presets = @[@"开始", @"执行中", @"循环一次", @"结束"];
+
+    _editingStep = step;
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    card = [self sheetCard:@"文本提示" height:392];
+
+    y = 52;
+    y = [self sheetRow:card y:y width:w
+                 title:@"编辑文字"
+                   sub:(cur.length ? cur : @"点这里用键盘输入")
+                 color:[UIColor colorWithWhite:1.0 alpha:0.13]
+                 block:^{ [self askText:step]; }];
+
+    for (NSString *p in presets) {
+        NSString *val = p;
+        y = [self sheetRow:card y:y width:w
+                     title:val sub:nil
+                     color:[UIColor colorWithWhite:1.0 alpha:0.07]
+                     block:^{
+            step[@"text"] = val;
+            ACSaveScript();
+            [self refreshList];
+            [self editText:step];
+        }];
+    }
+
+    [self sheetRow:card y:y + 4 width:w
+             title:@"关闭" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+}
+
+- (void)askText:(NSMutableDictionary *)step
+{
+    UIViewController *vc = self.window.rootViewController;
+    UIAlertController *al;
+
+    if (!vc) return;
+
+    al = [UIAlertController alertControllerWithTitle:@"提示文字"
+                                             message:@"执行到这一步时，显示在屏幕顶部"
+                                      preferredStyle:UIAlertControllerStyleAlert];
+    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = step[@"text"];
+        tf.placeholder = @"例如：进入第 2 步";
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+
+    [al addAction:[UIAlertAction actionWithTitle:@"取消"
+                                           style:UIAlertActionStyleCancel
+                                         handler:nil]];
+    [al addAction:[UIAlertAction actionWithTitle:@"确定"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        UITextField *tf = al.textFields.firstObject;
+        step[@"text"] = tf.text ?: @"";
+        ACSaveScript();
+        [self refreshList];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self editText:step];
+        });
+    }]];
+
+    @try {
+        [vc presentViewController:al animated:YES completion:nil];
+    } @catch (NSException *e) {
+        [self setHUD:@"键盘不可用，请直接用下面的预设"];
+    }
+}
+
 #pragma mark 编辑动作
 
 - (UIView *)openEditor:(NSString *)title height:(CGFloat)h
@@ -1180,10 +1342,12 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     UIButton *plus;
     UIButton *clickBtn;
     UIButton *reimg;
+    UIButton *test;
     UIButton *done;
+    UILabel *res;
 
     _editingStep = step;
-    card = [self openEditor:@"识图动作" height:282];
+    card = [self openEditor:@"识图动作" height:344];
     w = card.frame.size.width;
 
     val = [self label:[NSString stringWithFormat:@"%.2f", [step[@"thresh"] doubleValue]]
@@ -1216,8 +1380,20 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     reimg.frame = CGRectMake(18, 190, w - 36, 36);
     [card addSubview:reimg];
 
+    test = [self mini:@"判断是否命中（测一次）" action:@selector(onFindTest:)];
+    test.frame = CGRectMake(18, 232, w - 36, 36);
+    test.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
+    [card addSubview:test];
+
+    res = [self label:@"点上面按钮，对当前画面测一次"
+                size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.5] bold:NO];
+    res.textAlignment = NSTextAlignmentCenter;
+    res.frame = CGRectMake(10, 272, w - 20, 16);
+    res.tag = 104;
+    [card addSubview:res];
+
     done = [self mini:@"完成" action:@selector(onDone:)];
-    done.frame = CGRectMake(18, 234, w - 36, 34);
+    done.frame = CGRectMake(18, 296, w - 36, 34);
     done.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
     [card addSubview:done];
 }
@@ -1297,6 +1473,67 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
             [self setHUD:@"模板保存失败"];
         }
     }];
+}
+
+- (void)onFindTest:(UIButton *)sender
+{
+    NSMutableDictionary *step = _editingStep;
+    NSString *image = step[@"image"];
+    double thresh = [step[@"thresh"] doubleValue];
+    UILabel *res = (UILabel *)[self.window.rootViewController.view viewWithTag:104];
+
+    if (![image isKindOfClass:[NSString class]] || image.length == 0) {
+        if (res) res.text = @"还没选图，先点「重新框选图片」";
+        return;
+    }
+
+    if (res) res.text = @"正在比对…";
+    sender.enabled = NO;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *shot = ACSnapshotSync();
+        UIImage *timg = [UIImage imageWithContentsOfFile:[ACDir() stringByAppendingPathComponent:image]];
+        uint8_t *sbuf = NULL;
+        uint8_t *tbuf = NULL;
+        int sw = 0, sh = 0, tw = 0, th = 0;
+        MatchHit hits[8];
+        int n = 0;
+        double best = 0;
+        NSString *msg;
+
+        if (shot && timg) {
+            sbuf = ACGrayBuffer(shot, &sw, &sh);
+            tbuf = ACGrayBuffer(timg, &tw, &th);
+        }
+
+        if (sbuf && tbuf && tw > 2 && th > 2) {
+            n = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, thresh, hits, 8);
+            if (n > 0) {
+                CGFloat s = ACScreenScale();
+                best = hits[0].score;
+                msg = [NSString stringWithFormat:@"命中 %.2f，位置 (%.0f,%.0f)",
+                       best,
+                       (hits[0].x + tw / 2.0) / s,
+                       (hits[0].y + th / 2.0) / s];
+            } else {
+                MatchHit probe[8];
+                int m = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, 0.0, probe, 8);
+                if (m > 0) best = probe[0].score;
+                msg = [NSString stringWithFormat:@"未命中，最高 %.2f（阈值 %.2f）", best, thresh];
+            }
+        } else {
+            msg = @"截图或模板读取失败";
+        }
+
+        if (sbuf) free(sbuf);
+        if (tbuf) free(tbuf);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UILabel *l = (UILabel *)[self.window.rootViewController.view viewWithTag:104];
+            if (l) l.text = msg;
+            sender.enabled = YES;
+        });
+    });
 }
 
 - (void)editTap:(NSMutableDictionary *)step
@@ -1604,18 +1841,20 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"4. 识图卡片下有「成功分支 / 失败分支」，先点右侧\n"
     @"    按钮，再按「+」，动作就加进那条分支\n"
     @"5. 「−」进入删除模式，点哪条删哪条\n"
-    @"6. 「•••」里可导出 / 导入 / 管理配置\n"
-    @"7. 「▶」开始运行，整条跑完自动循环";
+    @"6. 识图弹层里有「判断是否命中」，可当场测一次\n"
+    @"7. 「文本提示」会在屏幕顶部显示文字，看跑到哪步\n"
+    @"8. 「•••」里可导出 / 导入 / 管理配置\n"
+    @"9. 「▶」开始运行，整条跑完自动循环";
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"使用说明" height:330];
+    card = [self sheetCard:@"使用说明" height:372];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
-    t.frame = CGRectMake(18, 50, w - 36, 210);
+    t.frame = CGRectMake(18, 50, w - 36, 250);
     [card addSubview:t];
 
-    [self sheetRow:card y:272 width:w
+    [self sheetRow:card y:310 width:w
              title:@"知道了" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -1626,7 +1865,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"添加动作" height:264];
+    card = [self sheetCard:@"添加动作" height:328];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -1646,6 +1885,12 @@ static BOOL ACLoadConfigFile(NSString *path)
                    sub:@"停顿若干毫秒再继续"
                  color:[ACOrange() colorWithAlphaComponent:0.85]
                  block:^{ [self addWait]; }];
+
+    y = [self sheetRow:card y:y width:w
+                 title:@"文本提示"
+                   sub:@"在屏幕顶部打一行字，看脚本跑到哪了"
+                 color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
+                 block:^{ [self addText]; }];
 }
 
 - (void)onDeleteMode
@@ -1854,6 +2099,11 @@ static BOOL ACLoadConfigFile(NSString *path)
     [_mask removeFromSuperview];
     _mask = nil;
     _band = nil;
+
+    [_pickCard removeFromSuperview];
+    _pickCard = nil;
+    _pickPreview = nil;
+    _pickPos = nil;
 }
 
 - (void)makeMask
@@ -1877,11 +2127,22 @@ static BOOL ACLoadConfigFile(NSString *path)
     [_mask addSubview:hint];
 }
 
+- (void)hidePanelForPick
+{
+    if (_panelOpen) {
+        _panelOpen = NO;
+        _panel.hidden = YES;
+        [self closeSheets];
+    }
+}
+
 - (void)pickPointThen:(void (^)(CGPoint))done
 {
     UITapGestureRecognizer *tap;
 
+    [self hidePanelForPick];
     [self makeMask];
+
     tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskTap:)];
     objc_setAssociatedObject(_mask, "done", done, OBJC_ASSOCIATION_COPY_NONATOMIC);
     [_mask addGestureRecognizer:tap];
@@ -1899,8 +2160,23 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 - (void)pickRectThen:(void (^)(CGRect))done
 {
+    _pickDone = [done copy];
+    _pickShot = nil;
+    [self hidePanelForPick];
+
+    /* 等面板真的收下去，再截图，否则模板里会混进我们自己的界面 */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        _pickShot = ACSnapshot();
+        [self setupPickMask];
+    });
+
+    [self setHUD:@"拖一个框框住要识别的图案"];
+}
+
+- (void)setupPickMask
+{
     UIPanGestureRecognizer *pan;
-    CGRect sb = [UIScreen mainScreen].bounds;
 
     [self makeMask];
     _pickingRect = YES;
@@ -1918,10 +2194,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
-    objc_setAssociatedObject(_mask, "done", done, OBJC_ASSOCIATION_COPY_NONATOMIC);
     [_mask addGestureRecognizer:pan];
-    (void)sb;
-    [self setHUD:@"拖一个框框住要识别的图案"];
 }
 
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
@@ -1942,13 +2215,239 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
     if (g.state == UIGestureRecognizerStateEnded ||
         g.state == UIGestureRecognizerStateCancelled) {
-        void (^done)(CGRect) = objc_getAssociatedObject(_mask, "done");
         r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
                        fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
-        [self removeMask];
-        _pickingRect = NO;
-        if (done) done(r);
+        [self beginAdjustRect:r];
     }
+}
+
+#pragma mark 搜索区域微调
+
+- (void)beginAdjustRect:(CGRect)r
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+
+    if (r.size.width < 8 || r.size.height < 8) {
+        UILabel *h = (UILabel *)[_mask viewWithTag:999];
+        if (h) h.text = @"框太小了，重新拖一个";
+        return;
+    }
+
+    if (r.origin.x < 0) r.origin.x = 0;
+    if (r.origin.y < 0) r.origin.y = 0;
+    if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
+    if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
+
+    _pickRect = r;
+    [self buildPickCard];
+    [self refreshPickPreview];
+}
+
+- (UIButton *)padBtn:(NSString *)glyph tag:(NSInteger)tag action:(SEL)sel
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+
+    [b setTitle:glyph forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightMedium];
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    b.layer.cornerRadius = 10;
+    b.tag = tag;
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)buildPickCard
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    UIView *root = self.window.rootViewController.view;
+    CGFloat w = MIN(sb.size.width - 40, 330);
+    CGFloat h = 392;
+    CGFloat cx = sb.size.width / 2.0;
+    CGFloat y0 = sb.size.height - h - 26;
+    UIView *card, *pvBox;
+    UILabel *t, *hint, *pos;
+    UIImageView *pv;
+    UIButton *up, *left, *down, *right, *small, *big, *cancel, *ok;
+    CGFloat bw = (w - 34) / 2.0;
+
+    [_pickCard removeFromSuperview];
+
+    if (y0 < 40) y0 = 40;
+
+    card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
+    card.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.98];
+    card.layer.cornerRadius = 16;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    _pickCard = card;
+    [root addSubview:card];
+
+    t = [self label:@"搜索区域" size:15 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(0, 12, w, 20);
+    [card addSubview:t];
+
+    hint = [self label:@"点方向键微调位置，白色框是当前截取范围"
+                 size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.frame = CGRectMake(6, 36, w - 12, 14);
+    [card addSubview:hint];
+
+    pvBox = [[UIView alloc] initWithFrame:CGRectMake((w - 108) / 2.0, 58, 108, 108)];
+    pvBox.backgroundColor = [UIColor whiteColor];
+    pvBox.layer.cornerRadius = 6;
+    pvBox.layer.masksToBounds = YES;
+    pvBox.layer.borderWidth = 2.0;
+    pvBox.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
+    [card addSubview:pvBox];
+
+    pv = [[UIImageView alloc] initWithFrame:CGRectMake(2, 2, 104, 104)];
+    pv.contentMode = UIViewContentModeScaleAspectFit;
+    pv.backgroundColor = [UIColor whiteColor];
+    _pickPreview = pv;
+    [pvBox addSubview:pv];
+
+    pos = [self label:@"" size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    pos.textAlignment = NSTextAlignmentCenter;
+    pos.frame = CGRectMake(0, 170, w, 14);
+    _pickPos = pos;
+    [card addSubview:pos];
+
+    up = [self padBtn:@"↑" tag:1 action:@selector(nudgePick:)];
+    up.frame = CGRectMake(cx - 22, 192, 44, 44);
+    [card addSubview:up];
+
+    left = [self padBtn:@"←" tag:2 action:@selector(nudgePick:)];
+    left.frame = CGRectMake(cx - 22 - 54, 242, 44, 44);
+    [card addSubview:left];
+
+    down = [self padBtn:@"↓" tag:3 action:@selector(nudgePick:)];
+    down.frame = CGRectMake(cx - 22, 242, 44, 44);
+    [card addSubview:down];
+
+    right = [self padBtn:@"→" tag:4 action:@selector(nudgePick:)];
+    right.frame = CGRectMake(cx - 22 + 54, 242, 44, 44);
+    [card addSubview:right];
+
+    small = [self padBtn:@"框小一点" tag:5 action:@selector(resizePick:)];
+    small.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    small.frame = CGRectMake(12, 296, bw, 38);
+    [card addSubview:small];
+
+    big = [self padBtn:@"框大一点" tag:6 action:@selector(resizePick:)];
+    big.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    big.frame = CGRectMake(12 + bw + 10, 296, bw, 38);
+    [card addSubview:big];
+
+    cancel = [self padBtn:@"取消" tag:0 action:@selector(cancelPick:)];
+    cancel.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    cancel.frame = CGRectMake(12, 342, bw, 42);
+    [card addSubview:cancel];
+
+    ok = [self padBtn:@"确定" tag:0 action:@selector(confirmPick:)];
+    ok.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    ok.backgroundColor = ACBlue();
+    ok.frame = CGRectMake(12 + bw + 10, 342, bw, 42);
+    [card addSubview:ok];
+}
+
+- (void)refreshPickPreview
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGFloat s = ACScreenScale();
+    CGRect px;
+    CGImageRef cg;
+    UIImage *crop;
+
+    (void)sb;
+    _band.frame = _pickRect;
+
+    if (_pickPos) {
+        _pickPos.text = [NSString stringWithFormat:@"x %.0f   y %.0f   %.0f × %.0f",
+                         _pickRect.origin.x, _pickRect.origin.y,
+                         _pickRect.size.width, _pickRect.size.height];
+    }
+
+    if (!_pickShot || !_pickPreview) return;
+
+    px = CGRectMake(_pickRect.origin.x * s, _pickRect.origin.y * s,
+                    _pickRect.size.width * s, _pickRect.size.height * s);
+    cg = CGImageCreateWithImageInRect(_pickShot.CGImage, px);
+    if (!cg) return;
+    crop = [UIImage imageWithCGImage:cg scale:1.0 orientation:UIImageOrientationUp];
+    CGImageRelease(cg);
+    _pickPreview.image = crop;
+}
+
+- (void)nudgePick:(UIButton *)b
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect r = _pickRect;
+    CGFloat step = 2.0;
+
+    if (b.tag == 1) r.origin.y -= step;
+    else if (b.tag == 2) r.origin.x -= step;
+    else if (b.tag == 3) r.origin.y += step;
+    else if (b.tag == 4) r.origin.x += step;
+
+    if (r.origin.x < 0) r.origin.x = 0;
+    if (r.origin.y < 0) r.origin.y = 0;
+    if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
+    if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
+
+    _pickRect = r;
+    [self refreshPickPreview];
+}
+
+- (void)resizePick:(UIButton *)b
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect r = _pickRect;
+    CGFloat d = (b.tag == 6) ? 2.0 : -2.0;
+
+    r.size.width = MAX(8.0, r.size.width + d);
+    r.size.height = MAX(8.0, r.size.height + d);
+
+    if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
+    if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
+    if (r.origin.x < 0) r.origin.x = 0;
+    if (r.origin.y < 0) r.origin.y = 0;
+
+    _pickRect = r;
+    [self refreshPickPreview];
+}
+
+- (void)cancelPick:(UIButton *)b
+{
+    [_pickCard removeFromSuperview];
+    _pickCard = nil;
+    _pickPreview = nil;
+    _pickPos = nil;
+    _pickShot = nil;
+    _pickDone = nil;
+
+    [self removeMask];
+    _pickingRect = NO;
+    [self setHUD:@"已取消框选"];
+}
+
+- (void)confirmPick:(UIButton *)b
+{
+    CGRect r = _pickRect;
+    void (^done)(CGRect) = (void (^)(CGRect))_pickDone;
+
+    [_pickCard removeFromSuperview];
+    _pickCard = nil;
+    _pickPreview = nil;
+    _pickPos = nil;
+    _pickShot = nil;
+    _pickDone = nil;
+
+    [self removeMask];
+    _pickingRect = NO;
+
+    if (done) done(r);
 }
 
 #pragma mark 运行
@@ -1959,6 +2458,7 @@ static BOOL ACLoadConfigFile(NSString *path)
         gRunning = NO;
         [self updateRunBtn];
         [self setHUD:@"已停止"];
+        [self showBadge:@""];
     }
 }
 
@@ -1991,6 +2491,7 @@ static BOOL ACLoadConfigFile(NSString *path)
         dispatch_async(dispatch_get_main_queue(), ^{
             [self updateRunBtn];
             [self setHUD:@"已停止"];
+            [self showBadge:@""];
         });
     });
 }
