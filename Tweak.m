@@ -72,6 +72,106 @@ static CGFloat ACScreenScale(void)
     return s > 0 ? s : 2.0;
 }
 
+#pragma mark - 分辨率自适应
+
+/* 「分辨率」设置：auto 表示按每条动作自己记录的设备信息换算，
+   也可以强制指定一个基准机型的尺寸（用于导入别人做的脚本） */
+static BOOL ACManualBase(CGSize *size, CGFloat *scale)
+{
+    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
+    NSArray *p;
+
+    if (![s isKindOfClass:[NSString class]] || s.length < 3) return NO;
+    if ([s isEqualToString:@"auto"]) return NO;
+
+    p = [s componentsSeparatedByString:@"x"];
+    if (p.count != 2) return NO;
+
+    size->width  = [p[0] doubleValue];
+    size->height = [p[1] doubleValue];
+    if (size->width < 200.0 || size->height < 300.0) return NO;
+
+    if (scale) *scale = (size->width < 380.0) ? 2.0 : 3.0;
+    return YES;
+}
+
+/* 返回这条动作「录制时」的屏幕点尺寸；拿不到就返回 root，表示不换算 */
+static CGSize ACBaseSizeForStep(NSDictionary *step, CGFloat *outScale)
+{
+    CGSize ms;
+    CGFloat msc = 3.0;
+    CGFloat w, h, s;
+
+    if (ACManualBase(&ms, &msc)) {
+        if (outScale) *outScale = msc;
+        return ms;
+    }
+
+    w = [step[@"sw"] doubleValue];
+    h = [step[@"sh"] doubleValue];
+    s = [step[@"sscale"] doubleValue];
+
+    if (w > 1.0 && h > 1.0) {
+        if (outScale) *outScale = (s > 0.5 ? s : 2.0);
+        return CGSizeMake(w, h);
+    }
+
+    if (outScale) *outScale = ACScreenScale();
+    return CGSizeZero;
+}
+
+/* 这条动作要把点击坐标从旧屏幕搬到当前屏幕的倍率 */
+static CGPoint ACScalePointForStep(NSDictionary *step, CGPoint p)
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGSize base = ACBaseSizeForStep(step, NULL);
+
+    if (base.width < 1.0 || base.height < 1.0) return p;
+    if (fabs(base.width - sb.size.width) < 0.5 && fabs(base.height - sb.size.height) < 0.5) return p;
+
+    return CGPointMake(p.x * sb.size.width / base.width,
+                       p.y * sb.size.height / base.height);
+}
+
+/* 模板在当前屏幕上应该放大/缩小多少倍（像素级） */
+static CGFloat ACTemplateScaleForStep(NSDictionary *step)
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGFloat baseScale = 3.0;
+    CGSize base = ACBaseSizeForStep(step, &baseScale);
+    CGFloat nowScale = ACScreenScale();
+    CGFloat f;
+
+    if (base.width < 1.0) return 1.0;
+
+    f = (sb.size.width / base.width) * (nowScale / (baseScale > 0.5 ? baseScale : 2.0));
+    if (f < 0.25) f = 0.25;
+    if (f > 4.0) f = 4.0;
+    if (fabs(f - 1.0) < 0.02) return 1.0;
+    return f;
+}
+
+static UIImage *ACScaleImage(UIImage *img, CGFloat f)
+{
+    CGSize sz;
+    UIImage *out;
+    CGRect r;
+
+    if (!img || f <= 0.0) return img;
+    if (fabs(f - 1.0) < 0.02) return img;
+
+    sz = CGSizeMake(MAX(2.0, img.size.width * f), MAX(2.0, img.size.height * f));
+    if (sz.width > 1200.0 || sz.height > 1200.0) return img;
+
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 1.0);
+    r = CGRectMake(0, 0, sz.width, sz.height);
+    [img drawInRect:r];
+    out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+
+    return out ? out : img;
+}
+
 /* 截取目标 App 主窗口画面（不含本工具的悬浮层） */
 static UIImage *ACSnapshot(void)
 {
@@ -311,6 +411,15 @@ static NSMutableDictionary *ACNewStep(NSString *type)
     return d;
 }
 
+/* 记下这条动作是在什么屏幕（点尺寸 + 缩放）上录的，换机器时用来换算 */
+static void ACMarkOrigin(NSMutableDictionary *step)
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    step[@"sw"] = @(sb.size.width);
+    step[@"sh"] = @(sb.size.height);
+    step[@"sscale"] = @(ACScreenScale());
+}
+
 /* 从 plist 读回来的容器全是不可变的，编辑时会崩；这里深拷贝成可变类型 */
 static id ACDeepMutable(id obj)
 {
@@ -377,6 +486,8 @@ static BOOL ACExecSteps(NSArray *steps, int depth);
 static void ACExecTap(NSDictionary *step)
 {
     CGPoint p = CGPointMake([step[@"x"] doubleValue], [step[@"y"] doubleValue]);
+
+    p = ACScalePointForStep(step, p);
     ACDoClick(p);
 }
 
@@ -398,6 +509,11 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
     } else {
         shot = ACSnapshotSync();
         timg = [UIImage imageWithContentsOfFile:[ACDir() stringByAppendingPathComponent:image]];
+
+        if (timg) {
+            CGFloat f = ACTemplateScaleForStep(step);
+            if (f != 1.0) timg = ACScaleImage(timg, f);
+        }
 
         if (shot && timg) {
             sbuf = ACGrayBuffer(shot, &sw, &sh);
@@ -1134,6 +1250,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
 
         step = ACNewStep(@"find");
         step[@"image"] = name;
+        ACMarkOrigin(step);
 
         [[self addTarget] addObject:step];
         gEditTarget = nil;
@@ -1151,6 +1268,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         NSMutableDictionary *step = ACNewStep(@"tap");
         step[@"x"] = @(p.x);
         step[@"y"] = @(p.y);
+        ACMarkOrigin(step);
 
         [[self addTarget] addObject:step];
         gEditTarget = nil;
@@ -1467,6 +1585,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         name = [NSString stringWithFormat:@"tpl_%ld.png", (long)[[NSDate date] timeIntervalSince1970]];
         if (png && [png writeToFile:[ACDir() stringByAppendingPathComponent:name] atomically:YES]) {
             step[@"image"] = name;
+            ACMarkOrigin(step);
             ACSaveScript();
             [self refreshList];
             [self setHUD:@"图片已更新"];
@@ -1498,6 +1617,10 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
         uint8_t *tbuf = NULL;
         int sw = 0, sh = 0, tw = 0, th = 0;
         MatchHit hits[8];
+        if (timg) {
+            CGFloat f = ACTemplateScaleForStep(step);
+            if (f != 1.0) timg = ACScaleImage(timg, f);
+        }
         int n = 0;
         double best = 0;
         NSString *msg;
@@ -1543,6 +1666,7 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 bl
     [self pickPointThen:^(CGPoint p) {
         step[@"x"] = @(p.x);
         step[@"y"] = @(p.y);
+        ACMarkOrigin(step);
         ACSaveScript();
         [self refreshList];
         [self setHUD:[NSString stringWithFormat:@"已改为 (%.0f,%.0f)", p.x, p.y]];
@@ -1800,7 +1924,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"设置" height:466];
+    card = [self sheetCard:@"设置" height:530];
 
     /* 欢迎卡片 */
     info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, w - 24, 152)];
@@ -1830,6 +1954,18 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     y = 212;
     y = [self sheetRow:card y:y width:w
+                 title:@"使用说明"
+                   sub:@"识图 / 分支 / 运行 怎么用"
+                 color:nil
+                 block:^{ [self showHelp]; }];
+
+    y = [self sheetRow:card y:y width:w
+                 title:@"分辨率"
+                   sub:[self resolutionDesc]
+                 color:[UIColor colorWithWhite:1.0 alpha:0.09]
+                 block:^{ [self showResolution]; }];
+
+    y = [self sheetRow:card y:y width:w
                  title:@"联系作者"
                    sub:@"点击跳转 QQ，反馈问题或提需求"
                  color:nil
@@ -1841,14 +1977,61 @@ static BOOL ACLoadConfigFile(NSString *path)
                  color:[ACBlue() colorWithAlphaComponent:0.9]
                  block:^{ [self onCheckUpdate]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"使用说明"
-                   sub:@"识图 / 分支 / 运行 怎么用"
-                 color:nil
-                 block:^{ [self showHelp]; }];
-
     [self sheetRow:card y:y width:w
              title:@"完成" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+}
+
+- (NSString *)resolutionDesc
+{
+    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
+    CGRect sb = [UIScreen mainScreen].bounds;
+
+    if (![s isKindOfClass:[NSString class]] || s.length == 0 || [s isEqualToString:@"auto"]) {
+        return [NSString stringWithFormat:@"自适应 · 本机 %.0f×%.0f", sb.size.width, sb.size.height];
+    }
+    return [NSString stringWithFormat:@"基准 %@（固定）",
+            [s stringByReplacingOccurrencesOfString:@"x" withString:@"×"]];
+}
+
+- (void)showResolution
+{
+    UIView *card;
+    CGFloat w, y;
+    NSArray *titles = @[@"自动 · 按脚本记录换算（推荐）",
+                        @"iPhone SE2 · 375×667",
+                        @"iPhone 13 / 14 · 390×844",
+                        @"iPhone 11 Pro Max · 414×896",
+                        @"iPhone 13 Pro Max · 428×926",
+                        @"iPhone 15 Pro · 393×852"];
+    NSArray *values = @[@"auto", @"375x667", @"390x844", @"414x896", @"428x926", @"393x852"];
+    NSString *cur = [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_base_res"];
+    NSUInteger i;
+
+    if (![cur isKindOfClass:[NSString class]] || cur.length == 0) cur = @"auto";
+
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    card = [self sheetCard:@"分辨率" height:430];
+
+    y = 52;
+    for (i = 0; i < titles.count; i++) {
+        NSString *val = values[i];
+        NSString *label = [NSString stringWithFormat:@"%@%@",
+                           [val isEqualToString:cur] ? @"✓ " : @"", titles[i]];
+
+        y = [self sheetRow:card y:y width:w
+                     title:label sub:nil
+                     color:[UIColor colorWithWhite:1.0 alpha:([val isEqualToString:cur] ? 0.18 : 0.07)]
+                     block:^{
+            [[NSUserDefaults standardUserDefaults] setObject:val forKey:@"AC_base_res"];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            [self setHUD:[NSString stringWithFormat:@"分辨率：%@", val]];
+            [self showResolution];
+        }];
+    }
+
+    [self sheetRow:card y:y + 4 width:w
+             title:@"关闭" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
