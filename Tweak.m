@@ -1775,36 +1775,117 @@ static BOOL ACAdAccelActive(void)
     return gAdAccel;
 }
 
-/* 类名命中这些词就当广告。故意不用太短的 "ad"，避免误伤 Load... 这类名字 */
-static BOOL ACIsAdController(id vc)
+/* 广告相关关键词，类名 / 视图名命中即算广告。故意不用太短的 "ad"，避免误伤 Load... 这类名字 */
+static NSArray *ACAdKeys(void)
 {
     static NSArray *keys = nil;
+
+    if (keys) return keys;
+    /* 只留各家 SDK 的独有特征词：像 adview / loadmanager 这种会误伤 HeadView、
+        loadManager，反而把普通页面当广告 */
+    keys = @[@"gdt", @"bunative", @"buad", @"csj", @"pangle", @"ksad", @"mobads",
+             @"wmad", @"admob", @"splash", @"interstitial", @"rewardvideo",
+             @"rewordvideo", @"rewarded", @"fullscreenvideo", @"advert", @"adsdk",
+             @"adviewcontroller", @"adfullscreen", @"adwebview", @"adreward", @"skipad",
+             @"applovin", @"ironsource", @"vungle", @"unityads", @"chartboost",
+             @"mintegral", @"inmobi", @"adcolony", @"smaato", @"fyber", @"tapjoy",
+             @"admediaview"];
+    return keys;
+}
+
+static BOOL ACNameLooksAd(NSString *n)
+{
+    NSArray *keys = ACAdKeys();
+    NSString *low;
+    NSUInteger k;
+
+    if (!n.length) return NO;
+    low = [n lowercaseString];
+    for (k = 0; k < keys.count; k++) {
+        if ([low rangeOfString:keys[k]].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static BOOL ACIsAdController(id vc)
+{
     Class c;
     NSInteger i;
-    NSString *n;
 
     if (!vc) return NO;
 
-    if (!keys) {
-        keys = @[@"gdt", @"bunative", @"buad", @"csj", @"pangle", @"ksad", @"mobads",
-                 @"wmad", @"admob", @"splash", @"interstitial", @"rewardvideo",
-                 @"rewordvideo", @"fullscreenvideo", @"advert", @"adsdk", @"adviewcontroller",
-                 @"adfullscreen", @"adwebview", @"adreward", @"skipad", @"adplayer"];
-    }
-
     c = [vc class];
     for (i = 0; i < 6 && c; i++) {
-        n = [NSStringFromClass(c) lowercaseString];
-        if (n.length) {
-            NSUInteger k;
-
-            for (k = 0; k < keys.count; k++) {
-                if ([n rangeOfString:keys[k]].location != NSNotFound) return YES;
-            }
-        }
+        if (ACNameLooksAd(NSStringFromClass(c))) return YES;
         c = [c superclass];
     }
     return NO;
+}
+
+/* 广告播放器/容器常常是普通 VC 里的一个子视图，往下挖几层看类名 */
+static BOOL ACScanAdView(UIView *v, NSInteger depth)
+{
+    if (!v || depth > 6) return NO;
+    if (ACNameLooksAd(NSStringFromClass([v class]))) return YES;
+
+    for (UIView *sub in v.subviews) {
+        if (ACScanAdView(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+/* 当前是不是在广告上下文里：顶层 VC 类名命中，或者它视图树里有广告 SDK 的视图。
+   这样不用依赖「广告是不是新 present 的一个页面」，内嵌式广告也能加速 */
+static BOOL ACAdContextNow(void)
+{
+    UIApplication *app;
+    UIWindow *win = nil;
+    UIViewController *vc;
+    NSInteger guard = 0;
+
+    if (!ACAdAccelActive()) return NO;
+
+    @try { app = [UIApplication sharedApplication]; } @catch (NSException *e) { app = nil; }
+    if (!app) return NO;
+
+    @try {
+        win = [app keyWindow];
+    } @catch (NSException *e) { win = nil; }
+
+    if (!win) {
+        @try {
+            for (UIWindow *w in [app windows]) {
+                if (w.isKeyWindow) { win = w; break; }
+            }
+        } @catch (NSException *e) { win = nil; }
+    }
+    if (!win) return NO;
+
+    @try {
+        vc = win.rootViewController;
+        while (vc && guard < 6) {
+            if (ACIsAdController(vc)) return YES;
+            if (ACScanAdView([vc view], 0)) return YES;
+            vc = vc.presentedViewController;
+            guard++;
+        }
+    } @catch (NSException *e) {}
+
+    return NO;
+}
+
+/* 倍速钩子每调一次都先过这里：不在窗口内但确实是广告，就把窗口续上。
+   这样绝大多数广告（含没被 present 钩子认出来的）都能吃到加速 */
+static void ACAdEnsureWindow(void)
+{
+    static CFAbsoluteTime lastCheck = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+
+    if (now < gAdWindowUntil) return;
+    if (now - lastCheck < 1.2) return;      /* 别每帧都扫视图树 */
+    lastCheck = now;
+
+    if (ACAdContextNow()) gAdWindowUntil = now + 90.0;
 }
 
 /* 广告页里如果有「领取奖励 / 确定 / 知道了」这类按钮，替用户点一下再关页面。
@@ -1929,7 +2010,8 @@ static BOOL ACTrySkipAd(UIView *v, NSInteger depth)
 static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 static void ACStartAdSession(UIViewController *vc);
 
-/* 每 0.33 秒看一眼广告页：出现「领取」就点领取，出现「跳过」就点跳过，都没有就等下一轮 */
+/* 每 0.45 秒看一眼广告页：出现「领取」就点领取，出现「跳过」就点跳过，都没有就等下一轮。
+   间隔太密会和视频渲染抢主线程，反而更卡 */
 static void ACAdScanLoop(UIViewController *vc, NSInteger tick)
 {
     UIView *root = nil;
@@ -1962,7 +2044,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick)
         }
     }
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.33 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ ACAdScanLoop(vc, tick + 1); });
 }
 
@@ -2073,8 +2155,22 @@ static void ACAdSweep(void)
 /* 广告加速倍数由设置里的滑块决定（gAdRateMul，1.0 ~ 8.0）。
    3 倍左右是流畅和速度的平衡点；越往上越省时间，但画面会开始掉帧 */
 
-/* 把播放项调成「便宜」模式：关掉音频变调（Varispeed 最省 CPU），减少高倍速下的卡顿 */
-static void ACTunePlayer(id player)
+/* 播放器当前倍速已经是目标值就别再写一次：SDK 常常每 0.1 秒 setRate:1，
+   重复写会让 AVPlayer 反复重配置，看着就是一顿一顿 */
+static BOOL ACPlayerRateIs(id player, float r)
+{
+    NSNumber *cur = nil;
+
+    if (!player) return NO;
+    @try { cur = [player valueForKey:@"rate"]; } @catch (NSException *e) { cur = nil; }
+    if (![cur isKindOfClass:[NSNumber class]]) return NO;
+    if (cur.floatValue > r) return NO;
+    return (r - cur.floatValue) < 0.01f;
+}
+
+/* 把播放项调成「便宜」模式：关掉音频变调 + 给分辨率封顶。
+   同一个 item 只调一次，免得 SDK 每帧 setRate 都重复 KVC */
+static void ACTunePlayer(id player, float targetRate)
 {
     id item = nil;
 
@@ -2083,14 +2179,25 @@ static void ACTunePlayer(id player)
     @try { item = [player valueForKey:@"currentItem"]; } @catch (NSException *e) { item = nil; }
     if (!item) return;
 
+    if (objc_getAssociatedObject(item, "actuned")) return;
+    objc_setAssociatedObject(item, "actuned", @(1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    /* Varispeed 不做频谱变调，是最省的音频处理方式 */
     @try { [item setValue:@"Varispeed" forKey:@"audioTimePitchAlgorithm"]; } @catch (NSException *e) {}
 
-    /* 高倍速时别让系统等缓冲，等一次就卡一次 */
-    @try { [player setValue:@(NO) forKey:@"automaticallyWaitsToMinimizeStalling"]; } @catch (NSException *e) {}
+    /* 高倍速下解码压力主要来自像素数：封到 720p / 480p，画面明显更连贯 */
+    {
+        CGSize cap = (targetRate >= 5.0f) ? CGSizeMake(854.0, 480.0) : CGSizeMake(1280.0, 720.0);
+
+        @try { [item setValue:[NSValue valueWithCGSize:cap] forKey:@"preferredMaximumResolution"]; }
+        @catch (NSException *e) {}
+    }
 }
 
 static void acSetRate(id self, SEL _cmd, float rate)
 {
+    if (rate > 0.0f) ACAdEnsureWindow();
+
     if (rate > 0.0f && ACAdAccelActive() && CFAbsoluteTimeGetCurrent() < gAdWindowUntil) {
         float r = rate * gAdRateMul;
         float maxR = gAdRateMul + 0.5f;
@@ -2099,7 +2206,8 @@ static void acSetRate(id self, SEL _cmd, float rate)
         if (r > rate) {
             rate = r;
             gAdBoosted++;
-            ACTunePlayer(self);
+            ACTunePlayer(self, r);
+            if (ACPlayerRateIs(self, r)) return;   /* 已经是这个倍速，不用再写 */
         }
     }
     if (gOrigSetRate) ((void (*)(id, SEL, float))gOrigSetRate)(self, _cmd, rate);
@@ -2108,6 +2216,8 @@ static void acSetRate(id self, SEL _cmd, float rate)
 /* 有些广告 SDK 用 playImmediatelyAtRate: 起播，这条也得一起加速，否则一进来就是原速 */
 static void acPlayNow(id self, SEL _cmd, float rate)
 {
+    if (rate > 0.0f) ACAdEnsureWindow();
+
     if (rate > 0.0f && ACAdAccelActive() && CFAbsoluteTimeGetCurrent() < gAdWindowUntil) {
         float r = rate * gAdRateMul;
         float maxR = gAdRateMul + 0.5f;
@@ -2116,7 +2226,8 @@ static void acPlayNow(id self, SEL _cmd, float rate)
         if (r > rate) {
             rate = r;
             gAdBoosted++;
-            ACTunePlayer(self);
+            ACTunePlayer(self, r);
+            if (ACPlayerRateIs(self, r)) return;
         }
     }
     if (gOrigPlayNow) ((void (*)(id, SEL, float))gOrigPlayNow)(self, _cmd, rate);
@@ -5265,8 +5376,9 @@ static BOOL ACLoadConfigFile(NSString *path)
     [root addSubview:card];
 
     t = [self label:title size:15.5 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentLeft;
-    t.frame = CGRectMake(18, 0, w - 56, 50);
+    /* 面板标题居中：高度取到分隔线 49.5，文字正好卡在标题栏上下正中 */
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(18, 0, w - 36, 49.5);
     [card addSubview:t];
 
     {
