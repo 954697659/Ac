@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.12";
+static NSString * const kACVersion     = @"9.15";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -755,6 +755,12 @@ static BOOL gAllowWindowKey = NO;
 
 /* 测一次识图时会临时把悬浮窗 alpha 置 0，这时看门狗不要抢着恢复 */
 static BOOL gOverlayMuted = NO;
+
+/* 打赏收款码，下载成功后存这里，打开微信时复制到剪贴板 / 存相册 */
+static UIImage *gRewardQR = nil;
+
+/* 打赏收款码图片地址，换码只改这里 */
+static NSString * const kACRewardQRURL = @"https://s41.ax1x.com/2026/12/10/puppPds.jpg";
 
 /* 悬浮窗层级：远高于 App 自己的弹窗 / 广告 / 键盘之外的浮层（键盘窗口约 1e7，落在它下面） */
 static const CGFloat kACOverlayLevel = 9000000.0;
@@ -2623,8 +2629,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     y = 52;
     y = [self sheetRow:card y:y width:w
-                 title:@"编辑文字"
-                   sub:(cur.length ? cur : @"点这里用键盘输入")
+                 title:(cur.length ? [NSString stringWithFormat:@"提示 · %@", cur] : @"提示")
+                   sub:@"编辑文字，可写步骤走到哪一步了"
                  color:[UIColor colorWithWhite:1.0 alpha:0.13]
                  block:^{ [self askText:step]; }];
 
@@ -4300,72 +4306,111 @@ static BOOL ACLoadConfigFile(NSString *path)
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
 }
 
+/* 设置页专用紧凑行：38 高，标题 13 + 小字 9 */
+- (CGFloat)setRowC:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+             title:(NSString *)title sub:(NSString *)sub
+             color:(UIColor *)color block:(void (^)(void))block
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    CGFloat h = sub.length ? 38.0 : 38.0;
+
+    b.frame = CGRectMake(12, y, w - 24, h);
+    b.backgroundColor = color ? color : [UIColor colorWithWhite:1.0 alpha:0.05];
+    b.layer.cornerRadius = 12;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
+    [b addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    if (block) objc_setAssociatedObject(b, "blk", block, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    if (sub.length) {
+        UILabel *l1 = [self label:title size:13 color:[UIColor whiteColor] bold:YES];
+        UILabel *l2 = [self label:sub size:9 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
+
+        l1.frame = CGRectMake(14, 4, w - 54, 18);
+        l1.userInteractionEnabled = NO;
+        [b addSubview:l1];
+
+        l2.frame = CGRectMake(14, 21, w - 54, 13);
+        l2.userInteractionEnabled = NO;
+        [b addSubview:l2];
+    } else {
+        [b setTitle:title forState:UIControlStateNormal];
+        [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    }
+
+    [card addSubview:b];
+    return y + h + 4;
+}
+
+/* 设置页：264 × 352（约 3:4）紧凑排布 */
 - (void)onSettings
 {
     UIView *card, *info;
     UILabel *t, *d, *v;
-    CGFloat w, y;
+    CGFloat w, y, iw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"设置" height:530];
+    card = [self sheetCard:@"设置" height:352];
+    iw = w - 24;
 
-    /* 欢迎卡片 */
-    info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, w - 24, 152)];
+    /* 欢迎卡：压到 86 高 */
+    info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, iw, 86)];
     info.backgroundColor = [ACBlue() colorWithAlphaComponent:0.10];
-    info.layer.cornerRadius = 16;
+    info.layer.cornerRadius = 14;
     info.layer.borderWidth = 1.0;
-    info.layer.borderColor = [ACBlue() colorWithAlphaComponent:0.22].CGColor;
+    info.layer.borderColor = [ACBlue() colorWithAlphaComponent:0.20].CGColor;
     [card addSubview:info];
 
-    t = [self label:@"欢迎使用" size:19 color:[UIColor whiteColor] bold:YES];
+    t = [self label:@"欢迎使用" size:13.5 color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(0, 16, w - 24, 28);
+    t.frame = CGRectMake(0, 9, iw, 18);
     [info addSubview:t];
 
-    d = [self label:@"Ey苏桑连点器 · 免越狱注入版\n识图 / 点击 / 提示，识图可挂成功与失败分支\n完全免费，禁止倒卖"
-               size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
-    d.numberOfLines = 0;
+    d = [self label:@"Ey苏桑连点器 · 免越狱注入版\n识图 / 点击 / 提示 / 等待，识图可挂成功失败分支"
+               size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.70] bold:NO];
+    d.numberOfLines = 2;
     d.textAlignment = NSTextAlignmentCenter;
-    d.frame = CGRectMake(12, 50, w - 48, 54);
+    d.frame = CGRectMake(8, 28, iw - 16, 28);
     [info addSubview:d];
 
     v = [self label:[NSString stringWithFormat:@"当前版本 v%@", kACVersion]
-              size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.5] bold:NO];
+              size:8.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
     v.textAlignment = NSTextAlignmentCenter;
-    v.frame = CGRectMake(0, 112, w - 24, 16);
+    v.frame = CGRectMake(0, 60, iw, 14);
     [info addSubview:v];
 
-    y = 212;
-    y = [self sheetRow:card y:y width:w
-                 title:@"使用说明"
-                   sub:@"识图 / 分支 / 运行 怎么用"
-                 color:nil
-                 block:^{ [self showHelp]; }];
+    y = 146;
+    y = [self setRowC:card y:y width:w
+                title:@"使用说明"
+                  sub:@"识图 / 分支 / 运行 怎么用"
+                color:nil
+                block:^{ [self showHelp]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"联系作者"
-                   sub:@"点击跳转 QQ，反馈问题或提需求"
-                 color:nil
-                 block:^{ [self openAuthor]; }];
+    y = [self setRowC:card y:y width:w
+                title:@"联系作者"
+                  sub:@"点击跳转 QQ，反馈问题"
+                color:nil
+                block:^{ [self openAuthor]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"打赏作者"
-                   sub:@"请作者喝杯奶茶，微信扫码随意打赏"
-                 color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.85]
-                 block:^{ [self showReward]; }];
+    y = [self setRowC:card y:y width:w
+                title:@"打赏作者"
+                  sub:@"请作者喝杯奶茶，微信扫码随意打赏"
+                color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.85]
+                block:^{ [self showReward]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"更新最新版本"
-                   sub:@"暂未开通此功能"
-                 color:[ACBlue() colorWithAlphaComponent:0.9]
-                 block:^{ [self onCheckUpdate]; }];
+    y = [self setRowC:card y:y width:w
+                title:@"更新最新版本"
+                  sub:@"暂未开通此功能"
+                color:[ACBlue() colorWithAlphaComponent:0.9]
+                block:^{ [self onCheckUpdate]; }];
 
-    [self sheetRow:card y:y width:w
-             title:@"完成" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+    [self setRowC:card y:y width:w
+            title:@"完成" sub:nil
+            color:[UIColor colorWithWhite:1.0 alpha:0.20]
+            block:^{ [self closeSheets]; }];
 }
 
-/* 打赏作者：显示收款码，一键拉起微信 */
 - (void)showReward
 {
     UIView *card;
@@ -4375,7 +4420,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, qw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"打赏作者" height:398];
+    card = [self sheetCard:@"打赏作者" height:432];
 
     t = [self label:@"感谢支持，扫码随意打赏\n（微信 / 支付宝都能扫）"
                size:11 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
@@ -4384,64 +4429,84 @@ static BOOL ACLoadConfigFile(NSString *path)
     t.frame = CGRectMake(18, 52, w - 36, 32);
     [card addSubview:t];
 
-    qw = 196.0;
-    qr = [[UIImageView alloc] initWithFrame:CGRectMake((w - qw) / 2.0, 90, qw, qw)];
+    qw = 186.0;
+    qr = [[UIImageView alloc] initWithFrame:CGRectMake((w - qw) / 2.0, 88, qw, qw)];
     qr.contentMode = UIViewContentModeScaleAspectFit;
     qr.backgroundColor = [UIColor whiteColor];
     qr.layer.cornerRadius = 12;
     qr.layer.masksToBounds = YES;
-    qr.tag = 150;
+    qr.image = gRewardQR;
     [card addSubview:qr];
 
-    t = [self label:@"收款码加载中…"
+    t = [self label:(gRewardQR ? @"点「打开微信」自动把这张码带去微信" : @"收款码加载中…")
                size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+    t.numberOfLines = 2;
     t.textAlignment = NSTextAlignmentCenter;
-    t.tag = 151;
-    t.frame = CGRectMake(18, 136, qw, 14);
+    t.frame = CGRectMake(18, 278, w - 36, 26);
     [card addSubview:t];
 
-    {
-        NSURL *u = [NSURL URLWithString:@"https://s41.ax1x.com/2026/12/10/puppPds.jpg"];
+    if (!gRewardQR) {
+        NSURL *u = [NSURL URLWithString:kACRewardQRURL];
         __weak UIImageView *wQR = qr;
         __weak UILabel *wHint = t;
 
         [[[NSURLSession sharedSession] dataTaskWithURL:u
                                      completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-            UIImage *img = data ? [UIImage imageWithData:data] : nil;
+            UIImage *img = (data.length > 512) ? [UIImage imageWithData:data] : nil;
 
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (img) {
+                    gRewardQR = img;
                     wQR.image = img;
-                    wHint.text = @"长按二维码可保存 / 识别";
+                    wHint.text = @"点「打开微信」自动把这张码带去微信";
                 } else {
-                    wHint.text = @"加载失败，请检查网络后重开本页";
+                    wHint.text = @"收款码链接已失效，把新的二维码图片发给作者更换";
                 }
             });
         }] resume];
     }
 
     b = [self mini:@"打开微信" action:@selector(onOpenWeChat)];
-    b.frame = CGRectMake(18, 298, w - 36, 40);
+    b.frame = CGRectMake(18, 312, w - 36, 42);
+    b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     b.backgroundColor = [ACBlue() colorWithAlphaComponent:0.9];
     [card addSubview:b];
 
-    [self sheetRow:card y:346 width:w
+    t = [self label:@"已自动存相册并复制：微信「+ → 扫一扫 → 相册」选它即可"
+               size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
+    t.numberOfLines = 2;
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(18, 360, w - 36, 24);
+    [card addSubview:t];
+
+    [self sheetRow:card y:390 width:w
              title:@"关闭" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
+/* 打开微信：先把收款码存相册 + 复制到剪贴板，再拉起微信 */
 - (void)onOpenWeChat
 {
-    NSURL *u = [NSURL URLWithString:@"weixin://"];
+    UIImage *img = gRewardQR;
     UIApplication *app = [UIApplication sharedApplication];
 
-    if ([app canOpenURL:u]) {
-        [app openURL:u options:@{} completionHandler:nil];
-    } else {
-        [app openURL:[NSURL URLWithString:@"https://s41.ax1x.com/2026/12/10/puppPds.jpg"]
+    if (img) {
+        UIPasteboard *pb = [UIPasteboard generalPasteboard];
+
+        pb.image = img;
+        /* 允许失败（宿主 App 若没声明相册权限会静默失败，不阻断流程） */
+        UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+    }
+
+    /* 不查 canOpenURL：注入的 dylib 没有 LSApplicationQueriesSchemes，查了必然返回 NO */
+    [app openURL:[NSURL URLWithString:@"weixin://"]
+         options:@{}
+completionHandler:^(BOOL ok) {
+        if (ok) return;
+        [app openURL:[NSURL URLWithString:@"weixin://dl/scan"]
              options:@{}
    completionHandler:nil];
-    }
+    }];
 }
 
 - (void)onCheckUpdate
