@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.9";
+static NSString * const kACVersion     = @"9.12";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -753,6 +753,12 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
 /* 默认 NO：悬浮窗不能成为 key window。编辑文字时临时置 YES，否则键盘不会弹出 */
 static BOOL gAllowWindowKey = NO;
 
+/* 测一次识图时会临时把悬浮窗 alpha 置 0，这时看门狗不要抢着恢复 */
+static BOOL gOverlayMuted = NO;
+
+/* 悬浮窗层级：远高于 App 自己的弹窗 / 广告 / 键盘之外的浮层（键盘窗口约 1e7，落在它下面） */
+static const CGFloat kACOverlayLevel = 9000000.0;
+
 @interface ACPassWindow : UIWindow
 @end
 
@@ -889,7 +895,47 @@ static BOOL gAllowWindowKey = NO;
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
     [self volumeKeys:YES];
 
+    /* 看门狗：每秒把悬浮窗重新顶到最上层，防止被 App 弹窗 / 广告 / 浮层盖住 */
+    [self startTopWatchdog];
+
     NSLog(@"[AutoClicker] 已加载");
+}
+
+/* 把悬浮窗重新顶到最上层 */
+- (void)raiseOverlay
+{
+    UIWindow *w = self.window;
+
+    if (!w) return;
+
+    if (w.windowLevel != kACOverlayLevel) w.windowLevel = kACOverlayLevel;
+    if (w.hidden) w.hidden = NO;
+    if (!gOverlayMuted && w.alpha < 0.99) w.alpha = 1.0;
+
+    /* 场景万一被切走（App 换了 scene），重新挂回来 */
+    if (@available(iOS 13.0, *)) {
+        if (!w.windowScene) {
+            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+                w.windowScene = (UIWindowScene *)sc;
+                break;
+            }
+        }
+    }
+}
+
+- (void)startTopWatchdog
+{
+    static NSTimer *timer = nil;
+
+    if (timer) return;
+
+    timer = [NSTimer timerWithTimeInterval:1.0
+                                   repeats:YES
+                                     block:^(NSTimer *t) {
+        [self raiseOverlay];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
 - (BOOL)buildWindow
@@ -911,7 +957,7 @@ static BOOL gAllowWindowKey = NO;
     if (!w) w = [[ACPassWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
     w.rootViewController = [[ACRootVC alloc] init];
-    w.windowLevel = UIWindowLevelAlert + 50;
+    w.windowLevel = kACOverlayLevel;
     w.backgroundColor = [UIColor clearColor];
     w.opaque = NO;
     w.hidden = NO;
@@ -1506,7 +1552,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     UIView *card;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:@"按键位置" height:322];
 
     y = 52;
@@ -2572,7 +2618,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     double dur = dn ? [dn doubleValue] : 2.0;
 
     _editingStep = step;
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:@"提示" height:232];
 
     y = 52;
@@ -2600,7 +2646,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     CGFloat w;
     double curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:@"提示显示时长" height:232];
 
     /* 只留一个「当前时长」按钮，点它弹键盘输入自定义 */
@@ -2843,9 +2889,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     dim.tag = 7777;
     [root addSubview:dim];
 
-    w = MIN(sb.size.width - 76, 286);
+    w = MIN(sb.size.width - 76, 236);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
-    card.center = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
+    card.center = [self sheetCenterForSize:card.frame.size];
     card.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
     card.layer.cornerRadius = 16;
     card.layer.borderWidth = 1.0;
@@ -2857,6 +2903,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     t.textAlignment = NSTextAlignmentCenter;
     t.frame = CGRectMake(0, 0, w, 44);
     [card addSubview:t];
+
+    /* 按住标题条拖动，双指可缩放 */
+    [self enableDragResize:card stripHeight:44.0];
 
     return card;
 }
@@ -3387,6 +3436,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     /* 收起连点器所有弹层与主面板，让出干净画面 */
     [self closeSheets];
     [self closeEditors];
+    gOverlayMuted = YES;
     self.window.alpha = 0.0;
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
@@ -3449,7 +3499,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         gFindTestOK = (n > 0);
 
         /* 恢复面板，结果直接显示在识图编辑面板底部 */
+        gOverlayMuted = NO;
         self.window.alpha = 1.0;
+        [self raiseOverlay];
         [self editFind:step];
     });
 }
@@ -3467,7 +3519,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
     _editingStep = step;
 
-    card = [self openEditor:@"点击动作" height:268];
+    card = [self openEditor:@"点击动作" height:296];
     w = card.frame.size.width;
     iw = w - 36;
     colW = (iw - 10) / 2.0;
@@ -3525,11 +3577,11 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [card addSubview:cap];
 
     b = [self mini:@"重新取点（改坐标）" action:@selector(onTapPickAgain:)];
-    b.frame = CGRectMake(18, 186, iw, 38);
+    b.frame = CGRectMake(18, 190, iw, 40);
     [card addSubview:b];
 
     b = [self mini:@"完成" action:@selector(onDone:)];
-    b.frame = CGRectMake(18, 230, iw, 38);
+    b.frame = CGRectMake(18, 240, iw, 40);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
     [card addSubview:b];
 }
@@ -4001,6 +4053,29 @@ static BOOL ACLoadConfigFile(NSString *path)
     [card bringSubviewToFront:b];
 }
 
+/* 弹层默认位置：连点器面板中心；面板关着时退回屏幕中心，并夹在屏幕内 */
+- (CGPoint)sheetCenterForSize:(CGSize)sz
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGPoint c = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
+
+    /* 有主面板时，居中到面板「真实可见区域」的中间（考虑拖动与缩放） */
+    if (_panel && !_panel.hidden && _panel.alpha > 0.01) {
+        CGRect pr = _panel.bounds;
+
+        if (self.window) pr = [_panel convertRect:pr toView:self.window];
+        if (pr.size.width > 40 && pr.size.height > 40) {
+            c = CGPointMake(CGRectGetMidX(pr), CGRectGetMidY(pr));
+        }
+    }
+
+    /* 保证整块不出屏，滚动条也不压边 */
+    c.x = MAX(sz.width / 2.0 + 8.0, MIN(sb.size.width - sz.width / 2.0 - 8.0, c.x));
+    c.y = MAX(sz.height / 2.0 + 30.0, MIN(sb.size.height - sz.height / 2.0 - 22.0, c.y));
+
+    return c;
+}
+
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height
 {
     UIView *root = self.window.rootViewController.view;
@@ -4023,9 +4098,9 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
     [root addSubview:dim];
 
-    w = MIN(sb.size.width - 56, 300);
+    w = MIN(sb.size.width - 56, 264);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
-    card.center = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
+    card.center = [self sheetCenterForSize:card.frame.size];
     card.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
     card.layer.cornerRadius = 22;
     card.layer.borderWidth = 1.0;
@@ -4231,7 +4306,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     UILabel *t, *d, *v;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:@"设置" height:530];
 
     /* 欢迎卡片 */
@@ -4299,7 +4374,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIButton *b;
     CGFloat w, qw;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:@"打赏作者" height:398];
 
     t = [self label:@"感谢支持，扫码随意打赏\n（微信 / 支付宝都能扫）"
@@ -4375,7 +4450,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     UILabel *t;
     CGFloat w;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 290);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 254);
     card = [self sheetCard:@"更新最新版本" height:186];
 
     t = [self label:@"暂未开通此功能"
@@ -4409,7 +4484,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"10. 双指捏合缩放面板（25%~100%），按住标题栏可拖动位置\n"
     @"11. 长按卡片可拖动排序；左滑露出「删除」，点它才删";
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:@"使用说明" height:414];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
@@ -4427,7 +4502,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIView *card;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
@@ -4599,17 +4674,17 @@ static BOOL ACLoadConfigFile(NSString *path)
     UILabel *sec;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 96, 276);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 96, 242);
     card = [self sheetCard:@"功能" height:292];
 
-    /* sheetCard 自己按 300 建卡，这里统一压到 w，并把卡重新居中 */
+    /* sheetCard 自己按 264 建卡，这里统一压到 w，并把卡重新居中 */
     {
         CGRect cf = card.frame;
         CGRect sb = [UIScreen mainScreen].bounds;
 
         cf.size.width = w;
         card.frame = cf;
-        card.center = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
+        card.center = [self sheetCenterForSize:cf.size];
 
         for (UIView *v in card.subviews) {
             CGRect vf = v.frame;
@@ -4800,7 +4875,7 @@ static BOOL ACLoadConfigFile(NSString *path)
         items = [items subarrayWithRange:NSMakeRange(0, 5)];
     }
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     hh = 52 + (manage ? 64 : 0) + 64 + items.count * 64 + 62;
     if (items.count == 0) hh += 44;
     if (hh > [UIScreen mainScreen].bounds.size.height - 60) {
@@ -5029,7 +5104,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     CGRect sb = [UIScreen mainScreen].bounds;
     UIView *root = self.window.rootViewController.view;
-    CGFloat w = MIN(sb.size.width - 40, 300);
+    CGFloat w = MIN(sb.size.width - 40, 266);
     CGFloat h = 244;
     CGFloat bcx = w / 2.0;
     CGFloat bw = (w - 24 - 10) / 2.0;
@@ -5356,7 +5431,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     CGRect sb = [UIScreen mainScreen].bounds;
     UIView *root = self.window.rootViewController.view;
-    CGFloat w = MIN(sb.size.width - 40, 306);
+    CGFloat w = MIN(sb.size.width - 40, 268);
     CGFloat h = 346;
     CGFloat cx = sb.size.width / 2.0;
     CGFloat y0 = sb.size.height - h - 26;
