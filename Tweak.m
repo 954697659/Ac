@@ -841,6 +841,7 @@ static CFAbsoluteTime gAdWindowUntil = 0;   /* 广告窗口内才提速，不误
 static NSInteger gAdSkipped = 0;
 static NSInteger gAdBoosted = 0;
 static IMP gOrigSetRate = NULL;
+static IMP gOrigPlayNow = NULL;
 static IMP gOrigTimerSched = NULL;
 static IMP gOrigTimerMake = NULL;
 static id gAdEndToken = nil;          /* 激励视频播完的通知监听 */
@@ -2001,11 +2002,13 @@ static NSTimeInterval ACAdTick(NSTimeInterval ti, id target)
 {
     if (!ACAdAccelActive()) return ti;
     if (CFAbsoluteTimeGetCurrent() >= gAdWindowUntil) return ti;
-    if (ti <= 0.05) return ti;
+    /* 只压「一秒一跳」这类倒计时；0.35 秒以内的高频定时器多半在驱动 UI/进度条，
+       一起压会让广告画面抖、看着卡，直接放过 */
+    if (ti < 0.35) return ti;
     if ([target isKindOfClass:[ACManager class]]) return ti;   /* 自己的看门狗不许加速 */
 
-    ti = ti / 5.0;
-    if (ti < 0.02) ti = 0.02;
+    ti = ti / 6.0;
+    if (ti < 0.03) ti = 0.03;
     return ti;
 }
 
@@ -2053,17 +2056,56 @@ static void ACAdSweep(void)
     if (n > 0) gAdSkipped += n;
 }
 
-/* 播放器倍速：只在广告窗口内生效 */
+/* 广告加速倍数：3 倍是流畅和速度的平衡点。
+   之前 8 倍会大量丢帧 → 看着一顿一顿，而且音频变调算法在高倍速下很吃 CPU */
+#define AC_AD_RATE_MUL 3.0f
+#define AC_AD_RATE_MAX 3.5f
+
+/* 把播放项调成「便宜」模式：关掉音频变调（Varispeed 最省 CPU），减少高倍速下的卡顿 */
+static void ACTunePlayer(id player)
+{
+    id item = nil;
+
+    if (!player) return;
+
+    @try { item = [player valueForKey:@"currentItem"]; } @catch (NSException *e) { item = nil; }
+    if (!item) return;
+
+    @try { [item setValue:@"Varispeed" forKey:@"audioTimePitchAlgorithm"]; } @catch (NSException *e) {}
+
+    /* 高倍速时别让系统等缓冲，等一次就卡一次 */
+    @try { [player setValue:@(NO) forKey:@"automaticallyWaitsToMinimizeStalling"]; } @catch (NSException *e) {}
+}
+
 static void acSetRate(id self, SEL _cmd, float rate)
 {
     if (rate > 0.0f && ACAdAccelActive() && CFAbsoluteTimeGetCurrent() < gAdWindowUntil) {
-        float r = rate * 8.0f;
+        float r = rate * AC_AD_RATE_MUL;
 
-        if (r > 32.0f) r = 32.0f;
-        rate = r;
-        gAdBoosted++;
+        if (r > AC_AD_RATE_MAX) r = AC_AD_RATE_MAX;
+        if (r > rate) {
+            rate = r;
+            gAdBoosted++;
+            ACTunePlayer(self);
+        }
     }
     if (gOrigSetRate) ((void (*)(id, SEL, float))gOrigSetRate)(self, _cmd, rate);
+}
+
+/* 有些广告 SDK 用 playImmediatelyAtRate: 起播，这条也得一起加速，否则一进来就是原速 */
+static void acPlayNow(id self, SEL _cmd, float rate)
+{
+    if (rate > 0.0f && ACAdAccelActive() && CFAbsoluteTimeGetCurrent() < gAdWindowUntil) {
+        float r = rate * AC_AD_RATE_MUL;
+
+        if (r > AC_AD_RATE_MAX) r = AC_AD_RATE_MAX;
+        if (r > rate) {
+            rate = r;
+            gAdBoosted++;
+            ACTunePlayer(self);
+        }
+    }
+    if (gOrigPlayNow) ((void (*)(id, SEL, float))gOrigPlayNow)(self, _cmd, rate);
 }
 
 static void ACInstallAdAccel(void)
@@ -2085,6 +2127,12 @@ static void ACInstallAdAccel(void)
         if (m) {
             gOrigSetRate = method_getImplementation(m);
             method_setImplementation(m, (IMP)acSetRate);
+        }
+
+        m = class_getInstanceMethod(p, sel_registerName("playImmediatelyAtRate:"));
+        if (m) {
+            gOrigPlayNow = method_getImplementation(m);
+            method_setImplementation(m, (IMP)acPlayNow);
         }
     }
 
