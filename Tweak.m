@@ -57,7 +57,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.42";
+static NSString * const kACVersion     = @"9.44";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -777,6 +777,7 @@ static BOOL gACBGTaskValid = NO;
 static UIImage *gRewardQR = nil;
 static NSTimer *gTopWatchdogTimer = nil;
 static BOOL gBlockBrowserJump = NO;
+static CFAbsoluteTime gURLBypassUntil = 0;   /* 这个时间点之前的跳转放行（自己要用的一次） */
 static IMP gOrigOpenURL = NULL;
 static IMP gOrigOpenURL3 = NULL;
 static IMP gOrigCanOpenURL = NULL;
@@ -1316,11 +1317,17 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
 /* ---------- 拦截 App 跳浏览器 ---------- */
 /* 开关打开时，把 http/https（以及 App Store、mailto）这类"往外跳"的 openURL 全部吃掉 */
+static void ACAllowOpenURLFor(double sec)
+{
+    gURLBypassUntil = CFAbsoluteTimeGetCurrent() + sec;
+}
+
 static BOOL ACURLShouldBlock(NSURL *u)
 {
     NSString *sc;
 
     if (!gBlockBrowserJump) return NO;
+    if (CFAbsoluteTimeGetCurrent() < gURLBypassUntil) return NO;   /* 自己放行的一次 */
     if (![u isKindOfClass:[NSURL class]]) return NO;
 
     sc = [[u scheme] lowercaseString];
@@ -4628,6 +4635,9 @@ static BOOL ACLoadConfigFile(NSString *path)
 - (void)openAuthor
 {
     NSURL *u = [NSURL URLWithString:@"https://qm.qq.com/q/oz1a8J2CwE"];
+
+    /* 这条链接是自家按钮要用的，临时放行，拦截开着也能跳 */
+    ACAllowOpenURLFor(2.0);
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
 }
 
@@ -4792,7 +4802,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     y = [self setRowC:sv y:y width:w
                 title:@"联系作者"
-                  sub:@"点击跳转 QQ，反馈问题"
+                  sub:@"点击直接跳 QQ，反馈问题"
                 color:[ACOrange() colorWithAlphaComponent:0.24]
                 block:^{ [self openAuthor]; }];
 
