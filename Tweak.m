@@ -133,10 +133,38 @@ static CGSize ACBaseSizeForStep(NSDictionary *step, CGFloat *outScale)
     return CGSizeZero;
 }
 
+/* 当前界面方向下的可视区域：竖屏时和屏幕 bounds 完全一样，横屏时宽高互换。
+   悬浮窗、面板、点击坐标全部走这里，才能跟着 App 的方向一起转 */
+static CGRect ACScreenBounds(void)
+{
+    CGRect b = [UIScreen mainScreen].bounds;
+    UIInterfaceOrientation o = UIInterfaceOrientationPortrait;
+
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+            UIWindowScene *ws;
+
+            if (![s isKindOfClass:[UIWindowScene class]]) continue;
+            if (s.activationState != UISceneActivationStateForegroundActive) continue;
+            ws = (UIWindowScene *)s;
+            o = ws.interfaceOrientation;
+            break;
+        }
+    }
+
+    if (o == UIInterfaceOrientationLandscapeLeft || o == UIInterfaceOrientationLandscapeRight) {
+        return CGRectMake(0, 0, b.size.height, b.size.width);
+    }
+    return b;
+}
+
+/* 上次排版时的界面尺寸，用来判断方向到底有没有变 */
+static CGSize gLastUISize = {0, 0};
+
 /* 这条动作要把点击坐标从旧屏幕搬到当前屏幕的倍率 */
 static CGPoint ACScalePointForStep(NSDictionary *step, CGPoint p)
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGSize base = ACBaseSizeForStep(step, NULL);
 
     if (base.width < 1.0 || base.height < 1.0) return p;
@@ -149,7 +177,7 @@ static CGPoint ACScalePointForStep(NSDictionary *step, CGPoint p)
 /* 模板在当前屏幕上应该放大/缩小多少倍（像素级） */
 static CGFloat ACTemplateScaleForStep(NSDictionary *step)
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGFloat baseScale = 3.0;
     CGSize base = ACBaseSizeForStep(step, &baseScale);
     CGFloat nowScale = ACScreenScale();
@@ -460,7 +488,7 @@ static NSMutableDictionary *ACNewStep(NSString *type)
 /* 记下这条动作是在什么屏幕（点尺寸 + 缩放）上录的，换机器时用来换算 */
 static void ACMarkOrigin(NSMutableDictionary *step)
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     step[@"sw"] = @(sb.size.width);
     step[@"sh"] = @(sb.size.height);
     step[@"sscale"] = @(ACScreenScale());
@@ -812,9 +840,22 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
 @implementation ACRootVC
 - (void)loadView
 {
-    ACPassView *v = [[ACPassView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    ACPassView *v = [[ACPassView alloc] initWithFrame:ACScreenBounds()];
+
     v.backgroundColor = [UIColor clearColor];
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.view = v;
+}
+
+/* 悬浮窗自己也要跟着转，否则横屏 App 里面板还按竖屏坐标摆 */
+- (BOOL)shouldAutorotate
+{
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations
+{
+    return UIInterfaceOrientationMaskAll;
 }
 @end
 
@@ -942,6 +983,11 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
              color:(UIColor *)c block:(void (^)(void))b;
 - (void)onSwitchRow:(UIButton *)sender;
 - (void)onSwitchRowToggle:(UISwitch *)sw;
+- (void)onDeviceOrientationChange:(NSNotification *)n;
+- (void)applyOrientationLayout;
+- (void)layoutPanel;
+- (void)removeMask;
+- (void)closeSheets;
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
                 title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
              tapBlock:(void (^)(void))block;
@@ -1102,6 +1148,14 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     /* 音量键常开：音量+ 开始运行，音量− 停止运行 */
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
     [self volumeKeys:YES];
+
+    /* 横竖屏跟随：设备转了、且 App 的方向确实变了，再重排悬浮窗和面板 */
+    [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onDeviceOrientationChange:)
+                                                 name:UIDeviceOrientationDidChangeNotification
+                                               object:nil];
+    gLastUISize = ACScreenBounds().size;
 
     /* 看门狗：每秒把悬浮窗重新顶到最上层，防止被 App 弹窗 / 广告 / 浮层盖住 */
     [self startTopWatchdog];
@@ -1333,7 +1387,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         }
         if (scene) w = [[ACPassWindow alloc] initWithWindowScene:scene];
     }
-    if (!w) w = [[ACPassWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    if (!w) w = [[ACPassWindow alloc] initWithFrame:ACScreenBounds()];
 
     w.rootViewController = [[ACRootVC alloc] init];
     w.windowLevel = kACOverlayLevel;
@@ -1342,6 +1396,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     w.hidden = NO;
 
     self.window = w;
+    gLastUISize = ACScreenBounds().size;
     return YES;
 }
 
@@ -1350,7 +1405,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)buildBall
 {
     UIView *root = self.window.rootViewController.view;
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     UIPanGestureRecognizer *pan;
     UITapGestureRecognizer *tap;
 
@@ -1405,7 +1460,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 {
     CGPoint d = [g translationInView:self.window];
     CGRect f = _ball.frame;
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
 
     f.origin.x += d.x;
     f.origin.y += d.y;
@@ -2454,7 +2509,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)buildPanel
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGFloat w, h;
     UIButton *setBtn;
     UIView *grid, *shade, *closeRing;
@@ -2732,6 +2787,63 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self applyPanelGeometry];
 }
 
+/* 设备转动了，等系统把方向定下来再排一次 */
+- (void)onDeviceOrientationChange:(NSNotification *)n
+{
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(applyOrientationLayout)
+                                               object:nil];
+    [self performSelector:@selector(applyOrientationLayout) withObject:nil afterDelay:0.25];
+}
+
+/* 跟随 App 的方向：横屏 App 就横屏排，竖屏 App 就竖屏排。
+   判断依据是场景（scene）的界面方向，App 锁了竖屏时这里永远返回竖屏，等于自动跟随 */
+- (void)applyOrientationLayout
+{
+    CGRect nb = ACScreenBounds();
+    CGPoint ratio = CGPointMake(0.5, 0.5);
+    CGRect ob;
+
+    if (!self.window) return;
+
+    if (gLastUISize.width < 1.0 || gLastUISize.height < 1.0) gLastUISize = nb.size;
+    if (CGSizeEqualToSize(nb.size, gLastUISize)) return;      /* 方向没变，不动 */
+
+    ob = CGRectMake(0, 0, gLastUISize.width, gLastUISize.height);
+    if (_ball && ob.size.width > 1.0 && ob.size.height > 1.0) {
+        ratio = CGPointMake(_ball.center.x / ob.size.width,
+                            _ball.center.y / ob.size.height);
+    }
+
+    /* 窗口和根视图先换成新尺寸，后面所有控件都按新坐标系摆 */
+    self.window.frame = nb;
+    if (self.window.rootViewController.view) {
+        self.window.rootViewController.view.frame = nb;
+    }
+
+    /* 弹层、框选、点击位置这些临时 UI 在旧坐标里，直接收掉，避免歪着 */
+    [self closeSheets];
+    if (_mask || _pickCard || _tapCard) [self removeMask];
+
+    if (_ball) {
+        CGRect f = _ball.frame;
+
+        f.origin.x = ratio.x * nb.size.width - f.size.width / 2.0;
+        f.origin.y = ratio.y * nb.size.height - f.size.height / 2.0;
+        if (f.origin.x < 0) f.origin.x = 0;
+        if (f.origin.y < 24) f.origin.y = 24;
+        if (CGRectGetMaxX(f) > nb.size.width) f.origin.x = nb.size.width - f.size.width - 2;
+        if (CGRectGetMaxY(f) > nb.size.height - 24) f.origin.y = nb.size.height - 24 - f.size.height;
+        _ball.frame = f;
+    }
+
+    /* 面板中心是按绝对坐标存的，换方向后清掉让它按新屏居中，别跑到屏幕外 */
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"AC_panel_center"];
+    [self layoutPanel];
+
+    gLastUISize = nb.size;
+}
+
 /* 只重排内部控件，不动缩放和位置（拖动改尺寸时用） */
 - (void)layoutPanelContent
 {
@@ -2826,7 +2938,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     UIView *card;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self sheetCard:@"按键位置" height:322];
 
     y = 52;
@@ -2864,7 +2976,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 /* 当前面板尺寸下允许的最大缩放：保证缩放后面板不超出屏幕 */
 - (CGFloat)maxScaleForBounds
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGSize bs = _panel.bounds.size;
     CGFloat limW = sb.size.width - 16.0;
     CGFloat limH = sb.size.height - 80.0;
@@ -2878,7 +2990,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (CGPoint)clampPanelCenter:(CGPoint)c
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGSize sz = _panel.bounds.size;
     CGFloat hw = sz.width * _panelScale / 2.0;
     CGFloat hh = sz.height * _panelScale / 2.0;
@@ -2899,7 +3011,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)applyPanelGeometry
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     double saved = [ud doubleForKey:@"AC_panel_scale"];
     NSString *c = [ud stringForKey:@"AC_panel_center"];
@@ -2950,8 +3062,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panelScale = 0.70;
     _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
     [self layoutPanelContent];
-    _panel.center = [self clampPanelCenter:CGPointMake(CGRectGetMidX([UIScreen mainScreen].bounds),
-                                                      CGRectGetMidY([UIScreen mainScreen].bounds))];
+    _panel.center = [self clampPanelCenter:CGPointMake(CGRectGetMidX(ACScreenBounds()),
+                                                      CGRectGetMidY(ACScreenBounds()))];
     [self refreshList];
     [self setHUD:@"面板已恢复默认大小和位置"];
 }
@@ -2996,7 +3108,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 /* 拖右边缘 / 下边缘 / 右下角改面板宽高 */
 - (void)onPanelResize:(UIPanGestureRecognizer *)g
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     NSInteger mode = [objc_getAssociatedObject(g.view, "hmode") integerValue];
     CGPoint t = [g translationInView:_panel.superview];
     CGFloat base = (_panelScale > 0.1 ? _panelScale : 1.0);
@@ -3080,7 +3192,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)showBadgeDurInfo:(NSArray *)info
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGSize fit;
     CGFloat w;
     NSString *text = (info.count > 0) ? info[0] : @"";
@@ -3920,7 +4032,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     double dur = dn ? [dn doubleValue] : 2.0;
 
     _editingStep = step;
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self sheetCard:@"提示" height:232];
 
     y = 52;
@@ -4161,7 +4273,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (UIView *)openEditor:(NSString *)title height:(CGFloat)h
 {
     UIView *root = self.window.rootViewController.view;
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     UIView *dim;
     UIView *card;
     UILabel *t;
@@ -5319,7 +5431,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 /* 弹层默认位置：连点器面板中心；面板关着时退回屏幕中心，并夹在屏幕内 */
 - (CGPoint)sheetCenterForSize:(CGSize)sz
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGPoint c = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
 
     /* 有主面板时，居中到面板「真实可见区域」的中间（考虑拖动与缩放） */
@@ -5342,7 +5454,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height
 {
     UIView *root = self.window.rootViewController.view;
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     UIView *dim;
     UIView *card;
     UILabel *t;
@@ -5406,7 +5518,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     UIView *strip = g.view;
     UIView *card = objc_getAssociatedObject(strip, "card");
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGFloat sc;
     CGPoint t;
 
@@ -5800,7 +5912,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     CAGradientLayer *g;
     CGFloat w, y, iw, ch;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self sheetCard:@"设置" height:368];
     iw = w - 24;
 
@@ -5904,7 +6016,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     UIButton *b;
     CGFloat w, qw;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self sheetCard:@"打赏作者" height:436];
 
     t = [self label:@"感谢支持-扫码随意打赏"
@@ -6235,7 +6347,7 @@ completionHandler:^(BOOL ok) {
     @"6  「•••」导出 / 导入加密配置\n"
     @"7  面板可拖动、双指缩放，长按卡片排序";
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self sheetCard:@"使用说明" height:252];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
@@ -6330,7 +6442,7 @@ completionHandler:^(BOOL ok) {
     UIView *card;
     CGFloat w, iw;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 56, 264);
     iw = w - 24;
 
     card = [self sheetCard:(gEditTargetName.length > 0
@@ -6516,13 +6628,13 @@ completionHandler:^(BOOL ok) {
     UILabel *sec;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 96, 242);
+    w = MIN(ACScreenBounds().size.width - 96, 242);
     card = [self sheetCard:@"配置管理" height:278];
 
     /* sheetCard 自己按 264 建卡，这里统一压到 w，并把卡重新居中 */
     {
         CGRect cf = card.frame;
-        CGRect sb = [UIScreen mainScreen].bounds;
+        CGRect sb = ACScreenBounds();
 
         cf.size.width = w;
         card.frame = cf;
@@ -6715,11 +6827,11 @@ completionHandler:^(BOOL ok) {
         items = [items subarrayWithRange:NSMakeRange(0, 5)];
     }
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 56, 264);
     hh = 52 + (manage ? 64 : 0) + 64 + items.count * 64 + 62;
     if (items.count == 0) hh += 44;
-    if (hh > [UIScreen mainScreen].bounds.size.height - 60) {
-        hh = [UIScreen mainScreen].bounds.size.height - 60;
+    if (hh > ACScreenBounds().size.height - 60) {
+        hh = ACScreenBounds().size.height - 60;
     }
 
     card = [self sheetCard:(manage ? @"配置管理" : @"导入配置") height:hh];
@@ -6860,7 +6972,7 @@ completionHandler:^(BOOL ok) {
 - (void)makeMask
 {
     UIWindow *win = self.window;
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     UIView *root = win.rootViewController.view;
     UILabel *hint;
 
@@ -6964,7 +7076,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)buildTapCard
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     UIView *root = self.window.rootViewController.view;
     CGFloat w = MIN(sb.size.width - 40, 266);
     CGFloat h = 244;
@@ -6988,15 +7100,16 @@ completionHandler:^(BOOL ok) {
     _tapCard.layer.shadowOffset = CGSizeMake(0, 14);
     [root addSubview:_tapCard];
 
+    /* 标题和副标题都水平居中，上下也压到同一个视觉中线 */
     t = [self label:@"点击位置" size:16 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentLeft;
-    t.frame = CGRectMake(20, 12, w - 40, 22);
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(20, 11, w - 40, 22);
     [_tapCard addSubview:t];
 
     hint = [self label:@"点方向键微调，蓝圈就是实际落点" size:10.5
                 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-    hint.textAlignment = NSTextAlignmentLeft;
-    hint.frame = CGRectMake(20, 36, w - 40, 14);
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.frame = CGRectMake(20, 35, w - 40, 14);
     [_tapCard addSubview:hint];
 
     _tapPos = [self label:[NSString stringWithFormat:@"(%.0f, %.0f)", _tapPoint.x, _tapPoint.y]
@@ -7041,7 +7154,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)nudgeTap:(UIButton *)btn
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGPoint p = _tapPoint;
     double d = (_tapStep <= 0) ? 1.0 : _tapStep;
     NSInteger tag = btn.tag;
@@ -7211,7 +7324,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGPoint p = [g locationInView:_mask];
     CGFloat grab = 26.0;
     CGRect r;
@@ -7336,7 +7449,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)beginAdjustRect:(CGRect)r
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
 
     if (r.size.width < 8 || r.size.height < 8) {
         UILabel *h = (UILabel *)[_mask viewWithTag:999];
@@ -7370,7 +7483,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)buildPickCard
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     UIView *root = self.window.rootViewController.view;
     CGFloat w = MIN(sb.size.width - 40, 268);
     CGFloat h = 346;
@@ -7398,15 +7511,16 @@ completionHandler:^(BOOL ok) {
     _pickCard = card;
     [root addSubview:card];
 
+    /* 标题和副标题都水平居中，跟「点击位置」那块保持同一套对齐 */
     t = [self label:@"搜索区域" size:16 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentLeft;
-    t.frame = CGRectMake(20, 12, w - 40, 22);
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(20, 11, w - 40, 22);
     [card addSubview:t];
 
     hint = [self label:@"点方向键微调，拖标题可移窗、双指可缩放"
                  size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-    hint.textAlignment = NSTextAlignmentLeft;
-    hint.frame = CGRectMake(20, 36, w - 40, 14);
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.frame = CGRectMake(20, 35, w - 40, 14);
     [card addSubview:hint];
 
     [self enableDragResize:card stripHeight:54.0];
@@ -7470,7 +7584,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)refreshPickPreview
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGFloat s = ACScreenScale();
     CGRect px;
     CGImageRef cg;
@@ -7499,7 +7613,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)nudgePick:(UIButton *)b
 {
-    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect sb = ACScreenBounds();
     CGRect r = _pickRect;
     CGFloat step = 2.0;
 
