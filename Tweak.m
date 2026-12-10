@@ -196,8 +196,6 @@ static CGRect ACOverlayVisibleRect(UIWindow *win)
    原理：把一个 isSecureTextEntry 的隐藏输入框塞进窗口，系统会把含它的整棵图层
    当作"安全内容"，录屏 / 截图时这块直接黑掉。开和关只增删这一个输入框 */
 static BOOL gScreenGuard = NO;
-/* 悬浮球「隐身」：长按球切过去，透明度降到几乎看不见，方便自己截图 */
-static BOOL gBallGhost = NO;
 
 static void ACGuardAddToWindow(UIWindow *w)
 {
@@ -1104,8 +1102,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)onToggleFold:(UIButton *)b;
 - (void)onScreenCaptureChanged:(NSNotification *)n;
 - (void)syncBallAppearance;
-- (void)onBallTap:(UITapGestureRecognizer *)g;
-- (void)onBallLongPress:(UILongPressGestureRecognizer *)g;
+- (void)guardHideForShot;
 - (void)onUserDidScreenshot:(NSNotification *)n;
 - (void)restoreBallAlpha;
 - (void)layoutPanel;
@@ -1506,8 +1503,23 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 
     if (@available(iOS 11.0, *)) cap = [UIScreen mainScreen].isCaptured;
 
-    if (gScreenGuard && cap) _ball.alpha = 0.0;
-    else _ball.alpha = (gBallGhost ? 0.07 : 1.0);
+    _ball.alpha = (gScreenGuard && cap) ? 0.0 : 1.0;
+}
+
+/* 截图是「电源键 + 音量+」一起按：音量键一响就抢先藏球，
+   等系统真正去抓画面的那一下，球已经不在层上了 */
+- (void)guardHideForShot
+{
+    if (!gScreenGuard || !_ball) return;
+
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(restoreBallAlpha)
+                                               object:nil];
+
+    if (_ball.alpha < 0.02) return;   /* 已经在藏，续个时间就行 */
+
+    _ball.alpha = 0.0;
+    [self performSelector:@selector(restoreBallAlpha) withObject:nil afterDelay:1.2];
 }
 
 /* 系统截图之后会发这个通知，已经拍下的那张改不了，但可以立刻把球收起来，
@@ -1620,7 +1632,6 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     CGRect sb = ACScreenBounds();
     UIPanGestureRecognizer *pan;
     UITapGestureRecognizer *tap;
-    UILongPressGestureRecognizer *lp;
 
     _ball = [[UIView alloc] initWithFrame:CGRectMake(sb.size.width - 58, sb.size.height * 0.42, 48, 48)];
     _ball.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.98];
@@ -1663,46 +1674,13 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onBallPan:)];
     [_ball addGestureRecognizer:pan];
 
-    tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onBallTap:)];
+    tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(togglePanel)];
     [_ball addGestureRecognizer:tap];
-
-    /* 长按 0.6 秒：球隐身 / 恢复，方便自己截图时不带上球 */
-    lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                       action:@selector(onBallLongPress:)];
-    lp.minimumPressDuration = 0.6;
-    lp.allowableMovement = 12;
-    [_ball addGestureRecognizer:lp];
 
     [root addSubview:_ball];
 }
 
 /* 点球：隐身状态下先恢复，正常状态打开 / 收起面板 */
-- (void)onBallTap:(UITapGestureRecognizer *)g
-{
-    if (gBallGhost) {
-        gBallGhost = NO;
-        [self syncBallAppearance];
-        [self setHUD:@"已恢复显示"];
-        return;
-    }
-
-    [self togglePanel];
-}
-
-- (void)onBallLongPress:(UILongPressGestureRecognizer *)g
-{
-    if (g.state != UIGestureRecognizerStateBegan) return;
-
-    gBallGhost = !gBallGhost;
-    [self syncBallAppearance];
-
-    UIImpactFeedbackGenerator *hb =
-        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-    [hb impactOccurred];
-
-    [self setHUD:(gBallGhost ? @"已隐身，点一下球恢复" : @"已恢复显示")];
-}
-
 /* 识图行右侧的收起 / 展开 */
 - (void)onToggleFold:(UIButton *)b
 {
@@ -8151,6 +8129,17 @@ completionHandler:^(BOOL ok) {
     NSNumber *vol;
     CGFloat v;
 
+    /* 截图 = 电源键 + 音量+ 一起按。音量键一响就先把球藏掉，
+       不管快捷键开没开，等系统真去抓画面时球已经不在层上了 */
+    if (gScreenGuard) {
+        NSString *why = [ui objectForKey:@"AVSystemController_AudioVolumeChangeReasonNotificationParameter"];
+
+        if (![why isKindOfClass:[NSString class]] ||
+            [why isEqualToString:@"ExplicitVolumeChange"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self guardHideForShot]; });
+        }
+    }
+
     if (![self volKeysOn]) return;
     if (_volSelfSet) return;              /* 自己刚拉过音量，忽略这次回调 */
 
@@ -8268,6 +8257,10 @@ completionHandler:^(BOOL ok) {
     if (_volSelfSet) {
         _volLast = v;
         return;
+    }
+
+    if (gScreenGuard) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self guardHideForShot]; });
     }
 
     if (v > _volLast + 0.001) {
