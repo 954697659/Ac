@@ -5721,59 +5721,168 @@ static void ACPhotoRequest(NSInteger level, void (^done)(BOOL ok))
     });
 }
 
-static void ACSaveToAlbum(UIImage *img)
+
+/* 宿主 App 的 Info.plist 有没有相册用途声明：1 = 写了「添加到相册」，2 = 只写了读写，0 = 都没写
+   没写的话任何直写相册的调用都会被系统直接杀掉，连权限弹窗都不会出现 */
+static NSInteger ACRewardPhotoKeyLevel(void)
 {
+    if ([[[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"]
+         isKindOfClass:[NSString class]]) return 1;
+    if ([[[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPhotoLibraryUsageDescription"]
+         isKindOfClass:[NSString class]]) return 2;
+    return 0;
+}
+
+/* 真正写相册：走 PhotoKit 的 createRequest，成功/失败都有回调，
+   失败原因能回显（UIImageWriteToSavedPhotosAlbum 静默失败，什么都不知道） */
+static void ACSaveToAlbumReport(UIImage *img, void (^done)(BOOL ok, NSString *msg))
+{
+    Class libCls, reqCls;
+    id pl, creation;
+    NSData *data;
+    SEL addSel;
+    void (*addFn)(id, SEL, NSInteger, NSData *, id);
+    void (^change)(void);
+    void (^finish)(BOOL, NSError *);
+
+    if (!img) { if (done) done(NO, @"图还没好"); return; }
+
+    data = UIImageJPEGRepresentation(img, 0.95);
+    if (data.length == 0) { if (done) done(NO, @"图片编码失败"); return; }
+
+    if (!NSClassFromString(@"PHPhotoLibrary")) {
+        dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_LAZY);
+    }
+    libCls = NSClassFromString(@"PHPhotoLibrary");
+    reqCls = NSClassFromString(@"PHAssetCreationRequest");
+
+    if (!libCls || !reqCls) {
+        UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+        if (done) done(YES, nil);
+        return;
+    }
+
+    pl = [libCls performSelector:NSSelectorFromString(@"sharedPhotoLibrary")];
+    creation = [reqCls performSelector:NSSelectorFromString(@"creationRequestForAsset")];
+    addSel = NSSelectorFromString(@"addResourceWithType:data:options:");
+
+    if (!pl || !creation || ![creation respondsToSelector:addSel]) {
+        UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+        if (done) done(YES, nil);
+        return;
+    }
+
+    addFn = (void (*)(id, SEL, NSInteger, NSData *, id))[creation methodForSelector:addSel];
+    if (!addFn) {
+        UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+        if (done) done(YES, nil);
+        return;
+    }
+
+    change = ^{ addFn(creation, addSel, 1, data, nil); };   /* 1 = PHAssetResourceTypePhoto */
+    finish = ^(BOOL ok, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!done) return;
+            done(ok, ok ? nil : (err.localizedDescription.length ? err.localizedDescription : @"系统拒绝写入"));
+        });
+    };
+
+    @try {
+        [pl performSelector:NSSelectorFromString(@"performChanges:completionHandler:")
+                 withObject:change withObject:finish];
+    } @catch (NSException *e) {
+        UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+        if (done) done(YES, nil);
+    }
+}
+
+/* 存不进相册时的兜底：弹系统分享面板（微信 / 存到「文件」/ 拷贝），这条路不需要相册权限 */
+- (void)shareRewardQR:(UIImage *)img
+{
+    UIActivityViewController *av;
+    UIViewController *host;
+
     if (!img) return;
-    UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+
+    av = [[UIActivityViewController alloc] initWithActivityItems:@[img] applicationActivities:nil];
+    /* 屏蔽「存储图像」：它照样要相册权限，没权限时点它会闪退 */
+    av.excludedActivityTypes = @[@"com.apple.UIKit.activity.SaveToCameraRoll"];
+
+    host = self.window.rootViewController;
+    if (host) host = [self topVC:host];
+    if (!host) {
+        [self setHUD:@"拿不到窗口，图已复制到剪贴板"];
+        return;
+    }
+
+    @try {
+        [host presentViewController:av animated:YES completion:nil];
+    } @catch (NSException *e) {
+        [self setHUD:@"分享面板打不开，图已复制到剪贴板"];
+    }
 }
 
 - (void)onSaveRewardQR
 {
-    NSString *addKey, *roKey;
+    UIImage *img = ACRewardQRImage();
     NSInteger level, st;
+    __weak typeof(self) weakSelf = self;
 
-    if (!gRewardQR) {
-        [self setHUD:@"收款码还没加载好，稍等一下"];
+    if (!img) {
+        [self setHUD:@"收款码还没准备好"];
         return;
     }
 
-    /* 宿主 App 的 Info.plist 没写相册用途说明的话，直接写相册会被系统判违规闪退 */
-    addKey = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
-    roKey = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPhotoLibraryUsageDescription"];
-    if (![addKey isKindOfClass:[NSString class]] && ![roKey isKindOfClass:[NSString class]]) {
-        [UIPasteboard generalPasteboard].image = gRewardQR;
-        [self setHUD:@"这个 App 没有相册权限声明，已复制到剪贴板"];
+    level = ACRewardPhotoKeyLevel();
+
+    if (level == 0) {
+        /* App 没写相册用途声明：系统会直接杀掉进程，权限弹窗都不会出现，只能走分享 */
+        [UIPasteboard generalPasteboard].image = img;
+        [self setHUD:@"这个 App 没声明相册权限，已改为分享"];
+        [self shareRewardQR:img];
         return;
     }
 
-    level = [addKey isKindOfClass:[NSString class]] ? 1 : 2;
     st = ACPhotoStatus(level);
 
     if (st == 3 || st == 4) {
-        ACSaveToAlbum(gRewardQR);
-        [self setHUD:@"已保存到相册"];
-        return;
-    }
-
-    if (st == 0) {
-        /* 还没问过：弹系统授权，允许了才写，避免静默失败 */
-        [self setHUD:@"正在申请相册权限…"];
-
-        ACPhotoRequest(level, ^(BOOL ok) {
+        [self setHUD:@"正在写入相册…"];
+        ACSaveToAlbumReport(img, ^(BOOL ok, NSString *msg) {
             if (ok) {
-                ACSaveToAlbum(gRewardQR);
-                [self setHUD:@"已保存到相册"];
+                [weakSelf setHUD:@"已保存到相册"];
             } else {
-                [UIPasteboard generalPasteboard].image = gRewardQR;
-                [self setHUD:@"没给相册权限，已复制到剪贴板"];
+                [UIPasteboard generalPasteboard].image = img;
+                [weakSelf setHUD:[NSString stringWithFormat:@"存相册失败：%@（已复制）", msg ?: @"未知原因"]];
             }
         });
         return;
     }
 
-    /* 明确被拒：给出去哪儿开权限，同时复制兜底 */
-    [UIPasteboard generalPasteboard].image = gRewardQR;
-    [self setHUD:@"相册权限被关闭：设置→隐私→照片 打开后再试（已复制）"];
+    if (st == 0) {
+        [self setHUD:@"申请相册权限…"];
+        ACPhotoRequest(level, ^(BOOL granted) {
+            if (!granted) {
+                [UIPasteboard generalPasteboard].image = img;
+                [weakSelf setHUD:@"没给相册权限，已复制图片"];
+                [weakSelf shareRewardQR:img];
+                return;
+            }
+
+            ACSaveToAlbumReport(img, ^(BOOL ok, NSString *msg) {
+                if (ok) {
+                    [weakSelf setHUD:@"已保存到相册"];
+                } else {
+                    [UIPasteboard generalPasteboard].image = img;
+                    [weakSelf setHUD:[NSString stringWithFormat:@"存相册失败：%@（已复制）", msg ?: @"未知原因"]];
+                }
+            });
+        });
+        return;
+    }
+
+    [UIPasteboard generalPasteboard].image = img;
+    [self setHUD:@"相册权限被关了：设置→隐私→照片（图已复制）"];
+    [self shareRewardQR:img];
 }
 
 /* 用 Vision 把收款码里的链接解出来（wxp:// 或 https://qr.alipay.com/...） */
@@ -5893,7 +6002,7 @@ completionHandler:^(BOOL ok) {
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
-/* 添加动作里的小格子：宽 116 / 高 54，两列两行，比原来四行竖排省一半高度 */
+/* 添加动作里的整条行：宽满 / 高 56，标题左对齐、副标题下一行 */
 - (void)actionTile:(UIView *)card rect:(CGRect)f
              title:(NSString *)t sub:(NSString *)sub
              color:(UIColor *)c block:(void (^)(void))b
@@ -5924,38 +6033,65 @@ completionHandler:^(BOOL ok) {
     [card addSubview:btn];
 }
 
+- (void)actionRow:(UIView *)card rect:(CGRect)f
+            title:(NSString *)t sub:(NSString *)sub
+            color:(UIColor *)c block:(void (^)(void))b
+{
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    UILabel *l1, *l2;
+
+    btn.frame = f;
+    btn.backgroundColor = c;
+    btn.layer.cornerRadius = 13;
+    btn.layer.borderWidth = 1.0;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [btn addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    if (b) objc_setAssociatedObject(btn, "blk", b, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    l1 = [self label:t size:15 color:[UIColor whiteColor] bold:YES];
+    l1.frame = CGRectMake(16, 8, f.size.width - 32, 21);
+    l1.userInteractionEnabled = NO;
+    [btn addSubview:l1];
+
+    l2 = [self label:sub size:10 color:[UIColor colorWithWhite:1.0 alpha:0.76] bold:NO];
+    l2.frame = CGRectMake(16, 30, f.size.width - 32, 15);
+    l2.userInteractionEnabled = NO;
+    [btn addSubview:l2];
+
+    [card addSubview:btn];
+}
+
 - (void)onAddAction
 {
     UIView *card;
-    CGFloat w, iw, tw;
+    CGFloat w, iw;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
     iw = w - 24;
-    tw = (iw - 8) / 2;
 
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
-                    height:178];
+                    height:320];
     [self sheetCloseBtn:card];
 
-    [self actionTile:card rect:CGRectMake(12, 50, tw, 54)
-               title:@"识图" sub:@"框选图案识别"
-               color:[ACPurple() colorWithAlphaComponent:0.85] block:^{ [self addFind]; }];
+    [self actionRow:card rect:CGRectMake(12, 50, iw, 56)
+              title:@"识图" sub:@"框选图案识别"
+              color:[ACPurple() colorWithAlphaComponent:0.85] block:^{ [self addFind]; }];
 
-    [self actionTile:card rect:CGRectMake(12 + tw + 8, 50, tw, 54)
-               title:@"点击" sub:@"点一下记坐标"
-               color:[ACBlue() colorWithAlphaComponent:0.85] block:^{ [self addTap]; }];
+    [self actionRow:card rect:CGRectMake(12, 112, iw, 56)
+              title:@"点击" sub:@"点一下记坐标"
+              color:[ACBlue() colorWithAlphaComponent:0.85] block:^{ [self addTap]; }];
 
-    [self actionTile:card rect:CGRectMake(12, 112, tw, 54)
-               title:@"提示" sub:@"顶部显示文字"
-               color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
-               block:^{ [self addText]; }];
+    [self actionRow:card rect:CGRectMake(12, 174, iw, 56)
+              title:@"提示" sub:@"顶部显示文字"
+              color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
+              block:^{ [self addText]; }];
 
-    [self actionTile:card rect:CGRectMake(12 + tw + 8, 112, tw, 54)
-               title:@"等待" sub:@"暂停 N 秒"
-               color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
-               block:^{ [self addWait]; }];
+    [self actionRow:card rect:CGRectMake(12, 236, iw, 56)
+              title:@"等待" sub:@"暂停 N 秒"
+              color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
+              block:^{ [self addWait]; }];
 }
 
 - (void)refreshDeleteButton
