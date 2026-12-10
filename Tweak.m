@@ -9110,6 +9110,26 @@ static NSString *ACAuthDeviceID(void)
     });
 }
 
+/* 断网兜底：只认后台下发过、且还没到期的卡密，到期就必须联网 */
+- (BOOL)offlinePassIfValid
+{
+    double exp = [[NSUserDefaults standardUserDefaults] doubleForKey:@"AC_card_exp"];
+
+    if (!_cardCode.length || exp <= [[NSDate date] timeIntervalSince1970]) return NO;
+
+    _passed = YES;
+    _busy = NO;
+
+    [self closeGate];
+
+    if (self.onPass) self.onPass();
+    if (gUI) [gUI setHUD:@"离线模式：本地卡密未过期"];
+
+    [self startHeartbeat:60.0];
+
+    return YES;
+}
+
 - (void)closeGate
 {
     [_field resignFirstResponder];
