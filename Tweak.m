@@ -972,7 +972,7 @@ static NSTimer *gTopWatchdogTimer = nil;
 static BOOL gBlockBrowserJump = NO;
 
 /* 广告加速跳过 */
-static BOOL gAdAccel = YES;
+static BOOL gAdAccel = NO;
 static float gAdRateMul = 3.0f;   /* 广告倍速，可在设置里拖动滑块调 1.0 ~ 8.0 */
 static CFAbsoluteTime gAdWindowUntil = 0;   /* 广告窗口内才提速，不误伤正常视频 */
 static NSInteger gAdSkipped = 0;
@@ -1069,6 +1069,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 @property (nonatomic, strong) UIWindow *window;
 - (void)setup;
 - (void)lockDown;
+- (void)loadSafetyDefaults;
 - (void)reattachOverlay;
 - (void)openWeChatScan;
 - (void)stopTopWatchdog;
@@ -1188,6 +1189,31 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     return s;
 }
 
+/* 广告加速 / 长按隐藏 / 拦截跳转：这三个对新用户太激进，默认全关。
+   必须在建设置面板之前跑，否则开关显示和实际状态对不上 */
+- (void)loadSafetyDefaults
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+    gBlockBrowserJump = [ud objectForKey:@"AC_block_url"] ? [ud boolForKey:@"AC_block_url"] : NO;
+    gScreenGuard      = [ud objectForKey:@"AC_guard"]     ? [ud boolForKey:@"AC_guard"]     : NO;
+    gAdAccel          = [ud objectForKey:@"AC_ad_accel"]  ? [ud boolForKey:@"AC_ad_accel"]  : NO;
+
+    /* 老版本默认是开的，升级上来一次性压回关闭，之后各按各的记忆走 */
+    if (![ud boolForKey:@"AC_fresh_off_v1"]) {
+        gBlockBrowserJump = NO;
+        gScreenGuard = NO;
+        gAdAccel = NO;
+
+        [ud setBool:YES forKey:@"AC_fresh_off_v1"];
+    }
+
+    [ud setBool:gBlockBrowserJump forKey:@"AC_block_url"];
+    [ud setBool:gScreenGuard forKey:@"AC_guard"];
+    [ud setBool:gAdAccel forKey:@"AC_ad_accel"];
+    [ud synchronize];
+}
+
 /* 卡密失效 / 后台冻结：把连点器整体停掉收起来，游戏本身不受影响 */
 - (void)lockDown
 {
@@ -1205,6 +1231,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     if (![self buildWindow]) return;
 
     gUI = self;
+    [self loadSafetyDefaults];
     ACLoadScript();
 
     {
@@ -1241,9 +1268,9 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         _panel.alpha = 1.0;
         [self refreshList];
     }
-    /* 拦截浏览器跳转：默认开，可在设置里关掉 */
+    /* 拦截浏览器跳转：默认关，需要的人在设置里自己开 */
     gBlockBrowserJump = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_block_url"]
-        ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_block_url"] : YES;
+        ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_block_url"] : NO;
     [[NSUserDefaults standardUserDefaults] setBool:gBlockBrowserJump forKey:@"AC_block_url"];
     ACInstallURLBlock();
 
@@ -1252,10 +1279,23 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_guard"] : NO;
     [[NSUserDefaults standardUserDefaults] setBool:gScreenGuard forKey:@"AC_guard"];
 
-    /* 广告加速跳过：默认开，可在设置里关掉 */
+    /* 广告加速跳过：默认关，需要的人在设置里自己开 */
     gAdAccel = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_ad_accel"]
-        ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_ad_accel"] : YES;
+        ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_ad_accel"] : NO;
     [[NSUserDefaults standardUserDefaults] setBool:gAdAccel forKey:@"AC_ad_accel"];
+
+    /* 老用户升级：这三项之前是默认开的，一次性压回关闭，之后各自记忆 */
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"AC_fresh_off_v1"]) {
+        gBlockBrowserJump = NO;
+        gScreenGuard = NO;
+        gAdAccel = NO;
+
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"AC_block_url"];
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"AC_guard"];
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"AC_ad_accel"];
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_fresh_off_v1"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
 
     /* 广告倍速，默认 3 倍；没存过就写进去 */
     gAdRateMul = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_ad_rate"]
