@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"7.7";
+static NSString * const kACVersion     = @"8.0";
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -1076,8 +1076,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     UIVisualEffectView *blur;
     int i;
 
-    w = MIN(sb.size.width - 24, 400);
-    h = MIN(sb.size.height * 0.74, 640);
+    w = 500;
+    h = 500;
 
     /* 手动拖过边改尺寸就沿用上次的宽高 */
     {
@@ -1483,7 +1483,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     NSString *c = [ud stringForKey:@"AC_panel_center"];
     CGPoint center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
 
-    _panelScale = (saved >= 0.25 && saved <= 1.0) ? (CGFloat)saved : 1.0;
+    _panelScale = (saved >= 0.25 && saved <= 1.0) ? (CGFloat)saved : 0.70;
     _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
 
     if ([c isKindOfClass:[NSString class]] && c.length > 2) {
@@ -1518,15 +1518,14 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [ud synchronize];
 
     {
-        CGRect sb = [UIScreen mainScreen].bounds;
         CGRect b = _panel.bounds;
 
-        b.size = CGSizeMake(MIN(sb.size.width - 24, 400), MIN(sb.size.height * 0.74, 640));
+        b.size = CGSizeMake(500, 500);
         _panel.bounds = b;
     }
 
-    _panelScale = 1.0;
-    _panel.transform = CGAffineTransformIdentity;
+    _panelScale = 0.70;
+    _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
     [self layoutPanelContent];
     _panel.center = [self clampPanelCenter:CGPointMake(CGRectGetMidX([UIScreen mainScreen].bounds),
                                                       CGRectGetMidY([UIScreen mainScreen].bounds))];
@@ -3107,21 +3106,25 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 - (void)editTap:(NSMutableDictionary *)step
 {
     UIView *card;
-    CGFloat w, iw;
+    CGFloat w, iw, colW, cx2;
     UILabel *cap;
     UILabel *val;
     UILabel *pos;
     UIButton *b;
     double dur;
+    NSInteger times;
 
     _editingStep = step;
 
-    card = [self openEditor:@"点击动作" height:368];
+    card = [self openEditor:@"点击动作" height:300];
     w = card.frame.size.width;
     iw = w - 36;
+    colW = (iw - 10) / 2.0;
+    cx2 = 18 + colW + 10;
 
     dur = [step[@"dur"] doubleValue];
     if (dur <= 0) dur = 30;
+    times = MAX(1, [step[@"times"] integerValue]);
 
     /* 备注 */
     {
@@ -3133,8 +3136,6 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         nb.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
         [nb setTitle:(([n isKindOfClass:[NSString class]] && n.length > 0) ? n : @"备注（点这里填写）")
             forState:UIControlStateNormal];
-        nb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        nb.titleEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 0);
         [card addSubview:nb];
     }
 
@@ -3145,16 +3146,15 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     pos.frame = CGRectMake(18, 96, iw, 14);
     [card addSubview:pos];
 
-    /* 按下时长 */
-    cap = [self label:@"按下时长 · 点右上数值可改" size:11.5
-                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, 120, w - 150, 16);
+    /* 两栏：按下时长 / 执行次数（数值可点，改自定义）*/
+    cap = [self label:@"按下时长" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, 118, 62, 16);
     [card addSubview:cap];
 
     val = [self label:[NSString stringWithFormat:@"%.0f ms", dur]
-                 size:12.5 color:ACCyan() bold:YES];
+                size:12.5 color:ACCyan() bold:YES];
     val.textAlignment = NSTextAlignmentRight;
-    val.frame = CGRectMake(w - 130, 119, 112, 17);
+    val.frame = CGRectMake(18 + 60, 116, colW - 60, 18);
     val.userInteractionEnabled = YES;
     {
         UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -3163,27 +3163,14 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     }
     [card addSubview:val];
 
-    {
-        b = [self mini:@"30ms" action:@selector(onTapDurPreset:)];
-        b.tag = 30;
-        b.frame = CGRectMake((w - 120) / 2.0, 142, 120, 32);
-        if ((NSInteger)dur == 30) {
-            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
-        }
-        [card addSubview:b];
-    }
-
-    /* 执行次数 */
-    cap = [self label:@"执行次数 · 点右上数值可改" size:11.5
-                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, 186, w - 150, 16);
+    cap = [self label:@"执行次数" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(cx2, 118, 62, 16);
     [card addSubview:cap];
 
-    val = [self label:[NSString stringWithFormat:@"%ld 次",
-                       (long)MAX(1, [step[@"times"] integerValue])]
-                 size:12.5 color:ACCyan() bold:YES];
+    val = [self label:[NSString stringWithFormat:@"%ld 次", (long)times]
+                size:12.5 color:ACCyan() bold:YES];
     val.textAlignment = NSTextAlignmentRight;
-    val.frame = CGRectMake(w - 130, 185, 112, 17);
+    val.frame = CGRectMake(cx2 + 60, 116, colW - 60, 18);
     val.userInteractionEnabled = YES;
     {
         UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -3192,24 +3179,34 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     }
     [card addSubview:val];
 
-    {
-        NSInteger times = MAX(1, [step[@"times"] integerValue]);
-
-        b = [self mini:@"1 次" action:@selector(onTapTimesPreset:)];
-        b.tag = 1;
-        b.frame = CGRectMake((w - 120) / 2.0, 208, 120, 32);
-        if (times == 1) {
-            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
-        }
-        [card addSubview:b];
+    b = [self mini:@"30ms" action:@selector(onTapDurPreset:)];
+    b.tag = 30;
+    b.frame = CGRectMake(18, 142, colW, 34);
+    if ((NSInteger)dur == 30) {
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
     }
+    [card addSubview:b];
+
+    b = [self mini:@"1 次" action:@selector(onTapTimesPreset:)];
+    b.tag = 1;
+    b.frame = CGRectMake(cx2, 142, colW, 34);
+    if (times == 1) {
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
+    }
+    [card addSubview:b];
+
+    cap = [self label:@"点上方数值可输入自定义" size:10
+                color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 182, iw, 14);
+    [card addSubview:cap];
 
     b = [self mini:@"重新取点（改坐标）" action:@selector(onTapPickAgain:)];
-    b.frame = CGRectMake(18, 256, iw, 36);
+    b.frame = CGRectMake(18, 204, iw, 36);
     [card addSubview:b];
 
     b = [self mini:@"完成" action:@selector(onDone:)];
-    b.frame = CGRectMake(18, 300, iw, 36);
+    b.frame = CGRectMake(18, 248, iw, 36);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
     [card addSubview:b];
 }
@@ -4046,33 +4043,115 @@ static BOOL ACLoadConfigFile(NSString *path)
     [self refreshList];
 }
 
+/* 功能页用的彩色渐变行 */
+- (CGFloat)funcRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+             title:(NSString *)title sub:(NSString *)sub
+            symbol:(NSString *)sym color:(UIColor *)color block:(void (^)(void))block
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    CAGradientLayer *g = [CAGradientLayer layer];
+    UIImageView *icon = nil;
+    UILabel *l1, *l2, *arrow;
+    CGFloat rowH = 78.0;
+
+    b.frame = CGRectMake(12, y, w - 24, rowH);
+    b.backgroundColor = [color colorWithAlphaComponent:0.16];
+    b.layer.cornerRadius = 14;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [color colorWithAlphaComponent:0.42].CGColor;
+    b.layer.masksToBounds = YES;
+    [b addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    if (block) objc_setAssociatedObject(b, "blk", block, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    g.frame = CGRectMake(0, 0, w - 24, rowH);
+    g.colors = @[(id)[color colorWithAlphaComponent:0.30].CGColor,
+                 (id)[color colorWithAlphaComponent:0.08].CGColor];
+    g.startPoint = CGPointMake(0.5, 0.0);
+    g.endPoint = CGPointMake(0.5, 1.0);
+    [b.layer insertSublayer:g atIndex:0];
+
+    if (@available(iOS 13.0, *)) {
+        UIImage *img = [UIImage systemImageNamed:sym];
+
+        if (img) {
+            icon = [[UIImageView alloc] initWithImage:img];
+            icon.tintColor = color;
+            icon.contentMode = UIViewContentModeScaleAspectFit;
+            icon.frame = CGRectMake(16, (rowH - 24) / 2.0, 24, 24);
+            icon.userInteractionEnabled = NO;
+            [b addSubview:icon];
+        }
+    }
+
+    l1 = [self label:title size:15 color:[UIColor whiteColor] bold:YES];
+    l1.frame = CGRectMake(52, 18, w - 24 - 52 - 30, 20);
+    l1.userInteractionEnabled = NO;
+    [b addSubview:l1];
+
+    l2 = [self label:sub size:11 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    l2.frame = CGRectMake(52, 42, w - 24 - 52 - 30, 16);
+    l2.userInteractionEnabled = NO;
+    [b addSubview:l2];
+
+    arrow = [self label:@"›" size:17 color:[UIColor colorWithWhite:1.0 alpha:0.35] bold:NO];
+    arrow.textAlignment = NSTextAlignmentRight;
+    arrow.frame = CGRectMake(w - 24 - 30, 26, 18, 22);
+    arrow.userInteractionEnabled = NO;
+    [b addSubview:arrow];
+
+    [card addSubview:b];
+
+    (void)icon;
+    return y + rowH + 10;
+}
+
 - (void)onFunctions
 {
     UIView *card;
+    UILabel *sec;
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"功能" height:296];
+    card = [self sheetCard:@"功能" height:354];
 
-    y = 52;
-    y = [self sheetRow:card y:y width:w
-                 title:@"导出"
-                   sub:@"把当前脚本存成配置，可分享给别人"
-                 color:nil
-                 block:^{ [self doExport]; }];
+    {
+        UIButton *x = [UIButton buttonWithType:UIButtonTypeSystem];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"导入"
-                   sub:@"选择之前导出的配置，一键加载"
-                 color:nil
-                 block:^{ [self showConfigs:NO]; }];
+        [x setTitle:@"✕" forState:UIControlStateNormal];
+        [x setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+        x.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        x.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        x.layer.cornerRadius = 15;
+        x.frame = CGRectMake(w - 52, 12, 30, 30);
+        [x addTarget:self action:@selector(onDone:) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:x];
+    }
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"配置管理"
-                   sub:@"查看 / 切换 / 删除所有配置"
-                 color:nil
-                 block:^{ [self showConfigs:YES]; }];
+    sec = [self label:@"配置管理" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+    sec.frame = CGRectMake(20, 58, w - 40, 14);
+    [card addSubview:sec];
 
+    y = 76;
+    y = [self funcRow:card y:y width:w
+                title:@"配置管理"
+                  sub:@"查看、加载或删除已保存的配置"
+               symbol:@"folder.fill"
+                color:[UIColor colorWithRed:0.32 green:0.78 blue:0.45 alpha:1.0]
+                block:^{ [self showConfigs:YES]; }];
+
+    y = [self funcRow:card y:y width:w
+                title:@"保存当前配置"
+                  sub:@"把当前脚本存成加密配置，可分享给别人"
+               symbol:@"square.and.arrow.down.fill"
+                color:ACBlue()
+                block:^{ [self doExport]; }];
+
+    [self funcRow:card y:y width:w
+            title:@"导入配置"
+              sub:@"从文件里选 .eyac 一键载入"
+           symbol:@"square.and.arrow.up.fill"
+            color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:1.0]
+            block:^{ [self showConfigs:NO]; }];
 }
 
 #pragma mark 导出 / 导入 / 配置管理
