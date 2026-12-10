@@ -3759,9 +3759,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     y = [self sheetRow:card y:y width:w
                  title:[NSString stringWithFormat:@"显示时长 · %@", ACDurText(dur)]
-                   sub:@"到点自动隐藏，不暂停脚本"
+                   sub:@"点击直接输入秒数，0.5 ~ 600"
                  color:[UIColor colorWithWhite:1.0 alpha:0.13]
-                 block:^{ [self showTextDur:step]; }];
+                 block:^{ [self askTextDur:step]; }];
 
     [self sheetRow:card y:y + 2 width:w
              title:@"完成" sub:nil
@@ -3769,42 +3769,25 @@ static BOOL ACSetSystemVolume(CGFloat v)
              block:^{ [self closeSheets]; }];
 }
 
-- (void)showTextDur:(NSMutableDictionary *)step
+/* 点「显示时长」直接弹键盘改秒数，不再中间夹一层面板 */
+- (void)askTextDur:(NSMutableDictionary *)step
 {
-    UIView *card;
-    CGFloat w;
-    double curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
+    double curDur;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"提示显示时长" height:232];
+    if (!step) return;
 
-    /* 只留一个「当前时长」按钮，点它弹键盘输入自定义 */
-    [self sheetRow:card
-                 y:52
-             width:w
-             title:[NSString stringWithFormat:@"%@（点此输入）", ACDurText(curDur)]
-               sub:@"1 秒以下会一闪而过，最长 600 秒"
-             color:[ACCyan() colorWithAlphaComponent:0.22]
-             block:^{
-        [self askNumber:@"提示显示时长"
-                   hint:@"填秒数，0.5 ~ 600"
-                  value:[NSString stringWithFormat:@"%.1f", curDur]
-                decimal:YES minValue:0.5 maxValue:600
-                  apply:^(double v) {
-            step[@"dur"] = @(v);
-            ACSaveScript();
-            [self refreshList];
-            [self editText:step];
-        }];
+    curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
+
+    [self askNumber:@"提示显示时长"
+               hint:@"填秒数，0.5 ~ 600，到点自动隐藏"
+              value:[NSString stringWithFormat:@"%.1f", curDur]
+            decimal:YES minValue:0.5 maxValue:600
+              apply:^(double v) {
+        step[@"dur"] = @(v);
+        ACSaveScript();
+        [self refreshList];
+        [self editText:step];
     }];
-
-    [self sheetRow:card
-                 y:116
-             width:w
-             title:@"返回"
-               sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13]
-             block:^{ [self editText:step]; }];
 }
 
 /* 找 App 自己的窗口（不是我们这个悬浮窗），用来兜底接收键盘 */
