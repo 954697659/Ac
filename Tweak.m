@@ -995,6 +995,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)onSwitchRowToggle:(UISwitch *)sw;
 - (void)onDeviceOrientationChange:(NSNotification *)n;
 - (void)applyOrientationLayout;
+- (void)keepBallOnScreen;
 - (void)layoutPanel;
 - (void)removeMask;
 - (void)closeSheets;
@@ -1357,6 +1358,35 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     }
 }
 
+/* 悬浮球被摆到窗口外面（换方向、窗口尺寸突变）时每秒兜一次，绝不让它凭空消失 */
+- (void)keepBallOnScreen
+{
+    CGRect wb;
+    CGRect f;
+
+    if (!self.window || !_ball) return;
+
+    wb = self.window.bounds;
+    if (wb.size.width < 1.0 || wb.size.height < 1.0) return;
+
+    f = _ball.frame;
+    if (f.origin.x >= -1.0 && f.origin.y >= -1.0 &&
+        CGRectGetMaxX(f) <= wb.size.width + 1.0 &&
+        CGRectGetMaxY(f) <= wb.size.height + 1.0) {
+        return;      /* 在窗口内，不动 */
+    }
+
+    if (f.origin.x < 0) f.origin.x = 0;
+    if (f.origin.y < 24) f.origin.y = 24;
+    if (f.origin.x > wb.size.width - f.size.width) {
+        f.origin.x = MAX(0, wb.size.width - f.size.width - 8);
+    }
+    if (f.origin.y > wb.size.height - 24 - f.size.height) {
+        f.origin.y = MAX(24, wb.size.height - 24 - f.size.height);
+    }
+    _ball.frame = f;
+}
+
 - (void)startTopWatchdog
 {
     if (gTopWatchdogTimer) return;
@@ -1368,6 +1398,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
             [self reattachOverlay];
         } else {
             [self raiseOverlay];
+            [self keepBallOnScreen];
         }
     }];
     [[NSRunLoop mainRunLoop] addTimer:gTopWatchdogTimer forMode:NSRunLoopCommonModes];
@@ -2811,24 +2842,35 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)applyOrientationLayout
 {
     CGRect nb = ACScreenBounds();
+    CGRect wb;
     CGPoint ratio = CGPointMake(0.5, 0.5);
-    CGRect ob;
 
     if (!self.window) return;
 
     if (gLastUISize.width < 1.0 || gLastUISize.height < 1.0) gLastUISize = nb.size;
-    if (CGSizeEqualToSize(nb.size, gLastUISize)) return;      /* 方向没变，不动 */
 
-    ob = CGRectMake(0, 0, gLastUISize.width, gLastUISize.height);
-    if (_ball && ob.size.width > 1.0 && ob.size.height > 1.0) {
-        ratio = CGPointMake(_ball.center.x / ob.size.width,
-                            _ball.center.y / ob.size.height);
+    wb = self.window.bounds;
+    /* 界面尺寸和窗口尺寸都对得上，说明方向没变，不动 */
+    if (CGSizeEqualToSize(nb.size, gLastUISize) && CGSizeEqualToSize(nb.size, wb.size)) return;
+
+    if (_ball && wb.size.width > 1.0 && wb.size.height > 1.0) {
+        ratio = CGPointMake(_ball.center.x / wb.size.width,
+                            _ball.center.y / wb.size.height);
     }
 
-    /* 窗口和根视图先换成新尺寸，后面所有控件都按新坐标系摆 */
+    /* 窗口和根视图先换成新尺寸 */
     self.window.frame = nb;
     if (self.window.rootViewController.view) {
         self.window.rootViewController.view.frame = nb;
+    }
+
+    /* 关键一步：窗口要是没跟上界面尺寸（横屏回来的常见情况），悬浮球会被摆到看不见的地方。
+       这种情况直接整块重建窗口，按新尺寸重新铺一遍 */
+    if (self.window.bounds.size.width > 1.0 &&
+        !CGSizeEqualToSize(self.window.bounds.size, nb.size)) {
+        gLastUISize = nb.size;
+        [self reattachOverlay];
+        return;
     }
 
     /* 弹层、框选、点击位置这些临时 UI 在旧坐标里，直接收掉，避免歪着 */
