@@ -1101,6 +1101,8 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)snapBallToEdge:(BOOL)animated;
 - (void)onToggleFold:(UIButton *)b;
 - (void)onScreenCaptureChanged:(NSNotification *)n;
+- (void)onUserDidScreenshot:(NSNotification *)n;
+- (void)restoreBallAlpha;
 - (void)layoutPanel;
 - (void)removeMask;
 - (void)closeSheets;
@@ -1283,6 +1285,10 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onScreenCaptureChanged:)
                                                  name:UIScreenCapturedDidChangeNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onUserDidScreenshot:)
+                                                 name:UIApplicationUserDidTakeScreenshotNotification
                                                object:nil];
 
     /* 看门狗：每秒把悬浮窗重新顶到最上层，防止被 App 弹窗 / 广告 / 浮层盖住 */
@@ -1488,6 +1494,25 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     if (@available(iOS 11.0, *)) cap = [UIScreen mainScreen].isCaptured;
 
     if (_ball) _ball.alpha = (gScreenGuard && cap) ? 0.0 : 1.0;
+}
+
+/* 系统截图之后会发这个通知，已经拍下的那张改不了，但可以立刻把球收起来，
+   连着截第二张、第三张就不会带着球了 */
+- (void)onUserDidScreenshot:(NSNotification *)n
+{
+    if (!gScreenGuard || !_ball) return;
+
+    _ball.alpha = 0.0;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(restoreBallAlpha)
+                                               object:nil];
+    [self performSelector:@selector(restoreBallAlpha) withObject:nil afterDelay:3.0];
+}
+
+- (void)restoreBallAlpha
+{
+    if (_ball) _ball.alpha = 1.0;
+    [self onScreenCaptureChanged:nil];
 }
 
 - (void)keepBallOnScreen
@@ -3664,13 +3689,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         head = [self label:[self headingForStep:step] size:11.5 color:[UIColor whiteColor] bold:YES];
         head.frame = CGRectMake(37, 4,
-                                cardW - ([type isEqualToString:@"find"] ? 92 : 58), 15);
+                                cardW - ([type isEqualToString:@"find"] ? 86 : 58), 15);
         head.userInteractionEnabled = NO;
         [card addSubview:head];
 
         detail = [self label:[self detailForStep:step] size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
         detail.frame = CGRectMake(37, 19,
-                                  cardW - ([type isEqualToString:@"find"] ? 92 : 58), 12);
+                                  cardW - ([type isEqualToString:@"find"] ? 86 : 58), 12);
         detail.userInteractionEnabled = NO;
         [card addSubview:detail];
 
@@ -3687,12 +3712,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
             arrow.hidden = YES;
 
             fold.tag = 9401;
-            fold.frame = CGRectMake(cardW - 32, (cardH - 28) / 2.0, 28, 28);
-            fold.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
-            fold.layer.cornerRadius = 14;
-            fold.layer.borderWidth = 1.0;
-            fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
-            fold.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+            fold.frame = CGRectMake(cardW - 27, (cardH - 22) / 2.0, 22, 22);
+            fold.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+            fold.layer.cornerRadius = 11;
+            fold.layer.borderWidth = 0.8;
+            fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+            fold.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
             [fold setTitle:(folded ? @"▸" : @"▾") forState:UIControlStateNormal];
             [fold setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.78]
                        forState:UIControlStateNormal];
@@ -6189,7 +6214,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_guard"];
         ACApplyScreenGuard(self.window);
         [self onScreenCaptureChanged:nil];
-        [self setHUD:(sw.on ? @"防录屏已开，悬浮球不进画面" : @"防录屏已关，悬浮球会进画面")];
+        [self setHUD:(sw.on ? @"录屏时不再出现悬浮球" : @"录屏会露出悬浮球")];
         return;
     }
 
@@ -6289,7 +6314,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     /* 防录屏 / 防截屏开关 */
     y = [self switchRowC:sv y:y width:w
                   title:@"防录屏 / 防截屏"
-                    sub:@"只隐藏悬浮球，不动游戏画面"
+                    sub:@"录屏自动藏球，系统截图拦不住"
                      on:gScreenGuard rowTag:403];
 
     /* 拦截浏览器跳转开关 */
