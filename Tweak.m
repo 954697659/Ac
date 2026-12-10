@@ -5951,6 +5951,33 @@ completionHandler:^(BOOL ok) {
     }];
 }
 
+- (void)showHelp
+{
+    UIView *card;
+    UILabel *t;
+    CGFloat w;
+    NSString *txt =
+    @"1  「+」加动作：识图 / 点击 / 提示 / 等待\n"
+    @"2  识图＝截屏框住目标，命中就点它\n"
+    @"3  「如果 / 否则」＝命中、未命中各走一条\n"
+    @"4  「▶」循环跑，「−」进删除模式\n"
+    @"5  音量+ 开始、音量− 停止\n"
+    @"6  「•••」导出 / 导入加密配置\n"
+    @"7  面板可拖动、双指缩放，长按卡片排序";
+
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
+    card = [self sheetCard:@"使用说明" height:252];
+
+    t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
+    t.numberOfLines = 0;
+    t.frame = CGRectMake(18, 54, w - 36, 146);
+    [card addSubview:t];
+
+    [self sheetRow:card y:198 width:w
+             title:@"知道了" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+}
+
 /* 「更新最新版本」= 打开作者 QQ 群邀请页（外面默认拦截浏览器跳转，这里单独放行一次） */
 - (void)onCheckUpdate
 {
