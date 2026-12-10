@@ -192,56 +192,11 @@ static CGRect ACOverlayVisibleRect(UIWindow *win)
     return r;
 }
 
-/* ---------- 防录屏 / 防截屏 ----------
-   原理：把一个 isSecureTextEntry 的隐藏输入框塞进窗口，系统会把含它的整棵图层
-   当作"安全内容"，录屏 / 截图时这块直接黑掉。开和关只增删这一个输入框 */
+/* ---------- 长按隐藏悬浮球 ----------
+   开关打开后：长按球 0.6 秒把球收起来（alpha 0 + 不接触摸），
+   三指在屏幕上双击两下再叫回来。纯 UI 层动作，不碰系统接口 */
 static BOOL gScreenGuard = NO;
-
-static void ACGuardAddToWindow(UIWindow *w)
-{
-    UITextField *f;
-
-    if (!w) return;
-    if (w.rootViewController.view == nil) return;
-    if ([w viewWithTag:9311] != nil) return;      /* 已经装过 */
-
-    /* 2x2 放在左上角，颜色全透明，肉眼看不见；
-       注意不能设 alpha 或 hidden，否则这一层不参与渲染，系统就不会把它当安全内容 */
-    f = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 4, 4)];
-    f.secureTextEntry = YES;
-    f.userInteractionEnabled = NO;
-    f.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.02];   /* 留 2% 让它真去画 */
-    f.textColor = [UIColor colorWithWhite:1.0 alpha:0.02];
-    f.tintColor = [UIColor clearColor];
-    f.font = [UIFont systemFontOfSize:2.0];
-    f.text = @"•";
-    f.alpha = 1.0;
-    f.tag = 9311;
-    [w addSubview:f];
-    [w bringSubviewToFront:f];
-}
-
-static void ACGuardDelFromWindow(UIWindow *w)
-{
-    UIView *v;
-
-    if (!w) return;
-    v = [w viewWithTag:9311];
-    if (v) [v removeFromSuperview];
-}
-
-/* 只盯悬浮窗：开了就把安全输入框塞进悬浮窗，让系统把这一层当成不可拍摄内容，
-   游戏画面本身不受影响；关掉时把整屏所有窗口里残留的都清掉 */
-static void ACApplyScreenGuard(UIWindow *target)
-{
-    @try {
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            if (!w) continue;
-            if (gScreenGuard && w == target) ACGuardAddToWindow(w);
-            else ACGuardDelFromWindow(w);
-        }
-    } @catch (NSException *e) {}
-}
+static BOOL gBallHidden = NO;
 
 /* 上次排版时的界面尺寸，用来判断方向到底有没有变 */
 static CGSize gLastUISize = {0, 0};
@@ -1100,9 +1055,11 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 - (void)keepBallOnScreen;
 - (void)snapBallToEdge:(BOOL)animated;
 - (void)onToggleFold:(UIButton *)b;
-- (void)onScreenCaptureChanged:(NSNotification *)n;
-- (void)onUserDidScreenshot:(NSNotification *)n;
-- (void)restoreBallAlpha;
+- (void)hideBallByPress;
+- (void)showBallAgain;
+- (void)onBallLongPress:(UILongPressGestureRecognizer *)g;
+- (void)onThreeFingerReveal:(UITapGestureRecognizer *)g;
+- (void)installRevealGestures;
 - (void)layoutPanel;
 - (void)removeMask;
 - (void)closeSheets;
@@ -1206,7 +1163,6 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 {
     if (self.window) return;
     if (![self buildWindow]) return;
-    if (gScreenGuard) ACApplyScreenGuard(self.window);
 
     gUI = self;
     ACLoadScript();
@@ -1251,7 +1207,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     [[NSUserDefaults standardUserDefaults] setBool:gBlockBrowserJump forKey:@"AC_block_url"];
     ACInstallURLBlock();
 
-    /* 防录屏 / 防截屏：默认关 */
+    /* 长按隐藏悬浮球：默认关 */
     gScreenGuard = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_guard"]
         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_guard"] : NO;
     [[NSUserDefaults standardUserDefaults] setBool:gScreenGuard forKey:@"AC_guard"];
@@ -1280,16 +1236,6 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
                                                  name:UIDeviceOrientationDidChangeNotification
                                                object:nil];
     gLastUISize = ACScreenBounds().size;
-
-    /* 录屏状态变化：开着防录屏时把球藏起来 */
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(onScreenCaptureChanged:)
-                                                 name:UIScreenCapturedDidChangeNotification
-                                               object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(onUserDidScreenshot:)
-                                                 name:UIApplicationUserDidTakeScreenshotNotification
-                                               object:nil];
 
     /* 看门狗：每秒把悬浮窗重新顶到最上层，防止被 App 弹窗 / 广告 / 浮层盖住 */
     [self startTopWatchdog];
@@ -1485,34 +1431,75 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     }
 }
 
-/* 悬浮球被摆到窗口外面（换方向、窗口尺寸突变）时每秒兜一次，绝不让它凭空消失 */
-/* 兜底：一旦系统在录屏（isCaptured），直接把球藏起来，录出来就没有球 */
-- (void)onScreenCaptureChanged:(NSNotification *)n
+/* ---------- 长按隐藏 / 三指双击叫回 ---------- */
+
+- (void)hideBallByPress
 {
-    BOOL cap = NO;
+    if (!_ball) return;
 
-    if (@available(iOS 11.0, *)) cap = [UIScreen mainScreen].isCaptured;
-
-    if (_ball) _ball.alpha = (gScreenGuard && cap) ? 0.0 : 1.0;
-}
-
-/* 系统截图之后会发这个通知，已经拍下的那张改不了，但可以立刻把球收起来，
-   连着截第二张、第三张就不会带着球了 */
-- (void)onUserDidScreenshot:(NSNotification *)n
-{
-    if (!gScreenGuard || !_ball) return;
-
+    gBallHidden = YES;
     _ball.alpha = 0.0;
-    [NSObject cancelPreviousPerformRequestsWithTarget:self
-                                             selector:@selector(restoreBallAlpha)
-                                               object:nil];
-    [self performSelector:@selector(restoreBallAlpha) withObject:nil afterDelay:3.0];
+    _ball.userInteractionEnabled = NO;    /* 藏起来时不再吃触摸 */
+    [self setHUD:@"已隐藏，三指双击屏幕显示"];
 }
 
-- (void)restoreBallAlpha
+- (void)showBallAgain
 {
-    if (_ball) _ball.alpha = 1.0;
-    [self onScreenCaptureChanged:nil];
+    if (!_ball) return;
+
+    gBallHidden = NO;
+    _ball.alpha = 1.0;
+    _ball.userInteractionEnabled = YES;
+    [self keepBallOnScreen];
+    [self setHUD:@"悬浮球已显示"];
+}
+
+- (void)onBallLongPress:(UILongPressGestureRecognizer *)g
+{
+    if (g.state != UIGestureRecognizerStateBegan) return;
+
+    if (!gScreenGuard) {
+        [self setHUD:@"先在设置里打开「长按隐藏悬浮球」"];
+        return;
+    }
+
+    UIImpactFeedbackGenerator *hb =
+        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [hb impactOccurred];
+
+    [self hideBallByPress];
+}
+
+/* 三指双击屏幕：把球叫回来。手势挂在宿主窗口上，
+   因为悬浮窗对空白处一律穿透，收不到多点触摸 */
+- (void)onThreeFingerReveal:(UITapGestureRecognizer *)g
+{
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    if (!gScreenGuard || !gBallHidden) return;
+
+    [self showBallAgain];
+}
+
+- (void)installRevealGestures
+{
+    if (!gScreenGuard) return;
+
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (!w || w == self.window) continue;
+        if (w.windowLevel > 1000) continue;       /* 跳过各种浮层 */
+        if (w.hidden) continue;
+        if (objc_getAssociatedObject(w, "acReveal")) continue;
+
+        UITapGestureRecognizer *t =
+            [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                    action:@selector(onThreeFingerReveal:)];
+        t.numberOfTouchesRequired = 3;
+        t.numberOfTapsRequired = 2;
+        t.cancelsTouchesInView = NO;
+        t.delaysTouchesEnded = NO;
+        [w addGestureRecognizer:t];
+        objc_setAssociatedObject(w, "acReveal", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 - (void)keepBallOnScreen
@@ -1555,8 +1542,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
         } else {
             [self raiseOverlay];
             [self keepBallOnScreen];
-            if (gScreenGuard) [self onScreenCaptureChanged:nil];
-            if (gScreenGuard) ACApplyScreenGuard(self.window);
+            [self installRevealGestures];
         }
     }];
     [[NSRunLoop mainRunLoop] addTimer:gTopWatchdogTimer forMode:NSRunLoopCommonModes];
@@ -1607,6 +1593,7 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
     CGRect sb = ACScreenBounds();
     UIPanGestureRecognizer *pan;
     UITapGestureRecognizer *tap;
+    UILongPressGestureRecognizer *lp;
 
     _ball = [[UIView alloc] initWithFrame:CGRectMake(sb.size.width - 58, sb.size.height * 0.42, 48, 48)];
     _ball.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.98];
@@ -1651,6 +1638,14 @@ static void ACAdScanLoop(UIViewController *vc, NSInteger tick);
 
     tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(togglePanel)];
     [_ball addGestureRecognizer:tap];
+
+    /* 长按 0.6 秒隐藏球（设置里打开开关才生效） */
+    lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                       action:@selector(onBallLongPress:)];
+    lp.minimumPressDuration = 0.6;
+    lp.allowableMovement = 12;
+    [lp requireGestureRecognizerToFail:pan];
+    [_ball addGestureRecognizer:lp];
 
     [root addSubview:_ball];
 }
@@ -6212,9 +6207,14 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     if (tag == 403) {
         gScreenGuard = sw.on;
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_guard"];
-        ACApplyScreenGuard(self.window);
-        [self onScreenCaptureChanged:nil];
-        [self setHUD:(sw.on ? @"录屏时不再出现悬浮球" : @"录屏会露出悬浮球")];
+
+        if (sw.on) {
+            [self installRevealGestures];
+            [self setHUD:@"长按悬浮球可隐藏，三指双击叫回"];
+        } else {
+            if (gBallHidden) [self showBallAgain];
+            [self setHUD:@"长按隐藏已关闭"];
+        }
         return;
     }
 
@@ -6311,10 +6311,10 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                      on:gAdAccel rowTag:402
                tapBlock:^{ [self showAdRateSheet]; }];
 
-    /* 防录屏 / 防截屏开关 */
+    /* 长按隐藏悬浮球 */
     y = [self switchRowC:sv y:y width:w
-                  title:@"防录屏"
-                    sub:@"录屏时不出现悬浮球"
+                  title:@"长按隐藏悬浮球"
+                    sub:@"隐藏后三指显示悬浮球"
                      on:gScreenGuard rowTag:403];
 
     /* 拦截浏览器跳转开关 */
