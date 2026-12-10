@@ -3662,30 +3662,28 @@ static BOOL ACSetSystemVolume(CGFloat v)
         /* 识图行最右边：收起 / 展开两条分支，列表长的时候一收就清爽了 */
         if ([type isEqualToString:@"find"] && !_deleteMode) {
             BOOL folded = ACFolded(step);
-            NSArray *okA = [step[@"ok"] isKindOfClass:[NSArray class]] ? step[@"ok"] : nil;
-            NSArray *failA = [step[@"fail"] isKindOfClass:[NSArray class]] ? step[@"fail"] : nil;
-            NSUInteger cnt = okA.count + failA.count;
+            UIButton *fold = [UIButton buttonWithType:UIButtonTypeCustom];
 
             arrow.hidden = YES;
 
-            if (cnt > 0) {
-                UIButton *fold = [UIButton buttonWithType:UIButtonTypeCustom];
+            fold.tag = 9401;
+            fold.frame = CGRectMake(cardW - 32, (cardH - 28) / 2.0, 28, 28);
+            fold.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+            fold.layer.cornerRadius = 14;
+            fold.layer.borderWidth = 1.0;
+            fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+            fold.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+            [fold setTitle:(folded ? @"▸" : @"▾") forState:UIControlStateNormal];
+            [fold setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.78]
+                       forState:UIControlStateNormal];
+            [fold setTitleColor:[UIColor whiteColor] forState:UIControlStateHighlighted];
+            objc_setAssociatedObject(fold, "step", step, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [fold addTarget:self action:@selector(onToggleFold:)
+                   forControlEvents:UIControlEventTouchUpInside];
+            [card addSubview:fold];
 
-                fold.tag = 9401;
-                fold.frame = CGRectMake(cardW - 34, (cardH - 26) / 2.0, 26, 26);
-                fold.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-                fold.layer.cornerRadius = 13;
-                fold.layer.borderWidth = 1.0;
-                fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
-                fold.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
-                [fold setTitle:(folded ? @"▸" : @"▾") forState:UIControlStateNormal];
-                [fold setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.62]
-                           forState:UIControlStateNormal];
-                [fold setTitleColor:[UIColor whiteColor] forState:UIControlStateHighlighted];
-                objc_setAssociatedObject(fold, "step", step, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                [fold addTarget:self action:@selector(onToggleFold:)
-                       forControlEvents:UIControlEventTouchUpInside];
-                [card addSubview:fold];
+            if (folded) {
+                detail.text = [detail.text stringByAppendingString:@" · 已收起"];
             }
         }
 
