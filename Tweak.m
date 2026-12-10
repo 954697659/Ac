@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.7";
+static NSString * const kACVersion     = @"9.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1506,7 +1506,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     UIView *card;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
     card = [self sheetCard:@"按键位置" height:322];
 
     y = 52;
@@ -2572,7 +2572,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     double dur = dn ? [dn doubleValue] : 2.0;
 
     _editingStep = step;
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
     card = [self sheetCard:@"提示" height:232];
 
     y = 52;
@@ -2600,7 +2600,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     CGFloat w;
     double curDur = step[@"dur"] ? [step[@"dur"] doubleValue] : 2.0;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
     card = [self sheetCard:@"提示显示时长" height:232];
 
     /* 只留一个「当前时长」按钮，点它弹键盘输入自定义 */
@@ -2843,7 +2843,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     dim.tag = 7777;
     [root addSubview:dim];
 
-    w = MIN(sb.size.width - 76, 306);
+    w = MIN(sb.size.width - 76, 286);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     card.center = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
     card.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
@@ -3973,6 +3973,34 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 #pragma mark 设置 / 功能弹层
 
+/* 给弹层右上角挂一个圆形 ✕ */
+- (void)sheetCloseBtn:(UIView *)card
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIImage *icon;
+
+    b.frame = CGRectMake(card.frame.size.width - 44, 10, 30, 30);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    b.layer.cornerRadius = 15;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+
+    icon = [UIImage systemImageNamed:@"xmark"];
+    if (icon) {
+        [b setImage:icon forState:UIControlStateNormal];
+        b.tintColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+    } else {
+        [b setTitle:@"✕" forState:UIControlStateNormal];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    }
+
+    [b addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:b];
+    [card bringSubviewToFront:b];
+}
+
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height
 {
     UIView *root = self.window.rootViewController.view;
@@ -3995,7 +4023,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
     [root addSubview:dim];
 
-    w = MIN(sb.size.width - 56, 330);
+    w = MIN(sb.size.width - 56, 300);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
     card.center = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
     card.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
@@ -4009,9 +4037,9 @@ static BOOL ACLoadConfigFile(NSString *path)
     card.tag = 9902;
     [root addSubview:card];
 
-    t = [self label:title size:16 color:[UIColor whiteColor] bold:YES];
+    t = [self label:title size:15.5 color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentLeft;
-    t.frame = CGRectMake(20, 0, w - 40, 50);
+    t.frame = CGRectMake(18, 0, w - 56, 50);
     [card addSubview:t];
 
     {
@@ -4203,8 +4231,8 @@ static BOOL ACLoadConfigFile(NSString *path)
     UILabel *t, *d, *v;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"设置" height:474];
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    card = [self sheetCard:@"设置" height:530];
 
     /* 欢迎卡片 */
     info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, w - 24, 152)];
@@ -4246,6 +4274,12 @@ static BOOL ACLoadConfigFile(NSString *path)
                  block:^{ [self openAuthor]; }];
 
     y = [self sheetRow:card y:y width:w
+                 title:@"打赏作者"
+                   sub:@"请作者喝杯奶茶，微信扫码随意打赏"
+                 color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.85]
+                 block:^{ [self showReward]; }];
+
+    y = [self sheetRow:card y:y width:w
                  title:@"更新最新版本"
                    sub:@"暂未开通此功能"
                  color:[ACBlue() colorWithAlphaComponent:0.9]
@@ -4256,13 +4290,92 @@ static BOOL ACLoadConfigFile(NSString *path)
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
+/* 打赏作者：显示收款码，一键拉起微信 */
+- (void)showReward
+{
+    UIView *card;
+    UILabel *t;
+    UIImageView *qr;
+    UIButton *b;
+    CGFloat w, qw;
+
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
+    card = [self sheetCard:@"打赏作者" height:398];
+
+    t = [self label:@"感谢支持，扫码随意打赏\n（微信 / 支付宝都能扫）"
+               size:11 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    t.numberOfLines = 2;
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(18, 52, w - 36, 32);
+    [card addSubview:t];
+
+    qw = 196.0;
+    qr = [[UIImageView alloc] initWithFrame:CGRectMake((w - qw) / 2.0, 90, qw, qw)];
+    qr.contentMode = UIViewContentModeScaleAspectFit;
+    qr.backgroundColor = [UIColor whiteColor];
+    qr.layer.cornerRadius = 12;
+    qr.layer.masksToBounds = YES;
+    qr.tag = 150;
+    [card addSubview:qr];
+
+    t = [self label:@"收款码加载中…"
+               size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.tag = 151;
+    t.frame = CGRectMake(18, 136, qw, 14);
+    [card addSubview:t];
+
+    {
+        NSURL *u = [NSURL URLWithString:@"https://s41.ax1x.com/2026/12/10/puppPds.jpg"];
+        __weak UIImageView *wQR = qr;
+        __weak UILabel *wHint = t;
+
+        [[[NSURLSession sharedSession] dataTaskWithURL:u
+                                     completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            UIImage *img = data ? [UIImage imageWithData:data] : nil;
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (img) {
+                    wQR.image = img;
+                    wHint.text = @"长按二维码可保存 / 识别";
+                } else {
+                    wHint.text = @"加载失败，请检查网络后重开本页";
+                }
+            });
+        }] resume];
+    }
+
+    b = [self mini:@"打开微信" action:@selector(onOpenWeChat)];
+    b.frame = CGRectMake(18, 298, w - 36, 40);
+    b.backgroundColor = [ACBlue() colorWithAlphaComponent:0.9];
+    [card addSubview:b];
+
+    [self sheetRow:card y:346 width:w
+             title:@"关闭" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+}
+
+- (void)onOpenWeChat
+{
+    NSURL *u = [NSURL URLWithString:@"weixin://"];
+    UIApplication *app = [UIApplication sharedApplication];
+
+    if ([app canOpenURL:u]) {
+        [app openURL:u options:@{} completionHandler:nil];
+    } else {
+        [app openURL:[NSURL URLWithString:@"https://s41.ax1x.com/2026/12/10/puppPds.jpg"]
+             options:@{}
+   completionHandler:nil];
+    }
+}
+
 - (void)onCheckUpdate
 {
     UIView *card;
     UILabel *t;
     CGFloat w;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 320);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 290);
     card = [self sheetCard:@"更新最新版本" height:186];
 
     t = [self label:@"暂未开通此功能"
@@ -4296,7 +4409,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"10. 双指捏合缩放面板（25%~100%），按住标题栏可拖动位置\n"
     @"11. 长按卡片可拖动排序；左滑露出「删除」，点它才删";
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
     card = [self sheetCard:@"使用说明" height:414];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
@@ -4314,11 +4427,12 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIView *card;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
                     height:328];
+    [self sheetCloseBtn:card];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -4485,10 +4599,10 @@ static BOOL ACLoadConfigFile(NSString *path)
     UILabel *sec;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 96, 296);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 96, 276);
     card = [self sheetCard:@"功能" height:292];
 
-    /* sheetCard 自己按 330 建卡，这里统一压到 w，并把卡重新居中 */
+    /* sheetCard 自己按 300 建卡，这里统一压到 w，并把卡重新居中 */
     {
         CGRect cf = card.frame;
         CGRect sb = [UIScreen mainScreen].bounds;
@@ -4686,7 +4800,7 @@ static BOOL ACLoadConfigFile(NSString *path)
         items = [items subarrayWithRange:NSMakeRange(0, 5)];
     }
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 300);
     hh = 52 + (manage ? 64 : 0) + 64 + items.count * 64 + 62;
     if (items.count == 0) hh += 44;
     if (hh > [UIScreen mainScreen].bounds.size.height - 60) {
@@ -5242,7 +5356,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     CGRect sb = [UIScreen mainScreen].bounds;
     UIView *root = self.window.rootViewController.view;
-    CGFloat w = MIN(sb.size.width - 40, 330);
+    CGFloat w = MIN(sb.size.width - 40, 306);
     CGFloat h = 346;
     CGFloat cx = sb.size.width / 2.0;
     CGFloat y0 = sb.size.height - h - 26;
