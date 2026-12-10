@@ -41,6 +41,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
+static NSString * const kACVersion     = @"5.1";
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
 
@@ -1794,13 +1795,40 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 - (void)onSettings
 {
-    UIView *card;
+    UIView *card, *info;
+    UILabel *t, *d, *v;
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"设置" height:280];
+    card = [self sheetCard:@"设置" height:466];
 
-    y = 52;
+    /* 欢迎卡片 */
+    info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, w - 24, 152)];
+    info.backgroundColor = [UIColor colorWithRed:0.15 green:0.23 blue:0.32 alpha:1.0];
+    info.layer.cornerRadius = 13;
+    info.layer.borderWidth = 1.0;
+    info.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [card addSubview:info];
+
+    t = [self label:@"欢迎使用" size:21 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(0, 16, w - 24, 28);
+    [info addSubview:t];
+
+    d = [self label:@"Ey苏桑连点器 · 免越狱注入版\n识图 / 点击 / 等待，识图可挂成功与失败分支\n完全免费，禁止倒卖"
+               size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
+    d.numberOfLines = 0;
+    d.textAlignment = NSTextAlignmentCenter;
+    d.frame = CGRectMake(12, 50, w - 48, 54);
+    [info addSubview:d];
+
+    v = [self label:[NSString stringWithFormat:@"当前版本 v%@", kACVersion]
+              size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.5] bold:NO];
+    v.textAlignment = NSTextAlignmentCenter;
+    v.frame = CGRectMake(0, 112, w - 24, 16);
+    [info addSubview:v];
+
+    y = 212;
     y = [self sheetRow:card y:y width:w
                  title:@"联系作者"
                    sub:@"点击跳转 QQ，反馈问题或提需求"
@@ -1808,24 +1836,93 @@ static BOOL ACLoadConfigFile(NSString *path)
                  block:^{ [self openAuthor]; }];
 
     y = [self sheetRow:card y:y width:w
+                 title:@"更新最新版本"
+                   sub:@"联网检查，自动跳到最新构建去下载"
+                 color:[ACBlue() colorWithAlphaComponent:0.9]
+                 block:^{ [self onCheckUpdate]; }];
+
+    y = [self sheetRow:card y:y width:w
                  title:@"使用说明"
                    sub:@"识图 / 分支 / 运行 怎么用"
                  color:nil
                  block:^{ [self showHelp]; }];
 
-    {
-        UILabel *v = [self label:@"连点器 v5.0 · 免越狱注入版"
-                            size:11
-                           color:[UIColor colorWithWhite:1.0 alpha:0.4]
-                            bold:NO];
-        v.textAlignment = NSTextAlignmentCenter;
-        v.frame = CGRectMake(0, y, w, 18);
-        [card addSubview:v];
-        y += 22;
-    }
-
     [self sheetRow:card y:y width:w
              title:@"完成" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+}
+
+- (void)openDownloadPage
+{
+    NSURL *u = [NSURL URLWithString:@"https://github.com/954697659/Ac/actions"];
+    [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+- (void)onCheckUpdate
+{
+    NSURL *u = [NSURL URLWithString:@"https://raw.githubusercontent.com/954697659/Ac/main/version.txt"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+    NSURLSessionDataTask *task;
+
+    req.timeoutInterval = 6.0;
+    [self setHUD:@"正在检查最新版本…"];
+
+    task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+                                         completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSString *remote = nil;
+
+        if (data) {
+            remote = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        }
+        if (remote.length > 16) remote = nil;
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (remote.length > 0) {
+                [self showUpdateInfo:remote];
+            } else {
+                /* 拿不到版本号就直接去下载页 */
+                [self openDownloadPage];
+            }
+        });
+    }];
+    [task resume];
+}
+
+- (void)showUpdateInfo:(NSString *)remote
+{
+    UIView *card;
+    UILabel *t, *l;
+    CGFloat w, y;
+    BOOL newer = ([remote doubleValue] > [kACVersion doubleValue]);
+
+    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
+    card = [self sheetCard:@"版本检查" height:262];
+
+    t = [self label:(newer ? [NSString stringWithFormat:@"发现新版本 v%@", remote]
+                           : @"已是最新版本")
+               size:17 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(0, 52, w, 24);
+    [card addSubview:t];
+
+    l = [self label:[NSString stringWithFormat:@"当前 v%@ → 最新 v%@\n新版 dylib 需要下载后用全能签覆盖安装",
+                     kACVersion, remote]
+              size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.6] bold:NO];
+    l.numberOfLines = 0;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.frame = CGRectMake(14, 84, w - 28, 46);
+    [card addSubview:l];
+
+    y = 140;
+    y = [self sheetRow:card y:y width:w
+                 title:@"前往下载最新 dylib"
+                   sub:nil
+                 color:[ACBlue() colorWithAlphaComponent:0.9]
+                 block:^{ [self openDownloadPage]; }];
+
+    [self sheetRow:card y:y width:w
+             title:@"稍后" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
