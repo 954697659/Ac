@@ -44,7 +44,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"6.2";
+static NSString * const kACVersion     = @"7.1";
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -727,6 +727,7 @@ static BOOL gAllowWindowKey = NO;
     CGFloat        _panelScale;
     CGPoint        _dragStartCenter;
     CGFloat        _pinchStartScale;
+    CGSize         _resizeStartSize;
     UIButton      *_delBtn;
     UIView        *_badge;
     UILabel       *_badgeLabel;
@@ -798,7 +799,9 @@ static BOOL gAllowWindowKey = NO;
     [self buildBall];
     [self buildPanel];
     [self refreshList];
-    [self volumeKeys:[self volKeysOn]];
+    /* 音量键常开：音量+ 开始运行，音量− 停止运行 */
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
+    [self volumeKeys:YES];
 
     NSLog(@"[AutoClicker] 已加载");
 }
@@ -928,21 +931,21 @@ static BOOL gAllowWindowKey = NO;
     return b;
 }
 
-static UIColor *ACBlue(void)   { return [UIColor colorWithRed:0.18 green:0.47 blue:0.98 alpha:1.0]; }
-static UIColor *ACOrange(void) { return [UIColor colorWithRed:0.95 green:0.60 blue:0.16 alpha:1.0]; }
-static UIColor *ACPurple(void) { return [UIColor colorWithRed:0.72 green:0.31 blue:0.88 alpha:1.0]; }
-static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.19 green:0.75 blue:0.32 alpha:1.0]; }
-static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.86 green:0.26 blue:0.26 alpha:1.0]; }
-static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 blue:0.98 alpha:1.0]; }
+static UIColor *ACBlue(void)   { return [UIColor colorWithRed:0.29 green:0.55 blue:1.00 alpha:1.0]; }
+static UIColor *ACOrange(void) { return [UIColor colorWithRed:0.97 green:0.66 blue:0.29 alpha:1.0]; }
+static UIColor *ACPurple(void) { return [UIColor colorWithRed:0.60 green:0.47 blue:0.99 alpha:1.0]; }
+static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.22 green:0.79 blue:0.55 alpha:1.0]; }
+static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.96 green:0.36 blue:0.38 alpha:1.0]; }
+static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 blue:1.00 alpha:1.0]; }
 
 - (UIColor *)lighten:(UIColor *)c
 {
     CGFloat r = 0, g = 0, b = 0, a = 1;
 
     if (![c getRed:&r green:&g blue:&b alpha:&a]) return c;
-    return [UIColor colorWithRed:MIN(1.0, r + 0.24)
-                           green:MIN(1.0, g + 0.16)
-                            blue:MIN(1.0, b + 0.04)
+    return [UIColor colorWithRed:MIN(1.0, r + 0.14)
+                           green:MIN(1.0, g + 0.09)
+                            blue:MIN(1.0, b + 0.03)
                            alpha:a];
 }
 
@@ -951,18 +954,18 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 {
     UIView *v = [[UIView alloc] initWithFrame:f];
 
-    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.055];
+    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.042];
     v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.085].CGColor;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
     v.layer.masksToBounds = YES;
 
     if (tint) {
         CAGradientLayer *g = [CAGradientLayer layer];
 
         g.frame = CGRectMake(0, 0, f.size.width, f.size.height);
-        g.colors = @[(id)[tint colorWithAlphaComponent:0.26].CGColor,
-                     (id)[tint colorWithAlphaComponent:0.06].CGColor,
+        g.colors = @[(id)[tint colorWithAlphaComponent:0.16].CGColor,
+                     (id)[tint colorWithAlphaComponent:0.03].CGColor,
                      (id)[tint colorWithAlphaComponent:0.0].CGColor];
         g.locations = @[@0.0, @0.45, @1.0];
         g.startPoint = CGPointMake(0.0, 0.0);
@@ -982,7 +985,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     v.layer.cornerRadius = f.size.width / 2.0;
     v.layer.masksToBounds = YES;
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     v.userInteractionEnabled = NO;
 
     g.frame = CGRectMake(0, 0, f.size.width, f.size.height);
@@ -1005,20 +1008,15 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     CAGradientLayer *sheen = [CAGradientLayer layer];
 
     [b setTitle:glyph forState:UIControlStateNormal];
-    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
-    b.backgroundColor = color;
+    [b setTitleColor:color forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
     b.layer.cornerRadius = 23;
     b.layer.masksToBounds = YES;
     b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.09].CGColor;
 
-    sheen.frame = CGRectMake(0, 0, 46, 23);
-    sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.24].CGColor,
-                     (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-    sheen.startPoint = CGPointMake(0.5, 0.0);
-    sheen.endPoint = CGPointMake(0.5, 1.0);
-    [b.layer insertSublayer:sheen atIndex:0];
+    (void)sheen;
 
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
@@ -1056,10 +1054,20 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     w = MIN(sb.size.width - 24, 400);
     h = MIN(sb.size.height * 0.74, 640);
 
+    /* 手动拖过边改尺寸就沿用上次的宽高 */
+    {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        double sw = [ud doubleForKey:@"AC_panel_w"];
+        double sh = [ud doubleForKey:@"AC_panel_h"];
+
+        if (sw >= 300 && sw <= 1000) w = sw;
+        if (sh >= 280 && sh <= 1800) h = sh;
+    }
+
     _panel = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2,
                                                       (sb.size.height - h) / 2, w, h)];
     _panel.backgroundColor = [UIColor clearColor];
-    _panel.layer.cornerRadius = 26;
+    _panel.layer.cornerRadius = 22;
     _panel.layer.shadowColor = [UIColor blackColor].CGColor;
     _panel.layer.shadowOpacity = 0.55;
     _panel.layer.shadowRadius = 26;
@@ -1067,7 +1075,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     _panel.hidden = YES;
 
     _panelInner = [[UIView alloc] initWithFrame:_panel.bounds];
-    _panelInner.layer.cornerRadius = 26;
+    _panelInner.layer.cornerRadius = 22;
     _panelInner.layer.masksToBounds = YES;
     _panelInner.layer.borderWidth = 1.0;
     _panelInner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
@@ -1080,7 +1088,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.55];
+    shade.backgroundColor = [UIColor colorWithRed:0.043 green:0.051 blue:0.063 alpha:0.72];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
 
@@ -1091,7 +1099,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         CAGradientLayer *g = [CAGradientLayer layer];
 
         g.frame = CGRectMake(0, 0, w, 3);
-        g.colors = @[(id)ACCyan().CGColor, (id)ACPurple().CGColor, (id)ACGreen().CGColor];
+        g.colors = @[(id)ACBlue().CGColor, (id)[ACCyan() colorWithAlphaComponent:0.25].CGColor,
+                     (id)[ACCyan() colorWithAlphaComponent:0.0].CGColor];
         g.locations = @[@0.0, @0.55, @1.0];
         g.startPoint = CGPointMake(0.0, 0.5);
         g.endPoint = CGPointMake(1.0, 0.5);
@@ -1100,7 +1109,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     [_panelInner addSubview:_accent];
 
     _panelHeader = [[UIView alloc] initWithFrame:CGRectMake(0, 3, w, 58)];
-    _panelHeader.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.028];
+    _panelHeader.backgroundColor = [UIColor clearColor];
     [_panelInner addSubview:_panelHeader];
 
     {
@@ -1137,21 +1146,24 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 
     title = [self label:@"Ey苏桑连点器" size:16.5 color:[UIColor whiteColor] bold:YES];
     title.textAlignment = NSTextAlignmentCenter;
+    title.tag = 9101;
     title.frame = CGRectMake(0, 10, w, 22);
     title.attributedText = [[NSAttributedString alloc] initWithString:@"Ey苏桑连点器"
-        attributes:@{NSKernAttributeName: @(0.8),
+        attributes:@{NSKernAttributeName: @(0.5),
                      NSForegroundColorAttributeName: [UIColor whiteColor],
                      NSFontAttributeName: [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold]}];
     [_panelHeader addSubview:title];
 
     sub = [self label:[NSString stringWithFormat:@"识图点击引擎 · v%@", kACVersion]
-                 size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+                 size:9 color:[UIColor colorWithWhite:1.0 alpha:0.32] bold:NO];
     sub.textAlignment = NSTextAlignmentCenter;
+    sub.tag = 9102;
     sub.frame = CGRectMake(0, 31, w, 13);
     [_panelHeader addSubview:sub];
 
     closeRing = [[UIView alloc] initWithFrame:CGRectMake(w - 44, 14, 30, 30)];
-    closeRing.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    closeRing.tag = 9103;
+    closeRing.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
     closeRing.layer.cornerRadius = 15;
     closeRing.userInteractionEnabled = NO;
     [_panelHeader addSubview:closeRing];
@@ -1161,6 +1173,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         [close setTitle:@"✕" forState:UIControlStateNormal];
         [close setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.70] forState:UIControlStateNormal];
         close.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        close.tag = 9104;
         close.frame = CGRectMake(w - 44, 14, 30, 30);
         [close addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
         [_panelHeader addSubview:close];
@@ -1184,16 +1197,16 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     _tipDot.userInteractionEnabled = NO;
     [_bar addSubview:_tipDot];
 
-    _tip = [self label:@"点「+」添加动作" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    _tip = [self label:@"点「+」添加动作" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
     _tip.frame = CGRectMake(30, 2, w - 48, 16);
     _tip.numberOfLines = 2;
     [_bar addSubview:_tip];
 
     _dock = [[UIView alloc] initWithFrame:CGRectMake(12, 20, w - 24, 62)];
-    _dock.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
-    _dock.layer.cornerRadius = 31;
+    _dock.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.055];
+    _dock.layer.cornerRadius = 28;
     _dock.layer.borderWidth = 1.0;
-    _dock.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.09].CGColor;
+    _dock.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
     [_bar addSubview:_dock];
 
     {
@@ -1202,7 +1215,10 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 
         _delBtn = [self roundButton:@"−" color:ACOrange() action:@selector(onDeleteMode)];
         _runBtn = [self roundButton:@"▶" color:ACGreen() action:@selector(onRun)];
-        _runBtn.titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+        _runBtn.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        [_runBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _runBtn.backgroundColor = ACBlue();
+        _runBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
 
         [_dock addSubview:bAdd];
         [_dock addSubview:_delBtn];
@@ -1210,11 +1226,80 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         [_dock addSubview:_runBtn];
     }
 
+    /* 边缘拖拽手柄：右边改宽、下边改高、右下角同时改 */
+    {
+        UIView *hr = [[UIView alloc] initWithFrame:CGRectMake(w - 14, 80, 14, h - 80 - 96)];
+        UIView *hb = [[UIView alloc] initWithFrame:CGRectMake(40, h - 14, w - 104, 14)];
+        UIView *hc = [[UIView alloc] initWithFrame:CGRectMake(w - 32, h - 32, 32, 32)];
+        UIView *bar;
+
+        hr.backgroundColor = [UIColor clearColor];
+        hr.autoresizingMask = UIViewAutoresizingFlexibleHeight | UIViewAutoresizingFlexibleLeftMargin;
+        {
+            UIPanGestureRecognizer *pg = [[UIPanGestureRecognizer alloc]
+                                          initWithTarget:self action:@selector(onPanelResize:)];
+            [hr addGestureRecognizer:pg];
+            objc_setAssociatedObject(hr, "hmode", @1, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        bar = [[UIView alloc] initWithFrame:CGRectMake(8, (hr.bounds.size.height - 44) / 2.0, 3, 44)];
+        bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+        bar.layer.cornerRadius = 1.5;
+        bar.userInteractionEnabled = NO;
+        bar.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+        [hr addSubview:bar];
+        [_panel addSubview:hr];
+
+        hb.backgroundColor = [UIColor clearColor];
+        hb.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+        {
+            UIPanGestureRecognizer *pg = [[UIPanGestureRecognizer alloc]
+                                          initWithTarget:self action:@selector(onPanelResize:)];
+            [hb addGestureRecognizer:pg];
+            objc_setAssociatedObject(hb, "hmode", @2, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        bar = [[UIView alloc] initWithFrame:CGRectMake((hb.bounds.size.width - 44) / 2.0, 9, 44, 3)];
+        bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+        bar.layer.cornerRadius = 1.5;
+        bar.userInteractionEnabled = NO;
+        bar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        [hb addSubview:bar];
+        [_panel addSubview:hb];
+
+        hc.backgroundColor = [UIColor clearColor];
+        hc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+        {
+            UIPanGestureRecognizer *pg = [[UIPanGestureRecognizer alloc]
+                                          initWithTarget:self action:@selector(onPanelResize:)];
+            [hc addGestureRecognizer:pg];
+            objc_setAssociatedObject(hc, "hmode", @3, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+            for (i = 0; i < 3; i++) {
+                UIView *ln = [[UIView alloc] initWithFrame:CGRectMake(10 + i * 6, 16, 2, 11)];
+
+                ln.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.5];
+                ln.layer.cornerRadius = 1.0;
+                ln.transform = CGAffineTransformMakeRotation((CGFloat)M_PI / 4.0);
+                ln.userInteractionEnabled = NO;
+                [hc addSubview:ln];
+            }
+        }
+        [_panel addSubview:hc];
+
+        _tip.text = @"点「+」添加动作 · 拖右下角可改大小";
+    }
+
     [self.window.rootViewController.view addSubview:_panel];
     [self layoutPanel];
 }
 
 - (void)layoutPanel
+{
+    [self layoutPanelContent];
+    [self applyPanelGeometry];
+}
+
+/* 只重排内部控件，不动缩放和位置（拖动改尺寸时用） */
+- (void)layoutPanelContent
 {
     CGFloat w, h;
 
@@ -1243,7 +1328,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
                                    w, h - headerH - strip);
 
         _dock.frame = CGRectMake((w - dockW) / 2.0, top ? 4 : 22, dockW, 62);
-        _dock.layer.cornerRadius = 31;
+        _dock.layer.cornerRadius = 28;
 
         for (i = 0; i < btns.count && i < 4; i++) {
             UIView *b = btns[i];
@@ -1267,7 +1352,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         _scroll.frame = CGRectMake(left ? vstrip : 0, headerH, w - vstrip, h - headerH);
 
         _dock.frame = CGRectMake((vstrip - 62) / 2.0, 12, 62, 4 * 46 + 3 * 12 + 20);
-        _dock.layer.cornerRadius = 31;
+        _dock.layer.cornerRadius = 28;
 
         for (i = 0; i < btns.count && i < 4; i++) {
             UIView *b = btns[i];
@@ -1280,7 +1365,18 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         _tip.frame = CGRectMake(4, CGRectGetMaxY(_dock.frame) + 10, vstrip - 8, 52);
     }
 
-    [self applyPanelGeometry];
+    /* 头部：标题、副标题、✕ 跟着宽度走 */
+    {
+        UIView *v1 = [_panelHeader viewWithTag:9101];
+        UIView *v2 = [_panelHeader viewWithTag:9102];
+        UIView *v3 = [_panelHeader viewWithTag:9103];
+        UIView *v4 = [_panelHeader viewWithTag:9104];
+
+        v1.frame = CGRectMake(0, 10, w, 22);
+        v2.frame = CGRectMake(0, 31, w, 13);
+        v3.frame = CGRectMake(w - 44, 14, 30, 30);
+        v4.frame = CGRectMake(w - 44, 14, 30, 30);
+    }
 }
 
 - (void)setDockPos:(NSString *)pos
@@ -1379,6 +1475,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
 
     [ud setDouble:_panelScale forKey:@"AC_panel_scale"];
+    [ud setDouble:_panel.bounds.size.width forKey:@"AC_panel_w"];
+    [ud setDouble:_panel.bounds.size.height forKey:@"AC_panel_h"];
     [ud setObject:[NSString stringWithFormat:@"%.1f,%.1f", _panel.center.x, _panel.center.y]
            forKey:@"AC_panel_center"];
     [ud synchronize];
@@ -1390,11 +1488,24 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 
     [ud removeObjectForKey:@"AC_panel_scale"];
     [ud removeObjectForKey:@"AC_panel_center"];
+    [ud removeObjectForKey:@"AC_panel_w"];
+    [ud removeObjectForKey:@"AC_panel_h"];
     [ud synchronize];
+
+    {
+        CGRect sb = [UIScreen mainScreen].bounds;
+        CGRect b = _panel.bounds;
+
+        b.size = CGSizeMake(MIN(sb.size.width - 24, 400), MIN(sb.size.height * 0.74, 640));
+        _panel.bounds = b;
+    }
 
     _panelScale = 1.0;
     _panel.transform = CGAffineTransformIdentity;
-    [self applyPanelGeometry];
+    [self layoutPanelContent];
+    _panel.center = [self clampPanelCenter:CGPointMake(CGRectGetMidX([UIScreen mainScreen].bounds),
+                                                      CGRectGetMidY([UIScreen mainScreen].bounds))];
+    [self refreshList];
     [self setHUD:@"面板已恢复默认大小和位置"];
 }
 
@@ -1431,6 +1542,50 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         [self savePanelGeometry];
         [self setHUD:[NSString stringWithFormat:@"面板缩放 %.0f%%", _panelScale * 100]];
     }
+}
+
+/* 拖右边缘 / 下边缘 / 右下角改面板宽高 */
+- (void)onPanelResize:(UIPanGestureRecognizer *)g
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    NSInteger mode = [objc_getAssociatedObject(g.view, "hmode") integerValue];
+    CGPoint t = [g translationInView:_panel.superview];
+    CGFloat base = (_panelScale > 0.1 ? _panelScale : 1.0);
+    CGFloat nw, nh;
+    CGRect b;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _resizeStartSize = _panel.bounds.size;
+        return;
+    }
+
+    if (g.state != UIGestureRecognizerStateChanged) {
+        if (g.state == UIGestureRecognizerStateEnded ||
+            g.state == UIGestureRecognizerStateCancelled) {
+            [self savePanelGeometry];
+            [self refreshList];
+            [self setHUD:[NSString stringWithFormat:@"面板 %.0f × %.0f",
+                          _panel.bounds.size.width, _panel.bounds.size.height]];
+        }
+        return;
+    }
+
+    nw = _resizeStartSize.width;
+    nh = _resizeStartSize.height;
+
+    if (mode & 1) nw += t.x / base;
+    if (mode & 2) nh += t.y / base;
+
+    nw = MAX(300, MIN(nw, MIN(1000, sb.size.width / base - 12)));
+    nh = MAX(280, MIN(nh, MIN(1800, sb.size.height / base - 30)));
+
+    b = _panel.bounds;
+    b.size = CGSizeMake(nw, nh);
+    _panel.bounds = b;
+
+    [self layoutPanelContent];
+    _panel.center = [self clampPanelCenter:_panel.center];
+    [self setHUD:[NSString stringWithFormat:@"%.0f × %.0f", nw, nh]];
 }
 
 - (void)togglePanel
@@ -1633,7 +1788,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
         UILabel *arrow;
         CGFloat indent;
         CGFloat cardW;
-        CGFloat cardH = 52;
+        CGFloat cardH = 44;
         CGFloat yAfter;
 
         if (![step isKindOfClass:[NSDictionary class]]) continue;
@@ -1671,23 +1826,23 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
             objc_setAssociatedObject(card, "delBtn", del, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
-        dot = [self gradBadge:CGRectMake(9, (cardH - 28) / 2.0, 28, 28)
+        dot = [self gradBadge:CGRectMake(8, (cardH - 22) / 2.0, 22, 22)
                          text:[self badgeForType:type]
                         color:[self colorForType:type]];
         [card addSubview:dot];
 
-        head = [self label:[self headingForStep:step] size:12.5 color:[UIColor whiteColor] bold:YES];
-        head.frame = CGRectMake(45, 8, cardW - 68, 17);
+        head = [self label:[self headingForStep:step] size:11.5 color:[UIColor whiteColor] bold:YES];
+        head.frame = CGRectMake(37, 4, cardW - 58, 15);
         head.userInteractionEnabled = NO;
         [card addSubview:head];
 
-        detail = [self label:[self detailForStep:step] size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-        detail.frame = CGRectMake(45, 25, cardW - 68, 14);
+        detail = [self label:[self detailForStep:step] size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+        detail.frame = CGRectMake(37, 19, cardW - 58, 12);
         detail.userInteractionEnabled = NO;
         [card addSubview:detail];
 
-        arrow = [self label:@"›" size:14 color:[UIColor colorWithWhite:1.0 alpha:0.18] bold:NO];
-        arrow.frame = CGRectMake(cardW - 17, 15, 10, 18);
+        arrow = [self label:@"›" size:12 color:[UIColor colorWithWhite:1.0 alpha:0.18] bold:NO];
+        arrow.frame = CGRectMake(cardW - 15, 11, 10, 16);
         arrow.userInteractionEnabled = NO;
         [card addSubview:arrow];
 
@@ -1724,7 +1879,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
             }
         }
 
-        y += cardH + 5;
+        y += cardH + 4;
         yAfter = y - 2;
 
         if ([type isEqualToString:@"find"]) {
@@ -1766,7 +1921,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     UIButton *plus;
     CGFloat indent = 10 + depth * 18.0 + 16.0;
     CGFloat rowW = w - indent - 10;
-    CGFloat rowH = 42;
+    CGFloat rowH = 34;
     BOOL targeted = (gEditTarget && (id)gEditTarget == (id)branch);
 
     row = [self glassCard:CGRectMake(indent, y, rowW, rowH) radius:12
@@ -1776,27 +1931,27 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     }
     [_holder addSubview:row];
 
-    strip = [[UIView alloc] initWithFrame:CGRectMake(0, 9, 3, rowH - 18)];
+    strip = [[UIView alloc] initWithFrame:CGRectMake(0, 7, 3, rowH - 14)];
     strip.backgroundColor = color;
     strip.layer.cornerRadius = 1.5;
     strip.userInteractionEnabled = NO;
     [row addSubview:strip];
 
-    dot = [[UIView alloc] initWithFrame:CGRectMake(13, (rowH - 6) / 2.0, 6, 6)];
+    dot = [[UIView alloc] initWithFrame:CGRectMake(12, (rowH - 5) / 2.0, 5, 5)];
     dot.backgroundColor = color;
-    dot.layer.cornerRadius = 3;
+    dot.layer.cornerRadius = 2.5;
     dot.userInteractionEnabled = NO;
     [row addSubview:dot];
 
-    head = [self label:name size:13 color:[UIColor whiteColor] bold:YES];
-    head.frame = CGRectMake(26, 13, rowW - 108, 17);
+    head = [self label:name size:12 color:[UIColor whiteColor] bold:YES];
+    head.frame = CGRectMake(24, 9, rowW - 96, 15);
     head.userInteractionEnabled = NO;
     [row addSubview:head];
 
     cnt = [self label:(branch.count ? [NSString stringWithFormat:@"%lu 步", (unsigned long)branch.count] : @"空")
-                size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+                size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
     cnt.textAlignment = NSTextAlignmentRight;
-    cnt.frame = CGRectMake(rowW - 92, 14, 50, 15);
+    cnt.frame = CGRectMake(rowW - 82, 10, 44, 13);
     cnt.userInteractionEnabled = NO;
     [row addSubview:cnt];
 
@@ -1804,19 +1959,28 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     [plus setTitle:@"+" forState:UIControlStateNormal];
     [plus setTitleColor:(targeted ? [UIColor whiteColor] : [UIColor colorWithWhite:1.0 alpha:0.75])
                forState:UIControlStateNormal];
-    plus.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    plus.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     plus.backgroundColor = targeted ? color : [UIColor colorWithWhite:1.0 alpha:0.09];
-    plus.layer.cornerRadius = 12;
+    plus.layer.cornerRadius = 10;
     plus.layer.borderWidth = 1.0;
     plus.layer.borderColor = (targeted ? [UIColor colorWithWhite:1.0 alpha:0.35].CGColor
                                        : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor);
-    plus.frame = CGRectMake(rowW - 33, (rowH - 24) / 2.0, 24, 24);
-    objc_setAssociatedObject(plus, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(plus, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [plus addTarget:self action:@selector(onTargetBranch:) forControlEvents:UIControlEventTouchUpInside];
+    plus.frame = CGRectMake(rowW - 28, (rowH - 20) / 2.0, 20, 20);
+    plus.userInteractionEnabled = NO;
     [row addSubview:plus];
 
-    y += rowH + 6;
+    /* 点整条分支 = 直接弹出「添加动作」 */
+    {
+        UITapGestureRecognizer *bt = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(onBranchTap:)];
+        bt.cancelsTouchesInView = NO;
+        [row addGestureRecognizer:bt];
+
+        objc_setAssociatedObject(row, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(row, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    y += rowH + 4;
 
     (void)key;
     (void)glyph;
@@ -2059,6 +2223,20 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     } else {
         [self editWait:step];
     }
+}
+
+/* 点分支条：选中这条分支并立刻弹出添加动作 */
+- (void)onBranchTap:(UITapGestureRecognizer *)g
+{
+    NSMutableArray *branch = objc_getAssociatedObject(g.view, "branch");
+    NSString *name = objc_getAssociatedObject(g.view, "branchName");
+
+    if (![branch isKindOfClass:[NSMutableArray class]]) return;
+
+    gEditTarget = branch;
+    gEditTargetName = name;
+    [self refreshList];
+    [self onAddAction];
 }
 
 - (void)onTargetBranch:(UIButton *)sender
@@ -2511,10 +2689,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     UILabel *pickCap;
     UIButton *b;
     UIButton *close;
-    NSArray *presets = @[@0.70, @0.75, @0.80, @0.85, @0.90];
     NSString *img = step[@"image"];
     BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
-    NSUInteger i;
 
     _editingStep = step;
 
@@ -2616,18 +2792,30 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
     val.textAlignment = NSTextAlignmentRight;
     val.frame = CGRectMake(w - 100, 383, 82, 16);
     val.tag = 101;
+    val.userInteractionEnabled = YES;
+    {
+        UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(onFindThreshCustom:)];
+        [val addGestureRecognizer:tv];
+    }
     [card addSubview:val];
 
-    bw = (iw - 4 * 5) / 5.0;
-    for (i = 0; i < presets.count; i++) {
-        b = [self mini:[NSString stringWithFormat:@"%@", presets[i]]
-                action:@selector(onFindThreshPreset:)];
-        b.tag = (NSInteger)([presets[i] doubleValue] * 100);
-        b.frame = CGRectMake(18 + i * (bw + 5), 404, bw, 30);
-        if (fabs([step[@"thresh"] doubleValue] - [presets[i] doubleValue]) < 0.005) {
+    {
+        double cur = [step[@"thresh"] doubleValue];
+        UILabel *tip;
+
+        b = [self mini:@"0.80" action:@selector(onFindThreshPreset:)];
+        b.tag = 80;
+        b.frame = CGRectMake(18, 404, 84, 30);
+        if (fabs(cur - 0.80) < 0.005) {
             b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
         }
         [card addSubview:b];
+
+        tip = [self label:@"点右上角数值可输入自定义" size:10
+                    color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
+        tip.frame = CGRectMake(18 + 90, 410, iw - 90, 16);
+        [card addSubview:tip];
     }
 
     /* 命中后点击 */
@@ -2694,6 +2882,80 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.30 green:0.78 bl
 {
     [self closeEditors];
     _editingStep = nil;
+}
+
+/* 点「自定义阈值」弹键盘输入 0.50 ~ 1.00 */
+- (void)onFindThreshCustom:(id)sender
+{
+    UIAlertController *al;
+    UIWindow *appWin;
+    UIViewController *host;
+    NSMutableDictionary *step = _editingStep;
+    __block UITextField *field = nil;
+
+    if (!self.window || !step) return;
+
+    al = [UIAlertController alertControllerWithTitle:@"自定义阈值"
+                                             message:@"填 0.50 ~ 1.00，越大越严格"
+                                      preferredStyle:UIAlertControllerStyleAlert];
+    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = [NSString stringWithFormat:@"%.2f", [step[@"thresh"] doubleValue]];
+        tf.keyboardType = UIKeyboardTypeDecimalPad;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        tf.textAlignment = NSTextAlignmentCenter;
+        field = tf;
+    }];
+
+    [al addAction:[UIAlertAction actionWithTitle:@"取消"
+                                          style:UIAlertActionStyleCancel
+                                        handler:^(UIAlertAction *a) {
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+    }]];
+
+    [al addAction:[UIAlertAction actionWithTitle:@"确定"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        NSString *txt = (field.text ?: @"");
+        double v = [txt doubleValue];
+
+        if (v > 1.0) v = v / 100.0;      /* 顺手兼容填 80 的情况 */
+        if (v < 0.50) v = 0.50;
+        if (v > 1.00) v = 1.00;
+
+        step[@"thresh"] = @(v);
+        ACSaveScript();
+        [self refreshList];
+
+        gAllowWindowKey = NO;
+        if (appWin) [appWin makeKeyWindow];
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+    }]];
+
+    appWin = [self appKeyWindow];
+
+    gAllowWindowKey = YES;
+    [self.window makeKeyWindow];
+
+    host = self.window.rootViewController;
+    if (host) host = [self topVC:host];
+
+    if (!host) {
+        gAllowWindowKey = NO;
+        [self setHUD:@"拿不到窗口，键盘无法弹出"];
+        return;
+    }
+
+    @try {
+        [host presentViewController:al animated:YES completion:nil];
+    } @catch (NSException *e) {
+        gAllowWindowKey = NO;
+        [self setHUD:@"键盘不可用"];
+    }
 }
 
 - (void)onFindMinus:(UIButton *)sender
@@ -3380,7 +3642,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     [self closeSheets];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
     dim.tag = 9901;
     {
         UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -3393,23 +3655,131 @@ static BOOL ACLoadConfigFile(NSString *path)
     w = MIN(sb.size.width - 56, 330);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
     card.center = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
-    card.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.99];
-    card.layer.cornerRadius = 20;
+    card.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
+    card.layer.cornerRadius = 22;
     card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
     card.layer.shadowColor = [UIColor blackColor].CGColor;
-    card.layer.shadowOpacity = 0.5;
-    card.layer.shadowRadius = 22;
-    card.layer.shadowOffset = CGSizeMake(0, 12);
+    card.layer.shadowOpacity = 0.38;
+    card.layer.shadowRadius = 28;
+    card.layer.shadowOffset = CGSizeMake(0, 16);
     card.tag = 9902;
     [root addSubview:card];
 
-    t = [self label:title size:15 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(0, 0, w, 50);
+    t = [self label:title size:16 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentLeft;
+    t.frame = CGRectMake(20, 0, w - 40, 50);
     [card addSubview:t];
 
+    {
+        UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, 49.5, w, 0.5)];
+
+        line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+        line.userInteractionEnabled = NO;
+        [card addSubview:line];
+    }
+
+    [self enableDragResize:card stripHeight:50.0];
+
     return card;
+}
+
+/* 给浮层加上「拖顶部移动 + 双指缩放」，缩放 55% ~ 160% */
+- (CGFloat)floatScaleOf:(UIView *)card
+{
+    NSNumber *v = objc_getAssociatedObject(card, "fscale");
+
+    return v ? v.doubleValue : 1.0;
+}
+
+- (void)onFloatPan:(UIPanGestureRecognizer *)g
+{
+    UIView *strip = g.view;
+    UIView *card = objc_getAssociatedObject(strip, "card");
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGFloat sc;
+    CGPoint t;
+
+    if (!card) return;
+
+    sc = [self floatScaleOf:card];
+    t = [g translationInView:card.superview];
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        objc_setAssociatedObject(strip, "c0", [NSValue valueWithCGPoint:card.center],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        NSValue *v = objc_getAssociatedObject(strip, "c0");
+        CGPoint c0 = v ? [v CGPointValue] : card.center;
+
+        card.center = CGPointMake(c0.x + t.x, c0.y + t.y);
+        return;
+    }
+
+    {
+        CGFloat hw = card.bounds.size.width * sc / 2.0;
+        CGFloat hh = card.bounds.size.height * sc / 2.0;
+        CGPoint c = card.center;
+        CGFloat minX = hw - 80.0, maxX = sb.size.width - hw + 80.0;
+        CGFloat minY = hh - 80.0, maxY = sb.size.height - hh + 80.0;
+
+        if (minX > maxX) minX = maxX = sb.size.width / 2.0;
+        if (minY > maxY) minY = maxY = sb.size.height / 2.0;
+
+        c.x = MAX(minX, MIN(maxX, c.x));
+        c.y = MAX(minY, MIN(maxY, c.y));
+        card.center = c;
+    }
+}
+
+- (void)onFloatPinch:(UIPinchGestureRecognizer *)g
+{
+    UIView *card = g.view;
+    CGFloat base, ns;
+
+    if (!card) return;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        objc_setAssociatedObject(card, "f0", @([self floatScaleOf:card]),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateChanged) return;
+
+    {
+        NSNumber *v = objc_getAssociatedObject(card, "f0");
+        base = v ? v.doubleValue : 1.0;
+    }
+
+    ns = MAX(0.55, MIN(1.60, base * g.scale));
+    card.transform = CGAffineTransformMakeScale(ns, ns);
+    objc_setAssociatedObject(card, "fscale", @(ns), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+- (void)enableDragResize:(UIView *)card stripHeight:(CGFloat)sh
+{
+    UIView *strip;
+    UIPanGestureRecognizer *pan;
+    UIPinchGestureRecognizer *pinch;
+
+    if (!card) return;
+
+    strip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, card.bounds.size.width, sh)];
+    strip.backgroundColor = [UIColor clearColor];
+    strip.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [card insertSubview:strip atIndex:0];
+    objc_setAssociatedObject(strip, "card", card, OBJC_ASSOCIATION_ASSIGN);
+
+    pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onFloatPan:)];
+    pan.cancelsTouchesInView = NO;
+    [strip addGestureRecognizer:pan];
+
+    pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(onFloatPinch:)];
+    pinch.cancelsTouchesInView = NO;
+    [card addGestureRecognizer:pinch];
 }
 
 /* 点弹层以外的遮罩 = 关闭，不用非得按按钮 */
@@ -3417,6 +3787,13 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     [self closeSheets];
     _editingStep = nil;
+
+    /* 点空白关掉「添加动作」= 这一次不加，顺便取消分支选中 */
+    if (gEditTarget || gEditTargetName) {
+        gEditTarget = nil;
+        gEditTargetName = nil;
+        [self refreshList];
+    }
 }
 
 - (void)closeSheets
@@ -3443,14 +3820,16 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
 
     b.frame = CGRectMake(12, y, w - 24, sub.length ? 56 : 46);
-    b.backgroundColor = color ? color : [UIColor colorWithWhite:1.0 alpha:0.09];
-    b.layer.cornerRadius = 11;
+    b.backgroundColor = color ? color : [UIColor colorWithWhite:1.0 alpha:0.045];
+    b.layer.cornerRadius = 14;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
     [b addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
     if (block) objc_setAssociatedObject(b, "blk", block, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
     if (sub.length) {
-        UILabel *l1 = [self label:title size:14 color:[UIColor whiteColor] bold:YES];
-        UILabel *l2 = [self label:sub size:11 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+        UILabel *l1 = [self label:title size:14.5 color:[UIColor whiteColor] bold:YES];
+        UILabel *l2 = [self label:sub size:11 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
 
         l1.frame = CGRectMake(14, 9, w - 52, 20);
         l1.userInteractionEnabled = NO;
@@ -3482,17 +3861,17 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"设置" height:602];
+    card = [self sheetCard:@"设置" height:474];
 
     /* 欢迎卡片 */
     info = [[UIView alloc] initWithFrame:CGRectMake(12, 52, w - 24, 152)];
-    info.backgroundColor = [UIColor colorWithRed:0.15 green:0.23 blue:0.32 alpha:1.0];
-    info.layer.cornerRadius = 13;
+    info.backgroundColor = [ACBlue() colorWithAlphaComponent:0.10];
+    info.layer.cornerRadius = 16;
     info.layer.borderWidth = 1.0;
-    info.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    info.layer.borderColor = [ACBlue() colorWithAlphaComponent:0.22].CGColor;
     [card addSubview:info];
 
-    t = [self label:@"欢迎使用" size:21 color:[UIColor whiteColor] bold:YES];
+    t = [self label:@"欢迎使用" size:19 color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentCenter;
     t.frame = CGRectMake(0, 16, w - 24, 28);
     [info addSubview:t];
@@ -3516,23 +3895,6 @@ static BOOL ACLoadConfigFile(NSString *path)
                    sub:@"识图 / 分支 / 运行 怎么用"
                  color:nil
                  block:^{ [self showHelp]; }];
-
-    y = [self sheetRow:card y:y width:w
-                 title:@"按键位置"
-                   sub:[self dockDesc]
-                 color:[UIColor colorWithWhite:1.0 alpha:0.07]
-                 block:^{ [self showDockPos]; }];
-
-    y = [self sheetRow:card y:y width:w
-                 title:@"快捷键"
-                   sub:([self volKeysOn] ? @"已开启：音量+ 运行 · 音量− 停止"
-                                          : @"音量+ 开始运行 · 音量− 停止（点击开启）")
-                 color:[UIColor colorWithWhite:1.0 alpha:0.07]
-                 block:^{
-                     [self setVolumeKeys:![self volKeysOn]];
-                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                                    dispatch_get_main_queue(), ^{ [self onSettings]; });
-                 }];
 
     y = [self sheetRow:card y:y width:w
                  title:@"联系作者"
@@ -3580,28 +3942,26 @@ static BOOL ACLoadConfigFile(NSString *path)
     @"1. 底部「+」选动作，加到当前流程\n"
     @"2. 「识图」会进入框选，框住要识别的图案\n"
     @"3. 点识图卡片可调阈值、改成命中后自动点击\n"
-    @"4. 识图卡片下有「成功分支 / 失败分支」，先点右侧\n"
-    @"    按钮，再按「+」，动作就加进那条分支\n"
+    @"4. 点识图卡片下的「如果 / 否则」分支条，会直接\n"
+    @"    弹出「添加动作」，加进去的动作就跑在那条分支\n"
     @"5. 「−」进入删除模式，点哪条删哪条\n"
     @"6. 识图弹层里有「判断是否命中」，可当场测一次\n"
-    @"7. 「提示」会在屏幕顶部显示文字，默认显示 2 秒、不暂停脚本\n"
+    @"7. 「提示」会在屏幕顶部显示文字，默认 2 秒、不暂停脚本\n"
     @"8. 「•••」导出的是加密 .eyac 文件，别人改不了；\n"
     @"    也能从「文件」里选 .eyac 导进来\n"
     @"9. 「▶」开始运行，整条跑完自动循环\n"
     @"10. 双指捏合缩放面板（25%~100%），按住标题栏可拖动位置\n"
-    @"11. 设置 →「按键位置」，四个按键可换到上 / 左 / 右\n"
-    @"12. 长按卡片可拖动排序；左滑露出「删除」，点它才删\n"
-    @"13. 设置 →「快捷键」：音量+ 开始运行、音量− 停止";
+    @"11. 长按卡片可拖动排序；左滑露出「删除」，点它才删";
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"使用说明" height:472];
+    card = [self sheetCard:@"使用说明" height:414];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
-    t.frame = CGRectMake(18, 52, w - 36, 342);
+    t.frame = CGRectMake(18, 52, w - 36, 288);
     [card addSubview:t];
 
-    [self sheetRow:card y:406 width:w
+    [self sheetRow:card y:352 width:w
              title:@"知道了" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -3612,7 +3972,10 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"添加动作" height:264];
+    card = [self sheetCard:(gEditTargetName.length > 0
+                            ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
+                            : @"添加动作")
+                    height:264];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -3637,7 +4000,9 @@ static BOOL ACLoadConfigFile(NSString *path)
 - (void)onDeleteMode
 {
     _deleteMode = !_deleteMode;
-    _delBtn.backgroundColor = _deleteMode ? ACRedC() : ACOrange();
+    _delBtn.backgroundColor = _deleteMode ? ACRedC() : [UIColor colorWithWhite:1.0 alpha:0.07];
+    [_delBtn setTitleColor:(_deleteMode ? [UIColor whiteColor] : ACOrange())
+                  forState:UIControlStateNormal];
     [self refreshList];
 }
 
@@ -3647,7 +4012,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"功能" height:360];
+    card = [self sheetCard:@"功能" height:296];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -3668,11 +4033,6 @@ static BOOL ACLoadConfigFile(NSString *path)
                  color:nil
                  block:^{ [self showConfigs:YES]; }];
 
-    [self sheetRow:card y:y width:w
-             title:@"面板大小 / 位置"
-               sub:@"双指缩放 25%~100%、按住标题栏拖动；点这里恢复默认"
-             color:[UIColor colorWithWhite:1.0 alpha:0.13]
-             block:^{ [self resetPanelGeometry]; }];
 }
 
 #pragma mark 导出 / 导入 / 配置管理
@@ -4288,23 +4648,29 @@ static BOOL ACLoadConfigFile(NSString *path)
     if (y0 < 40) y0 = 40;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    card.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.98];
-    card.layer.cornerRadius = 16;
+    card.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
+    card.layer.cornerRadius = 20;
     card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    card.layer.shadowColor = [UIColor blackColor].CGColor;
+    card.layer.shadowOpacity = 0.38;
+    card.layer.shadowRadius = 26;
+    card.layer.shadowOffset = CGSizeMake(0, 14);
     _pickCard = card;
     [root addSubview:card];
 
-    t = [self label:@"搜索区域" size:15 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(0, 12, w, 20);
+    t = [self label:@"搜索区域" size:16 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentLeft;
+    t.frame = CGRectMake(20, 12, w - 40, 22);
     [card addSubview:t];
 
-    hint = [self label:@"点方向键微调位置，白色框是当前截取范围"
-                 size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    hint.textAlignment = NSTextAlignmentCenter;
-    hint.frame = CGRectMake(6, 36, w - 12, 14);
+    hint = [self label:@"点方向键微调，拖标题可移窗、双指可缩放"
+                 size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+    hint.textAlignment = NSTextAlignmentLeft;
+    hint.frame = CGRectMake(20, 36, w - 40, 14);
     [card addSubview:hint];
+
+    [self enableDragResize:card stripHeight:54.0];
 
     pvBox = [[UIView alloc] initWithFrame:CGRectMake((w - 108) / 2.0, 58, 108, 108)];
     pvBox.backgroundColor = [UIColor whiteColor];
@@ -4541,6 +4907,13 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     if (![self volKeysOn]) return;
     if (_pickingRect || _mask) return;   /* 正在框选就别抢按键 */
+    {
+        /* 有弹层开着就先不理音量键，免得调阈值时误触发运行 */
+        UIView *root = self.window.rootViewController.view;
+        for (UIView *sv in root.subviews) {
+            if (sv.tag == 9901 || sv.tag == 9902) return;
+        }
+    }
 
     if (up) {
         if (gRunning) {
