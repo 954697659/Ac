@@ -57,7 +57,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.47";
+static NSString * const kACVersion     = @"9.49";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -601,6 +601,51 @@ static UIImage *ACCropForStep(UIImage *shot, NSDictionary *step, CGRect *outPx)
     }
 }
 
+/* 模板图缓存：识图每次循环都要读一次 PNG，长跑时会一直解码、掉帧、涨内存。
+   这里按文件名缓存解码结果，最多留 24 张，超了就清空重来 */
+static NSMutableDictionary *gTemplateCache = nil;
+static NSLock *gTemplateLock = nil;
+
+static NSLock *ACTemplateLock(void)
+{
+    static dispatch_once_t once;
+
+    dispatch_once(&once, ^{ gTemplateLock = [[NSLock alloc] init]; });
+    return gTemplateLock;
+}
+
+static UIImage *ACTemplateCached(NSString *name)
+{
+    NSString *path;
+    UIImage *img;
+
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+
+    path = [ACDir() stringByAppendingPathComponent:name];
+
+    [ACTemplateLock() lock];
+    if (!gTemplateCache) gTemplateCache = [NSMutableDictionary dictionary];
+
+    img = gTemplateCache[path];
+    if (!img) {
+        img = [UIImage imageWithContentsOfFile:path];
+        if (img) {
+            if (gTemplateCache.count >= 24) [gTemplateCache removeAllObjects];
+            gTemplateCache[path] = img;
+        }
+    }
+    [ACTemplateLock() unlock];
+
+    return img;
+}
+
+static void ACClearTemplateCache(void)
+{
+    [ACTemplateLock() lock];
+    [gTemplateCache removeAllObjects];
+    [ACTemplateLock() unlock];
+}
+
 static BOOL ACExecFind(NSDictionary *step, int depth)
 {
     NSString *image = step[@"image"];
@@ -632,8 +677,7 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
             hitOK = NO;
 
             shot = ACSnapshotSync();
-            timg = [UIImage imageWithContentsOfFile:
-                    [ACDir() stringByAppendingPathComponent:image]];
+            timg = ACTemplateCached(image);
 
             if (shot) {
                 CGRect off = CGRectZero;
@@ -711,6 +755,7 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
             type = step[@"type"];
             if (![type isKindOfClass:[NSString class]]) continue;
 
+            @try {
             if ([type isEqualToString:@"tap"]) {
                 ACExecTap(step);
                 ACNotify([NSString stringWithFormat:@"点击 (%.0f,%.0f)",
@@ -732,6 +777,10 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
                 if (dur < 0) dur = 0;
                 ACShowBadgeDur(t, dur);
                 ACNotify([NSString stringWithFormat:@"提示：%@（%@，不暂停）", t, ACDurText(dur)]);
+            }
+            } @catch (NSException *e) {
+                /* 单步异常就地吞掉，防止一条坏数据让整个 App 崩掉 */
+                ACNotify(@"这一步出错，已跳过");
             }
         }
     }
@@ -772,6 +821,7 @@ static NSTimer *gTapNudgeTimer = nil;
 static NSTimer *gPickNudgeTimer = nil;
 static UIBackgroundTaskIdentifier gACBGTask = 0;
 static BOOL gACBGTaskValid = NO;
+static NSInteger gACBGRenew = 0;
 
 /* 打赏收款码，下载成功后存这里，打开微信时复制到剪贴板 / 存相册 */
 static UIImage *gRewardQR = nil;
@@ -1001,6 +1051,7 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 /* 回到前台后把悬浮窗和面板恢复出来 */
 - (void)onAppReturn:(NSNotification *)n
 {
+    gACBGRenew = 0;
     [self endBackgroundTaskIfNeeded];
     [self startTopWatchdog];
 
@@ -1034,6 +1085,13 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 
         [[UIApplication sharedApplication] endBackgroundTask:gACBGTask];
         gACBGTaskValid = NO;
+
+        /* 短暂离开（跳微信、看通知）时续一次，回来不会掉线；
+           但最多续 4 次，再长就老老实实挂起，避免被系统判定违规回收 */
+        if (gACBGRenew < 4) {
+            gACBGRenew++;
+            dispatch_async(dispatch_get_main_queue(), ^{ [self onAppBackground:nil]; });
+        }
     }];
     gACBGTaskValid = (gACBGTask != UIBackgroundTaskInvalid);
 }
@@ -1061,6 +1119,7 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     [self stopHoldTimers];
 
     /* 4. 能重建的大图先放掉（正在框选时不动，避免把框选流程弄断） */
+    ACClearTemplateCache();
     if (!_pickingRect) {
         _pickShot = nil;
         _pickPreview.image = nil;
@@ -5294,29 +5353,23 @@ completionHandler:^(BOOL ok) {
     UILabel *t;
     CGFloat w;
     NSString *txt =
-    @"1. 底部「+」选动作，加到当前流程\n"
-    @"2. 「识图」会进入框选，框住要识别的图案\n"
-    @"3. 点识图卡片可调阈值、改成命中后自动点击\n"
-    @"4. 点识图卡片下的「如果 / 否则」分支条，会直接\n"
-    @"    弹出「添加动作」，加进去的动作就跑在那条分支\n"
-    @"5. 「−」进入删除模式，点哪条删哪条\n"
-    @"6. 识图弹层里有「判断是否命中」，可当场测一次\n"
-    @"7. 「提示」会在屏幕顶部显示文字，默认 2 秒、不暂停脚本\n"
-    @"8. 「•••」导出的是加密 .eyac 文件，别人改不了；\n"
-    @"    也能从「文件」里选 .eyac 导进来\n"
-    @"9. 「▶」开始运行，整条跑完自动循环\n"
-    @"10. 双指捏合缩放面板（25%~100%），按住标题栏可拖动位置\n"
-    @"11. 长按卡片可拖动排序；左滑露出「删除」，点它才删";
+    @"1  「+」加动作：识图 / 点击 / 提示 / 等待\n"
+    @"2  识图＝截屏框住目标，命中就点它\n"
+    @"3  「如果 / 否则」＝命中、未命中各走一条\n"
+    @"4  「▶」循环跑，「−」进删除模式\n"
+    @"5  音量+ 开始、音量− 停止\n"
+    @"6  「•••」导出 / 导入加密配置\n"
+    @"7  面板可拖动、双指缩放，长按卡片排序";
 
     w = MIN([UIScreen mainScreen].bounds.size.width - 56, 264);
-    card = [self sheetCard:@"使用说明" height:414];
+    card = [self sheetCard:@"使用说明" height:252];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
-    t.frame = CGRectMake(18, 52, w - 36, 288);
+    t.frame = CGRectMake(18, 54, w - 36, 146);
     [card addSubview:t];
 
-    [self sheetRow:card y:352 width:w
+    [self sheetRow:card y:198 width:w
              title:@"知道了" sub:nil
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
@@ -6899,7 +6952,17 @@ completionHandler:^(BOOL ok) {
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         while (gRunning) {
+            CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+
             if (!ACExecSteps(gScript, 0)) break;
+
+            /* 整条脚本跑得比 30ms 还快，说明几乎没有耗时动作，
+               这里补一点间隔，避免空转 100% CPU 导致发烫、掉帧、被系统回收 */
+            {
+                CFAbsoluteTime dt = CFAbsoluteTimeGetCurrent() - t0;
+
+                if (dt < 0.03) usleep((useconds_t)((0.03 - dt) * 1000000.0));
+            }
         }
         gRunning = NO;
         dispatch_async(dispatch_get_main_queue(), ^{
