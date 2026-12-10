@@ -14,6 +14,7 @@
 //
 
 #import <UIKit/UIKit.h>
+#import <Vision/Vision.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -44,7 +45,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.15";
+static NSString * const kACVersion     = @"9.18";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -762,6 +763,9 @@ static UIImage *gRewardQR = nil;
 /* 打赏收款码图片地址，换码只改这里 */
 static NSString * const kACRewardQRURL = @"https://s41.ax1x.com/2026/12/10/puppPds.jpg";
 
+/* 从收款码里解出来的链接（wxp:// 微信收款 / https://qr.alipay.com 支付宝） */
+static NSString *gRewardQRPayload = nil;
+
 /* 悬浮窗层级：远高于 App 自己的弹窗 / 广告 / 键盘之外的浮层（键盘窗口约 1e7，落在它下面） */
 static const CGFloat kACOverlayLevel = 9000000.0;
 
@@ -1393,7 +1397,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     /* 边缘拖拽手柄：右边改宽、下边改高、右下角同时改 */
     {
         UIView *hr = [[UIView alloc] initWithFrame:CGRectMake(w - 14, 80, 14, h - 80 - 96)];
-        UIView *hb = [[UIView alloc] initWithFrame:CGRectMake(40, h - 14, w - 104, 14)];
+        UIView *hb = [[UIView alloc] initWithFrame:CGRectMake(34, h - 14, w - 68, 14)];
         UIView *hc = [[UIView alloc] initWithFrame:CGRectMake(w - 32, h - 32, 32, 32)];
         UIView *bar;
 
@@ -1593,6 +1597,21 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
 #pragma mark 面板拖动 / 缩放
 
+/* 当前面板尺寸下允许的最大缩放：保证缩放后面板不超出屏幕 */
+- (CGFloat)maxScaleForBounds
+{
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGSize bs = _panel.bounds.size;
+    CGFloat limW = sb.size.width - 16.0;
+    CGFloat limH = sb.size.height - 80.0;
+    CGFloat m = 1.0;
+
+    if (bs.width > 1) m = MIN(m, limW / bs.width);
+    if (bs.height > 1) m = MIN(m, limH / bs.height);
+
+    return MAX(0.25, MIN(1.0, m));
+}
+
 - (CGPoint)clampPanelCenter:(CGPoint)c
 {
     CGRect sb = [UIScreen mainScreen].bounds;
@@ -1605,9 +1624,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     maxX = sb.size.width - 8 - hw;
     if (minX > maxX) minX = maxX = sb.size.width / 2.0;
 
-    minY = 44 + hh * 0.2;
-    maxY = sb.size.height - 44 - hh * 0.2;
-    if (minY > maxY) minY = maxY = sb.size.height / 2.0;
+    minY = 30 + hh;
+    maxY = sb.size.height - 18 - hh;
+    if (minY > maxY) minY = maxY = MAX(30 + hh, sb.size.height / 2.0);
 
     c.x = MAX(minX, MIN(maxX, c.x));
     c.y = MAX(minY, MIN(maxY, c.y));
@@ -1623,6 +1642,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     CGPoint center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
 
     _panelScale = (saved >= 0.25 && saved <= 1.0) ? (CGFloat)saved : 0.70;
+    if (_panelScale > [self maxScaleForBounds]) _panelScale = [self maxScaleForBounds];
     _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
 
     if ([c isKindOfClass:[NSString class]] && c.length > 2) {
@@ -1696,7 +1716,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         _pinchStartScale = _panelScale;
     } else if (g.state == UIGestureRecognizerStateChanged) {
         CGFloat sc = _pinchStartScale * g.scale;
-        sc = MAX(0.25, MIN(1.0, sc));
+        CGFloat lim = [self maxScaleForBounds];
+
+        sc = MAX(0.25, MIN(lim, sc));
         _panelScale = sc;
         _panel.transform = CGAffineTransformMakeScale(sc, sc);
         _panel.center = [self clampPanelCenter:_panel.center];
@@ -1745,6 +1767,15 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     b = _panel.bounds;
     b.size = CGSizeMake(nw, nh);
     _panel.bounds = b;
+
+    {
+        CGFloat lim = [self maxScaleForBounds];
+
+        if (_panelScale > lim) {
+            _panelScale = lim;
+            _panel.transform = CGAffineTransformMakeScale(lim, lim);
+        }
+    }
 
     [self layoutPanelContent];
     _panel.center = [self clampPanelCenter:_panel.center];
@@ -4449,6 +4480,7 @@ static BOOL ACLoadConfigFile(NSString *path)
         NSURL *u = [NSURL URLWithString:kACRewardQRURL];
         __weak UIImageView *wQR = qr;
         __weak UILabel *wHint = t;
+        __weak typeof(self) weakSelf = self;
 
         [[[NSURLSession sharedSession] dataTaskWithURL:u
                                      completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
@@ -4458,7 +4490,14 @@ static BOOL ACLoadConfigFile(NSString *path)
                 if (img) {
                     gRewardQR = img;
                     wQR.image = img;
-                    wHint.text = @"点「打开微信」自动把这张码带去微信";
+                    [weakSelf decodeQR:img done:^(NSString *payload) {
+                        if (!weakSelf) return;
+                        if (payload.length) {
+                            wHint.text = @"已识别二维码内容，点按钮直接进收款页";
+                        } else {
+                            wHint.text = @"点「打开微信」自动把这张码带去微信";
+                        }
+                    }];
                 } else {
                     wHint.text = @"收款码链接已失效，把新的二维码图片发给作者更换";
                 }
@@ -4484,21 +4523,57 @@ static BOOL ACLoadConfigFile(NSString *path)
              color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
-/* 打开微信：先把收款码存相册 + 复制到剪贴板，再拉起微信 */
+/* 用 Vision 把收款码里的链接解出来（wxp:// 或 https://qr.alipay.com/...） */
+- (void)decodeQR:(UIImage *)img done:(void (^)(NSString *payload))done
+{
+    if (!img.CGImage || !done) return;
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *out = nil;
+        VNDetectBarcodesRequest *req = [[VNDetectBarcodesRequest alloc] init];
+        VNImageRequestHandler *h = [[VNImageRequestHandler alloc] initWithCGImage:img.CGImage
+                                                                         options:@{}];
+        NSError *err = nil;
+
+        if ([h performRequests:@[req] error:&err]) {
+            for (VNObservation *o in req.results) {
+                if (![o isKindOfClass:[VNBarcodeObservation class]]) continue;
+
+                NSString *p = [(VNBarcodeObservation *)o payloadStringValue];
+                if (p.length > 4) {
+                    out = p;
+                    break;
+                }
+            }
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (out) gRewardQRPayload = out;
+            done(out);
+        });
+    });
+}
+
+/* 打开微信：优先用解出来的收款链接直达，兜底才拉微信首页 */
 - (void)onOpenWeChat
 {
-    UIImage *img = gRewardQR;
     UIApplication *app = [UIApplication sharedApplication];
+    NSString *p = gRewardQRPayload;
+    BOOL isWeChat = ([p hasPrefix:@"wxp://"] || [p hasPrefix:@"weixin://"]);
+    BOOL isAlipay = ([p containsString:@"qr.alipay.com"] || [p hasPrefix:@"alipays://"]);
 
-    if (img) {
-        UIPasteboard *pb = [UIPasteboard generalPasteboard];
-
-        pb.image = img;
-        /* 允许失败（宿主 App 若没声明相册权限会静默失败，不阻断流程） */
-        UIImageWriteToSavedPhotosAlbum(img, nil, nil, NULL);
+    if (isWeChat || isAlipay) {
+        [app openURL:[NSURL URLWithString:p] options:@{} completionHandler:nil];
+        return;
     }
 
-    /* 不查 canOpenURL：注入的 dylib 没有 LSApplicationQueriesSchemes，查了必然返回 NO */
+    /* 没解出链接：把码存相册 + 复制，再拉微信自己扫 */
+    if (gRewardQR) {
+        [UIPasteboard generalPasteboard].image = gRewardQR;
+        UIImageWriteToSavedPhotosAlbum(gRewardQR, nil, nil, NULL);
+    }
+
+    /* 不查 canOpenURL：注入的 dylib 没有 LSApplicationQueriesSchemes */
     [app openURL:[NSURL URLWithString:@"weixin://"]
          options:@{}
 completionHandler:^(BOOL ok) {
