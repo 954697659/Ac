@@ -44,7 +44,9 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"8.5";
+static NSString * const kACVersion     = @"9.2";
+static NSString *gFindTestMsg = nil;
+static BOOL gFindTestOK = NO;
 static char kACRectsKey;
 static const double kDefaultThreshold = 0.80;
 static const int    kMaxDepth         = 10;
@@ -414,6 +416,11 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"click"]  = @YES;
         d[@"ok"]     = [NSMutableArray array];
         d[@"fail"]   = [NSMutableArray array];
+        d[@"regional"] = @NO;     /* NO = 全局识图，YES = 区域识图 */
+        d[@"rx"] = @0;
+        d[@"ry"] = @0;
+        d[@"rw"] = @0;
+        d[@"rh"] = @0;
         d[@"retry"]  = @(1);      /* 未找到：隔几秒重试 */
         d[@"retryCnt"] = @(0);    /* 未找到：重复几次，0 = 一直重复 */
     } else if ([type isEqualToString:@"tap"]) {
@@ -573,6 +580,40 @@ static void ACExecTap(NSDictionary *step)
     }
 }
 
+/* 区域识图：把整屏截图裁到搜索范围内，返回裁剪后图像并给出像素偏移。
+   不满足条件（非区域模式 / 区域太小 / 越界）时原样返回并保持 outPx 全 0 */
+static UIImage *ACCropForStep(UIImage *shot, NSDictionary *step, CGRect *outPx)
+{
+    BOOL regional = [step[@"regional"] boolValue];
+    CGFloat s = ACScreenScale();
+    CGRect r, px;
+
+    if (outPx) *outPx = CGRectZero;
+    if (!regional || !shot) return shot;
+
+    r = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                   [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+    if (r.size.width < 8 || r.size.height < 8) return shot;
+
+    px = CGRectMake(r.origin.x * s, r.origin.y * s, r.size.width * s, r.size.height * s);
+    px = CGRectIntersection(px, CGRectMake(0, 0,
+                                           CGImageGetWidth(shot.CGImage),
+                                           CGImageGetHeight(shot.CGImage)));
+    if (px.size.width < 8 || px.size.height < 8) return shot;
+
+    {
+        CGImageRef sub = CGImageCreateWithImageInRect(shot.CGImage, px);
+        UIImage *crop;
+
+        if (!sub) return shot;
+        crop = [UIImage imageWithCGImage:sub scale:shot.scale
+                             orientation:shot.imageOrientation];
+        CGImageRelease(sub);
+        if (outPx) *outPx = px;
+        return crop;
+    }
+}
+
 static BOOL ACExecFind(NSDictionary *step, int depth)
 {
     NSString *image = step[@"image"];
@@ -598,6 +639,7 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
             int sw = 0, sh = 0, tw = 0, th = 0;
             MatchHit hits[8];
             int n = 0;
+            CGRect regOff = CGRectZero;
 
             attempt++;
             hitOK = NO;
@@ -605,6 +647,16 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
             shot = ACSnapshotSync();
             timg = [UIImage imageWithContentsOfFile:
                     [ACDir() stringByAppendingPathComponent:image]];
+
+            if (shot) {
+                CGRect off = CGRectZero;
+                UIImage *work = ACCropForStep(shot, step, &off);
+
+                if (work != shot) {
+                    shot = work;
+                    regOff = off;
+                }
+            }
 
             if (timg) {
                 CGFloat f = ACTemplateScaleForStep(step);
@@ -621,8 +673,8 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
                 hitOK = (n > 0);
                 if (hitOK && clickAfter) {
                     CGFloat s2 = ACScreenScale();
-                    CGPoint cp = CGPointMake((hits[0].x + tw / 2.0) / s2,
-                                             (hits[0].y + th / 2.0) / s2);
+                    CGPoint cp = CGPointMake((regOff.origin.x + hits[0].x + tw / 2.0) / s2,
+                                             (regOff.origin.y + hits[0].y + th / 2.0) / s2);
                     ACDoClick(cp);
                     ACNotify([NSString stringWithFormat:@"识图命中 %.2f → 点击 (%.0f,%.0f)",
                               hits[0].score, cp.x, cp.y]);
@@ -1799,7 +1851,8 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         NSString *img = step[@"image"];
         BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
 
-        return [NSString stringWithFormat:@"阈值 %.2f · %@ · %@",
+        return [NSString stringWithFormat:@"%@ · 阈值 %.2f · %@ · %@",
+                [step[@"regional"] boolValue] ? @"区域" : @"全局",
                 [step[@"thresh"] doubleValue],
                 [step[@"click"] boolValue] ? @"命中后点击" : @"只识别",
                 has ? @"已选图" : @"未选图"];
@@ -2626,10 +2679,9 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         gAllowWindowKey = NO;
         if (appWin) [appWin makeKeyWindow];
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [self editText:step];
-        });
+        /* 改完文字直接收面板，不再自动弹回编辑窗口 */
+        [self closeSheets];
+        [self closeEditors];
     }]];
 
     appWin = [self appKeyWindow];
@@ -2741,85 +2793,127 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     return b;
 }
 
-- (UILabel *)editorValueLabel
+- (UIButton *)modeChip:(NSString *)title tag:(NSInteger)tag on:(BOOL)on
 {
-    return (UILabel *)[self.window.rootViewController.view viewWithTag:101];
+    UIButton *b = [self mini:title action:@selector(onFindMode:)];
+
+    b.tag = tag;
+    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+
+    if (on) {
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.26];
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.60].CGColor;
+        [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    } else {
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.58] forState:UIControlStateNormal];
+    }
+    return b;
 }
 
 - (void)editFind:(NSMutableDictionary *)step
 {
     UIView *card;
-    CGFloat w, iw, bw;
+    CGFloat w, iw, bw, y;
     UILabel *cap;
-    UILabel *val;
-    UILabel *pickCap;
-    UIButton *b;
-    UIButton *close;
+    UIButton *b, *close;
     NSString *img = step[@"image"];
     BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
+    BOOL regional = [step[@"regional"] boolValue];
+    double thresh = step[@"thresh"] ? [step[@"thresh"] doubleValue] : kDefaultThreshold;
 
     _editingStep = step;
 
-    card = [self openEditor:@"" height:708];
+    card = [self openEditor:@"" height:(regional ? 636.0 : 604.0)];
     w = card.frame.size.width;
     iw = w - 36;
 
     /* 标题 + 关闭 */
-    cap = [self label:@"识图动作" size:16 color:[UIColor whiteColor] bold:YES];
-    cap.frame = CGRectMake(18, 0, w - 70, 52);
+    cap = [self label:@"识图动作" size:15.5 color:[UIColor whiteColor] bold:YES];
+    cap.frame = CGRectMake(18, 0, w - 60, 46);
     [card addSubview:cap];
 
     close = [UIButton buttonWithType:UIButtonTypeSystem];
     [close setTitle:@"✕" forState:UIControlStateNormal];
     [close setTitleColor:[UIColor colorWithWhite:0.10 alpha:1.0] forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
     close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-    close.layer.cornerRadius = 16;
-    close.frame = CGRectMake(w - 48, 11, 32, 32);
-    [close addTarget:self action:@selector(onDone:) forControlEvents:UIControlEventTouchUpInside];
+    close.layer.cornerRadius = 14;
+    close.frame = CGRectMake(w - 42, 9, 28, 28);
+    [close addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:close];
 
     /* 备注 */
-    cap = [self label:@"备注" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, 60, iw, 16);
-    [card addSubview:cap];
-
     {
         NSString *n = step[@"note"];
+        BOOL hn = ([n isKindOfClass:[NSString class]] && n.length > 0);
         UIButton *nb = [self mini:@"备注" action:@selector(onFindNote:)];
 
-        nb.frame = CGRectMake(18, 78, iw, 44);
+        nb.frame = CGRectMake(18, 50, iw, 38);
         nb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
         nb.layer.cornerRadius = 10;
-        nb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
-        nb.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
-        [nb setTitle:(([n isKindOfClass:[NSString class]] && n.length > 0) ? n : @"点击输入备注")
-            forState:UIControlStateNormal];
-        [nb setTitleColor:(([n isKindOfClass:[NSString class]] && n.length > 0)
-                           ? [UIColor whiteColor]
-                           : [UIColor colorWithWhite:1.0 alpha:0.35])
+        nb.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        [nb setTitle:(hn ? n : @"备注（点这里填写）") forState:UIControlStateNormal];
+        [nb setTitleColor:(hn ? [UIColor whiteColor]
+                             : [UIColor colorWithWhite:1.0 alpha:0.35])
                 forState:UIControlStateNormal];
         [card addSubview:nb];
     }
 
+    /* 识别模式：全局 / 区域 */
+    bw = (iw - 8) / 2.0;
+
+    b = [self modeChip:@"全局识图" tag:0 on:!regional];
+    b.frame = CGRectMake(18, 96, bw, 34);
+    [card addSubview:b];
+
+    b = [self modeChip:@"区域识图" tag:1 on:regional];
+    b.frame = CGRectMake(26 + bw, 96, bw, 34);
+    [card addSubview:b];
+
+    y = 136;
+
+    if (regional) {
+        CGRect r = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                              [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+        NSString *t = (r.size.width >= 8 && r.size.height >= 8)
+            ? [NSString stringWithFormat:@"搜索范围 %.0f×%.0f  (%.0f,%.0f) · 点此重设",
+               r.size.width, r.size.height, r.origin.x, r.origin.y]
+            : @"还没框选搜索范围 · 点此框选";
+
+        b = [self mini:t action:@selector(onFindSetRegion:)];
+        b.frame = CGRectMake(18, y, iw, 32);
+        b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.14];
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.38].CGColor;
+        [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+        [card addSubview:b];
+        y += 38;
+    }
+
     /* 识别图像 */
-    cap = [self label:@"识别图像" size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, 132, iw, 16);
+    cap = [self label:@"识别图像" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, y, iw, 15);
     [card addSubview:cap];
+    y += 17;
 
     b = [self mini:@"截图选择识别图像" action:@selector(onFindPick:)];
-    b.frame = CGRectMake(18, 150, iw, 48);
+    b.frame = CGRectMake(18, y, iw, 40);
     b.backgroundColor = [UIColor colorWithRed:0.62 green:0.22 blue:0.80 alpha:0.22];
-    b.layer.cornerRadius = 12;
+    b.layer.cornerRadius = 10;
     b.layer.borderWidth = 1.0;
     b.layer.borderColor = [UIColor colorWithRed:0.78 green:0.42 blue:0.98 alpha:0.85].CGColor;
-    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    [b setTitleColor:[UIColor colorWithRed:0.85 green:0.58 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [b setTitleColor:[UIColor colorWithRed:0.85 green:0.58 blue:1.0 alpha:1.0]
+            forState:UIControlStateNormal];
     [card addSubview:b];
+    y += 44;
 
     /* 预览框 */
     {
-        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(18, 208, iw, 148)];
+        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(18, y, iw, 88)];
         UIImage *timg = has ? [UIImage imageWithContentsOfFile:
                                [ACDir() stringByAppendingPathComponent:img]] : nil;
 
@@ -2831,70 +2925,60 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         [card addSubview:box];
 
         if (timg) {
-            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(8, 8, iw - 16, 132)];
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, iw - 8, 80)];
             iv.image = timg;
             iv.contentMode = UIViewContentModeScaleAspectFit;
             [box addSubview:iv];
-
-            pickCap = [self label:[NSString stringWithFormat:@"已选择 · %.0f×%.0f",
-                                   timg.size.width, timg.size.height]
-                             size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
-        } else {
-            pickCap = [self label:@"未选择" size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
         }
-        pickCap.textAlignment = NSTextAlignmentCenter;
-        pickCap.frame = CGRectMake(18, 360, iw, 15);
-        [card addSubview:pickCap];
+
+        y += 92;
+
+        cap = [self label:(timg ? [NSString stringWithFormat:@"已选择 · %.0f×%.0f",
+                                   timg.size.width, timg.size.height]
+                               : @"未选择")
+                    size:10 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+        cap.textAlignment = NSTextAlignmentCenter;
+        cap.frame = CGRectMake(18, y, iw, 14);
+        [card addSubview:cap];
+        y += 20;
     }
 
     /* 阈值 */
-    cap = [self label:@"匹配阈值 · 越高越严格" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, 384, 170, 15);
+    cap = [self label:@"匹配阈值 · 越高越严格" size:11
+                color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.frame = CGRectMake(18, y, iw, 15);
     [card addSubview:cap];
-
-    val = [self label:[NSString stringWithFormat:@"%.2f", [step[@"thresh"] doubleValue]]
-                size:13 color:ACCyan() bold:YES];
-    val.textAlignment = NSTextAlignmentRight;
-    val.frame = CGRectMake(w - 100, 383, 82, 16);
-    val.tag = 101;
-    val.userInteractionEnabled = YES;
-    {
-        UITapGestureRecognizer *tv = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                            action:@selector(onFindThreshCustom:)];
-        [val addGestureRecognizer:tv];
-    }
-    [card addSubview:val];
+    y += 17;
 
     {
-        double cur = [step[@"thresh"] doubleValue];
-        UILabel *tip;
+        CGFloat tw2 = 120.0;
 
-        b = [self mini:@"0.80" action:@selector(onFindThreshPreset:)];
-        b.tag = 80;
-        b.frame = CGRectMake(18, 404, 84, 30);
-        if (fabs(cur - 0.80) < 0.005) {
-            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.30];
-        }
+        b = [self mini:[NSString stringWithFormat:@"%.2f", thresh]
+               action:@selector(onFindThreshCustom:)];
+        b.frame = CGRectMake(18 + (iw - tw2) / 2.0, y, tw2, 34);
+        b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+        b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.20];
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
         [card addSubview:b];
-
-        tip = [self label:@"点右上角数值可输入自定义" size:10
-                    color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
-        tip.frame = CGRectMake(18 + 90, 410, iw - 90, 16);
-        [card addSubview:tip];
+        y += 42;
     }
 
     /* 命中后点击 */
     b = [self mini:([step[@"click"] boolValue] ? @"命中后：点击图像 ✓" : @"命中后：只识别不点击")
            action:@selector(onFindToggleClick:)];
-    b.frame = CGRectMake(18, 444, iw, 38);
+    b.frame = CGRectMake(18, y, iw, 34);
     b.tag = 102;
     [card addSubview:b];
+    y += 42;
 
     /* 未找到：重复本动作 */
     cap = [self label:@"未找到时继续重复本动作" size:11
                 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
-    cap.frame = CGRectMake(18, 494, iw, 15);
+    cap.frame = CGRectMake(18, y, iw, 15);
     [card addSubview:cap];
+    y += 17;
 
     {
         double rSec = step[@"retry"] ? [step[@"retry"] doubleValue] : 1.0;
@@ -2903,55 +2987,107 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 
         b = [self mini:[NSString stringWithFormat:@"隔 %@", ACDurText(rSec)]
                action:@selector(onFindRetrySec:)];
-        b.frame = CGRectMake(18, 514, cw, 38);
-        b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        b.frame = CGRectMake(18, y, cw, 34);
+        b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
         [b setTitleColor:ACCyan() forState:UIControlStateNormal];
         b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
         b.layer.borderWidth = 1.0;
-        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.42].CGColor;
         [card addSubview:b];
 
         b = [self mini:(rCnt <= 0 ? @"不重复" : [NSString stringWithFormat:@"重复 %ld 次", (long)rCnt])
                action:@selector(onFindRetryCnt:)];
-        b.frame = CGRectMake(28 + cw, 514, cw, 38);
-        b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        b.frame = CGRectMake(28 + cw, y, cw, 34);
+        b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
         [b setTitleColor:ACCyan() forState:UIControlStateNormal];
         b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
         b.layer.borderWidth = 1.0;
-        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+        b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.42].CGColor;
         [card addSubview:b];
+        y += 40;
     }
 
-    cap = [self label:@"点按钮可改秒数 1~60 / 次数 0~99 · 次数 0 表示不重复"
-                size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+    cap = [self label:@"点按钮改秒数 1~60 / 次数 0~99 · 0 表示不重复"
+                size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.38] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(18, 558, iw, 15);
+    cap.frame = CGRectMake(18, y, iw, 13);
     [card addSubview:cap];
+    y += 19;
 
     /* 测一次 */
     b = [self mini:@"判断是否命中（测一次）" action:@selector(onFindTest:)];
-    b.frame = CGRectMake(18, 584, iw, 38);
+    b.frame = CGRectMake(18, y, iw, 36);
     b.backgroundColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.52 alpha:0.9];
     [card addSubview:b];
+    y += 44;
 
-    cap = [self label:@"点上面按钮，对当前画面测一次"
-                size:10 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
-    cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(18, 628, iw, 15);
-    cap.tag = 104;
-    [card addSubview:cap];
+    {
+        BOOL hs = (gFindTestMsg.length > 0);
+        UIColor *rc = hs
+            ? (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.82 blue:0.60 alpha:1.0]
+                           : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0])
+            : [UIColor colorWithWhite:1.0 alpha:0.45];
+
+        cap = [self label:(hs ? gFindTestMsg : @"点上面按钮，对当前画面测一次")
+                    size:9.5 color:rc bold:hs];
+        cap.textAlignment = NSTextAlignmentCenter;
+        cap.frame = CGRectMake(12, y, w - 24, 14);
+        cap.tag = 104;
+        [card addSubview:cap];
+        y += 20;
+    }
 
     /* 取消 / 确定 */
     bw = (iw - 10) / 2.0;
+
     b = [self mini:@"取消" action:@selector(onDone:)];
-    b.frame = CGRectMake(18, 652, bw, 42);
+    b.frame = CGRectMake(18, y, bw, 40);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     [card addSubview:b];
 
     b = [self mini:@"确定" action:@selector(onDone:)];
-    b.frame = CGRectMake(28 + bw, 652, bw, 42);
+    b.frame = CGRectMake(28 + bw, y, bw, 40);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.26];
     [card addSubview:b];
+}
+
+/* 全局 / 区域模式切换 */
+- (void)onFindMode:(UIButton *)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+    step[@"regional"] = @(sender.tag == 1);
+    ACSaveScript();
+    [self editFind:step];
+}
+
+/* 框选区域识图的搜索范围 */
+- (void)onFindSetRegion:(UIButton *)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self closeEditors];
+    [self pickRectThen:^(CGRect rect) {
+        if (!step) return;
+
+        if (rect.size.width < 8 || rect.size.height < 8) {
+            [self setHUD:@"框选太小，已取消"];
+            return;
+        }
+
+        step[@"regional"] = @YES;
+        step[@"rx"] = @(rect.origin.x);
+        step[@"ry"] = @(rect.origin.y);
+        step[@"rw"] = @(rect.size.width);
+        step[@"rh"] = @(rect.size.height);
+        ACSaveScript();
+        [self setHUD:@"搜索范围已保存"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+    }];
 }
 
 /* 未找到：重试间隔（秒） */
@@ -2969,13 +3105,11 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
               apply:^(double v) {
         step[@"retry"] = @(v);
         ACSaveScript();
-        [self refreshList];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+        [self editFind:step];
     }];
 }
 
-/* 未找到：重复次数，0 = 不限 */
+/* 未找到：重复次数，0 = 不重复 */
 - (void)onFindRetryCnt:(id)sender
 {
     NSMutableDictionary *step = _editingStep;
@@ -2990,9 +3124,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
               apply:^(double v) {
         step[@"retryCnt"] = @((NSInteger)v);
         ACSaveScript();
-        [self refreshList];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+        [self editFind:step];
     }];
 }
 
@@ -3007,29 +3139,21 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [self onFindRepick:sender];
 }
 
-- (void)onFindThreshPreset:(UIButton *)sender
-{
-    double v = sender.tag / 100.0;
-    UILabel *l;
-
-    if (!_editingStep) return;
-    _editingStep[@"thresh"] = @(v);
-    ACSaveScript();
-
-    l = (UILabel *)[self.window.rootViewController.view viewWithTag:101];
-    l.text = [NSString stringWithFormat:@"%.2f", v];
-
-    [self refreshList];
-    [self editFind:_editingStep];
-}
-
 - (void)onDone:(UIButton *)sender
 {
+    [self closeEditors];
+    [self closeSheets];
+    _editingStep = nil;
+}
+
+/* 弹层右上角 ✕：弹层与编辑器一起清掉 */
+- (void)onCloseSheetBtn:(UIButton *)sender
+{
+    [self closeSheets];
     [self closeEditors];
     _editingStep = nil;
 }
 
-/* 点「自定义阈值」弹键盘输入 0.50 ~ 1.00 */
 - (void)onFindThreshCustom:(id)sender
 {
     UIAlertController *al;
@@ -3103,26 +3227,6 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     }
 }
 
-- (void)onFindMinus:(UIButton *)sender
-{
-    double v = [_editingStep[@"thresh"] doubleValue] - 0.01;
-    if (v < 0.50) v = 0.50;
-    _editingStep[@"thresh"] = @(v);
-    [self editorValueLabel].text = [NSString stringWithFormat:@"%.2f", v];
-    ACSaveScript();
-    [self refreshList];
-}
-
-- (void)onFindPlus:(UIButton *)sender
-{
-    double v = [_editingStep[@"thresh"] doubleValue] + 0.01;
-    if (v > 1.00) v = 1.00;
-    _editingStep[@"thresh"] = @(v);
-    [self editorValueLabel].text = [NSString stringWithFormat:@"%.2f", v];
-    ACSaveScript();
-    [self refreshList];
-}
-
 - (void)onFindToggleClick:(UIButton *)sender
 {
     BOOL on = ![_editingStep[@"click"] boolValue];
@@ -3181,31 +3285,48 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
 {
     NSMutableDictionary *step = _editingStep;
     NSString *image = step[@"image"];
-    double thresh = [step[@"thresh"] doubleValue];
-    UILabel *res = (UILabel *)[self.window.rootViewController.view viewWithTag:104];
+    double thresh = step[@"thresh"] ? [step[@"thresh"] doubleValue] : kDefaultThreshold;
+    UIView *root = self.window.rootViewController.view;
+    UILabel *res = (UILabel *)[root viewWithTag:104];
 
     if (![image isKindOfClass:[NSString class]] || image.length == 0) {
-        if (res) res.text = @"还没选图，先点「重新框选图片」";
+        if (res) res.text = @"还没选图，先点「截图选择识别图像」";
         return;
     }
 
-    if (res) res.text = @"正在比对…";
-    sender.enabled = NO;
+    /* 收起连点器所有弹层与主面板，让出干净画面 */
+    [self closeSheets];
+    [self closeEditors];
+    self.window.alpha = 0.0;
 
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
         UIImage *shot = ACSnapshotSync();
-        UIImage *timg = [UIImage imageWithContentsOfFile:[ACDir() stringByAppendingPathComponent:image]];
+        UIImage *timg = [UIImage imageWithContentsOfFile:
+                         [ACDir() stringByAppendingPathComponent:image]];
         uint8_t *sbuf = NULL;
         uint8_t *tbuf = NULL;
         int sw = 0, sh = 0, tw = 0, th = 0;
         MatchHit hits[8];
+        int n = 0;
+        double best = 0;
+        NSString *msg = nil;
+        CGRect regOff = CGRectZero;
+
+        if (shot) {
+            CGRect off = CGRectZero;
+            UIImage *work = ACCropForStep(shot, step, &off);
+
+            if (work != shot) {
+                shot = work;
+                regOff = off;
+            }
+        }
+
         if (timg) {
             CGFloat f = ACTemplateScaleForStep(step);
             if (f != 1.0) timg = ACScaleImage(timg, f);
         }
-        int n = 0;
-        double best = 0;
-        NSString *msg;
 
         if (shot && timg) {
             sbuf = ACGrayBuffer(shot, &sw, &sh);
@@ -3215,30 +3336,31 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
         if (sbuf && tbuf && tw > 2 && th > 2) {
             n = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, thresh, hits, 8);
             if (n > 0) {
-                CGFloat s = ACScreenScale();
+                CGFloat sc = ACScreenScale();
                 best = hits[0].score;
-                msg = [NSString stringWithFormat:@"命中 %.2f，位置 (%.0f,%.0f)",
+                msg = [NSString stringWithFormat:@"命中 ✓ %.2f  (%.0f,%.0f)",
                        best,
-                       (hits[0].x + tw / 2.0) / s,
-                       (hits[0].y + th / 2.0) / s];
+                       (regOff.origin.x + hits[0].x + tw / 2.0) / sc,
+                       (regOff.origin.y + hits[0].y + th / 2.0) / sc];
             } else {
                 MatchHit probe[8];
                 int m = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, 0.0, probe, 8);
                 if (m > 0) best = probe[0].score;
-                msg = [NSString stringWithFormat:@"未命中，最高 %.2f（阈值 %.2f）", best, thresh];
+                msg = [NSString stringWithFormat:@"未命中 ✗ 最高 %.2f / 阈值 %.2f", best, thresh];
             }
         } else {
-            msg = @"截图或模板读取失败";
+            msg = @"截图或模板读取失败，再试一次";
         }
 
         if (sbuf) free(sbuf);
         if (tbuf) free(tbuf);
 
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UILabel *l = (UILabel *)[self.window.rootViewController.view viewWithTag:104];
-            if (l) l.text = msg;
-            sender.enabled = YES;
-        });
+        gFindTestMsg = msg;
+        gFindTestOK = (n > 0);
+
+        /* 恢复面板，结果直接显示在识图编辑面板底部 */
+        self.window.alpha = 1.0;
+        [self editFind:step];
     });
 }
 
@@ -4183,6 +4305,68 @@ static BOOL ACLoadConfigFile(NSString *path)
 }
 
 /* 功能页用的彩色渐变行 */
+/* 紧凑版彩色行：功能页缩小后使用 */
+- (CGFloat)funcRowS:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+              title:(NSString *)title sub:(NSString *)sub
+             symbol:(NSString *)sym color:(UIColor *)color block:(void (^)(void))block
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    CAGradientLayer *g = [CAGradientLayer layer];
+    UILabel *l1, *l2, *arrow;
+    CGFloat rowH = 62.0;
+    CGFloat iw = w - 22;
+
+    b.frame = CGRectMake(11, y, iw, rowH);
+    b.backgroundColor = [color colorWithAlphaComponent:0.16];
+    b.layer.cornerRadius = 13;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [color colorWithAlphaComponent:0.42].CGColor;
+    b.layer.masksToBounds = YES;
+    [b addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    if (block) objc_setAssociatedObject(b, "blk", block, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    g.frame = CGRectMake(0, 0, iw, rowH);
+    g.colors = @[(id)[color colorWithAlphaComponent:0.30].CGColor,
+                 (id)[color colorWithAlphaComponent:0.08].CGColor];
+    g.startPoint = CGPointMake(0.5, 0.0);
+    g.endPoint = CGPointMake(0.5, 1.0);
+    [b.layer insertSublayer:g atIndex:0];
+
+    if (@available(iOS 13.0, *)) {
+        UIImage *img = [UIImage systemImageNamed:sym];
+
+        if (img) {
+            UIImageView *icon = [[UIImageView alloc] initWithImage:img];
+
+            icon.tintColor = color;
+            icon.contentMode = UIViewContentModeScaleAspectFit;
+            icon.frame = CGRectMake(14, (rowH - 20) / 2.0, 20, 20);
+            icon.userInteractionEnabled = NO;
+            [b addSubview:icon];
+        }
+    }
+
+    l1 = [self label:title size:13.5 color:[UIColor whiteColor] bold:YES];
+    l1.frame = CGRectMake(46, 12, iw - 46 - 26, 17);
+    l1.userInteractionEnabled = NO;
+    [b addSubview:l1];
+
+    l2 = [self label:sub size:10 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    l2.frame = CGRectMake(46, 32, iw - 46 - 26, 14);
+    l2.userInteractionEnabled = NO;
+    [b addSubview:l2];
+
+    arrow = [self label:@"›" size:15 color:[UIColor colorWithWhite:1.0 alpha:0.35] bold:NO];
+    arrow.textAlignment = NSTextAlignmentRight;
+    arrow.frame = CGRectMake(iw - 26, 20, 16, 20);
+    arrow.userInteractionEnabled = NO;
+    [b addSubview:arrow];
+
+    [card addSubview:b];
+
+    return y + rowH + 8;
+}
+
 - (CGFloat)funcRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
              title:(NSString *)title sub:(NSString *)sub
             symbol:(NSString *)sym color:(UIColor *)color block:(void (^)(void))block
@@ -4250,42 +4434,43 @@ static BOOL ACLoadConfigFile(NSString *path)
     UILabel *sec;
     CGFloat w, y;
 
-    w = MIN([UIScreen mainScreen].bounds.size.width - 56, 330);
-    card = [self sheetCard:@"功能" height:354];
+    w = MIN([UIScreen mainScreen].bounds.size.width - 96, 296);
+    card = [self sheetCard:@"功能" height:292];
 
     {
-        UIButton *x = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButton *x = [UIButton buttonWithType:UIButtonTypeCustom];
 
         [x setTitle:@"✕" forState:UIControlStateNormal];
-        [x setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
-        x.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        x.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        [x setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
+        x.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        x.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
         x.layer.cornerRadius = 15;
-        x.frame = CGRectMake(w - 52, 12, 30, 30);
-        [x addTarget:self action:@selector(onDone:) forControlEvents:UIControlEventTouchUpInside];
+        x.frame = CGRectMake(w - 46, 11, 30, 30);
+        [x addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
         [card addSubview:x];
+        [card bringSubviewToFront:x];
     }
 
-    sec = [self label:@"配置管理" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
-    sec.frame = CGRectMake(20, 58, w - 40, 14);
+    sec = [self label:@"配置管理" size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
+    sec.frame = CGRectMake(18, 54, w - 36, 13);
     [card addSubview:sec];
 
-    y = 76;
-    y = [self funcRow:card y:y width:w
+    y = 70;
+    y = [self funcRowS:card y:y width:w
                 title:@"配置管理"
                   sub:@"查看、加载或删除已保存的配置"
                symbol:@"folder.fill"
                 color:[UIColor colorWithRed:0.32 green:0.78 blue:0.45 alpha:1.0]
                 block:^{ [self showConfigs:YES]; }];
 
-    y = [self funcRow:card y:y width:w
+    y = [self funcRowS:card y:y width:w
                 title:@"保存当前配置"
                   sub:@"把当前脚本存成加密配置，可分享给别人"
                symbol:@"square.and.arrow.down.fill"
                 color:ACBlue()
                 block:^{ [self doExport]; }];
 
-    [self funcRow:card y:y width:w
+    [self funcRowS:card y:y width:w
             title:@"导入配置"
               sub:@"从文件里选 .eyac 一键载入"
            symbol:@"square.and.arrow.up.fill"
@@ -5043,21 +5228,26 @@ static BOOL ACLoadConfigFile(NSString *path)
     _pickPos = pos;
     [card addSubview:pos];
 
-    up = [self padBtn:@"↑" tag:1 action:@selector(nudgePick:)];
-    up.frame = CGRectMake(cx - 22, 192, 44, 44);
-    [card addSubview:up];
+    /* 方向键按卡片自身中心居中，不用屏幕中心 */
+    {
+        CGFloat mid = w / 2.0 - 22.0;
 
-    left = [self padBtn:@"←" tag:2 action:@selector(nudgePick:)];
-    left.frame = CGRectMake(cx - 22 - 54, 242, 44, 44);
-    [card addSubview:left];
+        up = [self padBtn:@"↑" tag:1 action:@selector(nudgePick:)];
+        up.frame = CGRectMake(mid, 192, 44, 44);
+        [card addSubview:up];
 
-    down = [self padBtn:@"↓" tag:3 action:@selector(nudgePick:)];
-    down.frame = CGRectMake(cx - 22, 242, 44, 44);
-    [card addSubview:down];
+        left = [self padBtn:@"←" tag:2 action:@selector(nudgePick:)];
+        left.frame = CGRectMake(mid - 54, 242, 44, 44);
+        [card addSubview:left];
 
-    right = [self padBtn:@"→" tag:4 action:@selector(nudgePick:)];
-    right.frame = CGRectMake(cx - 22 + 54, 242, 44, 44);
-    [card addSubview:right];
+        down = [self padBtn:@"↓" tag:3 action:@selector(nudgePick:)];
+        down.frame = CGRectMake(mid, 242, 44, 44);
+        [card addSubview:down];
+
+        right = [self padBtn:@"→" tag:4 action:@selector(nudgePick:)];
+        right.frame = CGRectMake(mid + 54, 242, 44, 44);
+        [card addSubview:right];
+    }
 
     cancel = [self padBtn:@"取消" tag:0 action:@selector(cancelPick:)];
     cancel.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
