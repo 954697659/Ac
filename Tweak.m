@@ -57,7 +57,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.44";
+static NSString * const kACVersion     = @"9.47";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -829,6 +829,16 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 
 #pragma mark - 主控制器
 
+/* AVAudioPlayer 是运行时 dlopen 来的，这里只声明用到的那几个方法 */
+@protocol ACVolPlayerProto <NSObject>
+- (instancetype)initWithData:(NSData *)d error:(NSError **)e;
+- (BOOL)prepareToPlay;
+- (BOOL)play;
+- (void)stop;
+- (void)setNumberOfLoops:(NSInteger)n;
+- (void)setVolume:(float)v;
+@end
+
 @interface ACManager : NSObject
 @property (nonatomic, strong) UIWindow *window;
 - (void)setup;
@@ -848,6 +858,9 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)restoreOverlayAfterPick;
 - (UISlider *)acVolumeSliderIn:(UIView *)v;
 - (void)normalizeSystemVolume:(CGFloat)v;
+- (BOOL)prepareVolumeAudio;
+- (void)teardownVolumeAudio;
+- (UISlider *)ensureVolumeSlider;
 - (BOOL)installSystemVolumeObserver;
 - (void)removeSystemVolumeObserver;
 - (void)onSystemVolumeChanged:(NSNotification *)n;
@@ -905,6 +918,7 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     id              _volSession;
     CGFloat         _volLast;
     id              _volView;
+    id              _volPlayer;
     BOOL            _volSelfSet;
     UIView         *_openSwipeCard;
     NSMutableArray *_dragArr;
@@ -1334,17 +1348,53 @@ static BOOL ACURLShouldBlock(NSURL *u)
     if (sc.length == 0) return NO;
 
     if ([sc isEqualToString:@"http"] || [sc isEqualToString:@"https"] ||
+        [sc isEqualToString:@"mailto"] ||
         [sc isEqualToString:@"itms"] || [sc isEqualToString:@"itms-apps"] ||
-        [sc isEqualToString:@"mailto"]) {
+        [sc isEqualToString:@"itms-appss"] || [sc isEqualToString:@"itms-services"] ||
+        [sc isEqualToString:@"appstore"] || [sc isEqualToString:@"x-apple-appstore"]) {
         return YES;
     }
+
+    /* 网页形式的 App Store 链接（没被上面的 https 兜住的写法） */
+    {
+        NSString *host = [[u host] lowercaseString];
+
+        if ([host isEqualToString:@"apps.apple.com"] ||
+            [host isEqualToString:@"itunes.apple.com"] ||
+            [host isEqualToString:@"appsto.re"]) {
+            return YES;
+        }
+    }
     return NO;
+}
+
+static BOOL ACBlockActive(void)
+{
+    if (!gBlockBrowserJump) return NO;
+    if (CFAbsoluteTimeGetCurrent() < gURLBypassUntil) return NO;
+    return YES;
+}
+
+/* 拦到时给个轻提示，最多 2 秒一次，免得广告连续跳时刷屏 */
+static void ACReportBlocked(NSURL *u)
+{
+    static CFAbsoluteTime last = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+
+    if (now - last < 2.0) return;
+    last = now;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ACManager *m = (ACManager *)gUI;
+
+        if (m) [m setHUD:@"已拦截跳转（可在设置里关）"];
+    });
 }
 
 static BOOL acOpenURL1(id self, SEL _cmd, NSURL *u)
 {
     if (ACURLShouldBlock(u)) {
-        NSLog(@"[AutoClicker] 已拦截跳转: %@", u);
+        ACReportBlocked(u);
         return NO;
     }
     if (!gOrigOpenURL) return NO;
@@ -1354,7 +1404,7 @@ static BOOL acOpenURL1(id self, SEL _cmd, NSURL *u)
 static void acOpenURL3(id self, SEL _cmd, NSURL *u, NSDictionary *opt, void (^completion)(BOOL))
 {
     if (ACURLShouldBlock(u)) {
-        NSLog(@"[AutoClicker] 已拦截跳转: %@", u);
+        ACReportBlocked(u);
         if (completion) completion(NO);
         return;
     }
@@ -1370,6 +1420,157 @@ static BOOL acCanOpenURL1(id self, SEL _cmd, NSURL *u)
     if (ACURLShouldBlock(u)) return NO;
     if (!gOrigCanOpenURL) return NO;
     return ((BOOL (*)(id, SEL, NSURL *))gOrigCanOpenURL)(self, _cmd, u);
+}
+
+/* 很多 App 跳 App Store / 浏览器不走 UIApplication.openURL，
+   而是走私有的 LSApplicationWorkspace，这里一并接管 */
+static IMP gOrigLSOpen = NULL;
+static IMP gOrigLSOpenSensitive = NULL;
+
+static BOOL acLSOpen(id self, SEL _cmd, NSURL *u, id opt)
+{
+    if (ACURLShouldBlock(u)) {
+        ACReportBlocked(u);
+        return NO;
+    }
+    if (!gOrigLSOpen) return NO;
+    return ((BOOL (*)(id, SEL, NSURL *, id))gOrigLSOpen)(self, _cmd, u, opt);
+}
+
+static BOOL acLSOpenSensitive(id self, SEL _cmd, NSURL *u, id opt)
+{
+    if (ACURLShouldBlock(u)) {
+        ACReportBlocked(u);
+        return NO;
+    }
+    if (!gOrigLSOpenSensitive) return NO;
+    return ((BOOL (*)(id, SEL, NSURL *, id))gOrigLSOpenSensitive)(self, _cmd, u, opt);
+}
+
+static void ACInstallLSBlock(void)
+{
+    Class ls = NSClassFromString(@"LSApplicationWorkspace");
+    Method m;
+
+    if (!ls) {
+        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+        ls = NSClassFromString(@"LSApplicationWorkspace");
+    }
+    if (!ls) return;
+
+    m = class_getInstanceMethod(ls, sel_registerName("openURL:withOptions:"));
+    if (m) {
+        gOrigLSOpen = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acLSOpen);
+    }
+
+    m = class_getInstanceMethod(ls, sel_registerName("openSensitiveURL:withOptions:"));
+    if (m) {
+        gOrigLSOpenSensitive = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acLSOpenSensitive);
+    }
+}
+
+/* ---- 内嵌浏览器与内嵌商店页：这是"视图"，openURL 那套拦不到，只能接管视图层 ---- */
+static BOOL ACIsBlockedController(id vc)
+{
+    Class sf = NSClassFromString(@"SFSafariViewController");
+    Class sk = NSClassFromString(@"SKStoreProductViewController");
+
+    if (!vc) return NO;
+    if (sf && [vc isKindOfClass:sf]) return YES;
+    if (sk && [vc isKindOfClass:sk]) return YES;
+
+    return NO;
+}
+
+static IMP gOrigPresent = NULL;
+static IMP gOrigPush = NULL;
+
+static void acPresentVC(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void))
+{
+    if (ACBlockActive() && ACIsBlockedController(vc)) {
+        ACReportBlocked(nil);
+        if (completion) completion();
+        return;
+    }
+    if (!gOrigPresent) return;
+    ((void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))gOrigPresent)(self, _cmd, vc, animated, completion);
+}
+
+static void acPushVC(id self, SEL _cmd, UIViewController *vc, BOOL animated)
+{
+    if (ACBlockActive() && ACIsBlockedController(vc)) {
+        ACReportBlocked(nil);
+        return;
+    }
+    if (!gOrigPush) return;
+    ((void (*)(id, SEL, UIViewController *, BOOL))gOrigPush)(self, _cmd, vc, animated);
+}
+
+/* ---- 网页加载：App 内网页想打开 http/https 时直接丢掉请求 ---- */
+static IMP gOrigWKLoad = NULL;
+static IMP gOrigUIWebLoad = NULL;
+
+static id acWKLoadRequest(id self, SEL _cmd, NSURLRequest *req)
+{
+    if (ACBlockActive() && ACURLShouldBlock([req URL])) {
+        ACReportBlocked([req URL]);
+        return nil;
+    }
+    if (!gOrigWKLoad) return nil;
+    return ((id (*)(id, SEL, NSURLRequest *))gOrigWKLoad)(self, _cmd, req);
+}
+
+static void acUIWebLoadRequest(id self, SEL _cmd, NSURLRequest *req)
+{
+    if (ACBlockActive() && ACURLShouldBlock([req URL])) {
+        ACReportBlocked([req URL]);
+        return;
+    }
+    if (!gOrigUIWebLoad) return;
+    ((void (*)(id, SEL, NSURLRequest *))gOrigUIWebLoad)(self, _cmd, req);
+}
+
+static void ACInstallViewBlock(void)
+{
+    Class vc = [UIViewController class];
+    Class wk = NSClassFromString(@"WKWebView");
+    Class uw = NSClassFromString(@"UIWebView");
+    Method m;
+
+    m = class_getInstanceMethod(vc, sel_registerName("presentViewController:animated:completion:"));
+    if (m) {
+        gOrigPresent = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acPresentVC);
+    }
+
+    m = class_getInstanceMethod([UINavigationController class], sel_registerName("pushViewController:animated:"));
+    if (m) {
+        gOrigPush = method_getImplementation(m);
+        method_setImplementation(m, (IMP)acPushVC);
+    }
+
+    if (!wk) {
+        dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
+        wk = NSClassFromString(@"WKWebView");
+    }
+    if (wk) {
+        m = class_getInstanceMethod(wk, sel_registerName("loadRequest:"));
+        if (m) {
+            gOrigWKLoad = method_getImplementation(m);
+            method_setImplementation(m, (IMP)acWKLoadRequest);
+        }
+    }
+
+    if (uw) {
+        m = class_getInstanceMethod(uw, sel_registerName("loadRequest:"));
+        if (m) {
+            gOrigUIWebLoad = method_getImplementation(m);
+            method_setImplementation(m, (IMP)acUIWebLoadRequest);
+        }
+    }
 }
 
 static void ACInstallURLBlock(void)
@@ -1400,6 +1601,70 @@ static void ACInstallURLBlock(void)
         gOrigCanOpenURL = method_getImplementation(m);
         method_setImplementation(m, (IMP)acCanOpenURL1);
     }
+
+    ACInstallLSBlock();
+    ACInstallViewBlock();
+}
+
+/* ---------------- 音量键相关 ---------------- */
+
+/* 一段 0.5 秒的静音 WAV（8kHz / 16bit / 单声道），循环播它能把音频会话顶成活跃状态 */
+static NSData *ACSilentWAV(void)
+{
+    NSMutableData *d = [NSMutableData dataWithCapacity:8044];
+    uint32_t riffLen = 36 + 8000;
+    uint32_t fmtLen = 16;
+    uint32_t rate = 8000;
+    uint32_t byteRate = 16000;
+    uint32_t dataLen = 8000;
+    uint16_t fmt = 1, ch = 1, align = 2, bits = 16;
+    unsigned char zero[8000];
+
+    memset(zero, 0, sizeof(zero));
+
+    [d appendBytes:"RIFF" length:4];
+    [d appendBytes:&riffLen length:4];
+    [d appendBytes:"WAVEfmt " length:8];
+    [d appendBytes:&fmtLen length:4];
+    [d appendBytes:&fmt length:2];
+    [d appendBytes:&ch length:2];
+    [d appendBytes:&rate length:4];
+    [d appendBytes:&byteRate length:4];
+    [d appendBytes:&align length:2];
+    [d appendBytes:&bits length:2];
+    [d appendBytes:"data" length:4];
+    [d appendBytes:&dataLen length:4];
+    [d appendBytes:zero length:sizeof(zero)];
+    return d;
+}
+
+static id ACSystemVolumeController(void)
+{
+    static Class cls = nil;
+
+    if (!cls) {
+        cls = NSClassFromString(@"AVSystemController");
+        if (!cls) {
+            dlopen("/System/Library/PrivateFrameworks/MediaToolbox.framework/MediaToolbox", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY);
+            cls = NSClassFromString(@"AVSystemController");
+        }
+    }
+    if (!cls) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("sharedAVSystemController"));
+}
+
+/* 直接改系统音量：走私有接口，不依赖 MPVolumeView，
+   这样系统音量条该显示还显示（挂了 MPVolumeView 反而会被系统藏起来） */
+static BOOL ACSetSystemVolume(CGFloat v)
+{
+    id ctl = ACSystemVolumeController();
+
+    if (!ctl) return NO;
+    if (![ctl respondsToSelector:sel_registerName("setVolumeTo:forCategory:")]) return NO;
+
+    return ((BOOL (*)(id, SEL, float, id))objc_msgSend)(ctl,
+        sel_registerName("setVolumeTo:forCategory:"), (float)v, @"Audio/Video");
 }
 
 - (UIColor *)lighten:(UIColor *)c
@@ -4821,7 +5086,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     /* 拦截浏览器跳转开关 */
     y = [self switchRowC:sv y:y width:w
                   title:@"拦截浏览器跳转"
-                    sub:@"挡住 http 跳转、不跳 Safari"
+                    sub:@"不跳 Safari / App Store"
                      on:gBlockBrowserJump];
 
     ch = y + 2.0;
@@ -6288,6 +6553,74 @@ completionHandler:^(BOOL ok) {
 
 #pragma mark 音量键快捷键
 
+/* 激活音频会话 + 静音循环播放，让 outputVolume 的 KVO 能收到硬件按键 */
+- (BOOL)prepareVolumeAudio
+{
+    Class ac = NSClassFromString(@"AVAudioSession");
+    Class pl = NSClassFromString(@"AVAudioPlayer");
+    id session;
+    id<ACVolPlayerProto> p;
+    NSError *err = nil;
+
+    if (!ac || !pl) {
+        dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
+        ac = NSClassFromString(@"AVAudioSession");
+        pl = NSClassFromString(@"AVAudioPlayer");
+    }
+    if (!ac || !pl) return NO;
+
+    session = ((id (*)(id, SEL))objc_msgSend)((id)ac, sel_registerName("sharedInstance"));
+    if (!session) return NO;
+
+    /* Ambient：可与别的 App 的音频混音，不会把用户正在听的歌掐掉 */
+    ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(session,
+        sel_registerName("setCategory:error:"), @"AVAudioSessionCategoryAmbient", &err);
+    ((BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend)(session,
+        sel_registerName("setActive:error:"), YES, &err);
+
+    if (_volPlayer) return YES;
+
+    p = (id<ACVolPlayerProto>)[pl alloc];
+    p = [p initWithData:ACSilentWAV() error:&err];
+    if (!p) return YES;
+
+    [p setNumberOfLoops:-1];
+    [p setVolume:0.0f];
+    [p prepareToPlay];
+    [p play];
+    _volPlayer = (id)p;
+    return YES;
+}
+
+- (void)teardownVolumeAudio
+{
+    if (!_volPlayer) return;
+
+    [(id<ACVolPlayerProto>)_volPlayer stop];
+    _volPlayer = nil;
+}
+
+/* 兜底：私有接口改不了系统音量时，才退到 MPVolumeView 的滑块 */
+- (UISlider *)ensureVolumeSlider
+{
+    Class mv;
+
+    if (!_volView) {
+        mv = NSClassFromString(@"MPVolumeView");
+        if (!mv) {
+            dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer", RTLD_LAZY);
+            mv = NSClassFromString(@"MPVolumeView");
+        }
+        if (!mv) return nil;
+
+        _volView = [[mv alloc] initWithFrame:CGRectMake(-320, -320, 40, 40)];
+        ((UIView *)_volView).alpha = 0.01;
+        [(UIView *)_volView setUserInteractionEnabled:NO];
+        [self.window addSubview:(UIView *)_volView];
+    }
+    return [self acVolumeSliderIn:(UIView *)_volView];
+}
+
 /* 系统音量通知：走 AVSystemController 的私有通知中心，
    这是唯一不依赖音频会话、按下就有回调的通道 */
 - (BOOL)installSystemVolumeObserver
@@ -6390,34 +6723,12 @@ completionHandler:^(BOOL ok) {
         [session addObserver:self forKeyPath:@"outputVolume"
                      options:NSKeyValueObservingOptionNew context:NULL];
 
-        /* 主通道：AVSystemController 的私有通知。不依赖音频会话是否激活，
-           硬件音量键一按就推过来，比 outputVolume 的 KVO 靠谱得多 */
-        if (![self installSystemVolumeObserver]) {
-            /* 拿不到私有通知才退一步：激活音频会话，让 KVO 能收到按键 */
-            BOOL (*setCat)(id, SEL, id, NSError **) = (BOOL (*)(id, SEL, id, NSError **))objc_msgSend;
-            BOOL (*setAct)(id, SEL, BOOL, NSError **) = (BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend;
+        /* 关键：音频会话必须真的激活、并且有音频在播，outputVolume 的 KVO 才会跟着硬件键变化。
+           这里放一段音量 0 的静音循环，会话保持活跃但不出声 */
+        [self prepareVolumeAudio];
 
-            setCat(session, sel_registerName("setCategory:error:"),
-                   @"AVAudioSessionCategoryAmbient", NULL);
-            setAct(session, sel_registerName("setActive:error:"), YES, NULL);
-        }
-
-        /* 造一个离屏 MPVolumeView，用来在音量到顶/到底时把音量拉回中间，
-           这样按键永远能触发变化（否则最大音量再按 + 收不到 KVO） */
-        if (!_volView) {
-            Class mv = NSClassFromString(@"MPVolumeView");
-
-            if (!mv) {
-                dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer", RTLD_LAZY);
-                mv = NSClassFromString(@"MPVolumeView");
-            }
-            if (mv) {
-                _volView = [[mv alloc] initWithFrame:CGRectMake(-320, -320, 40, 40)];
-                ((UIView *)_volView).alpha = 0.01;
-                [self.window addSubview:(UIView *)_volView];
-                [(UIView *)_volView setUserInteractionEnabled:NO];
-            }
-        }
+        /* 主通道：AVSystemController 的私有通知 */
+        [self installSystemVolumeObserver];
 
         /* 音量正好在顶格或底格时，再按同方向的键系统音量不会变，
            回调自然就收不到（表现就是"按了没反应"），先把音量拉到中间 */
@@ -6431,6 +6742,7 @@ completionHandler:^(BOOL ok) {
         NSLog(@"[AutoClicker] 音量键快捷键已开启");
     } else if (_volSession) {
         [self removeSystemVolumeObserver];
+        [self teardownVolumeAudio];
         @try {
             [_volSession removeObserver:self forKeyPath:@"outputVolume"];
         } @catch (NSException *e) {
@@ -6500,13 +6812,17 @@ completionHandler:^(BOOL ok) {
     UISlider *sl;
 
     if (v < 0.985 && v > 0.015) return;
-    if (!_volView) return;
-
-    sl = [self acVolumeSliderIn:(UIView *)_volView];
-    if (!sl) return;
 
     _volSelfSet = YES;
-    [sl setValue:0.5 animated:NO];
+
+    if (!ACSetSystemVolume(0.5)) {
+        sl = [self ensureVolumeSlider];
+        if (!sl) {
+            _volSelfSet = NO;
+            return;
+        }
+        [sl setValue:0.5 animated:NO];
+    }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
