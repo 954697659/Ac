@@ -133,29 +133,39 @@ static CGSize ACBaseSizeForStep(NSDictionary *step, CGFloat *outScale)
     return CGSizeZero;
 }
 
-/* 当前界面方向下的可视区域：竖屏时和屏幕 bounds 完全一样，横屏时宽高互换。
-   悬浮窗、面板、点击坐标全部走这里，才能跟着 App 的方向一起转 */
+/* 当前界面的可视区域。
+   注意：屏幕 bounds 本身就已经跟着界面方向走了（横屏时宽 > 高），这里绝对不能再宽高互换，
+   否则横屏下会翻回竖屏尺寸 —— 悬浮球被摆到屏幕外、面板卡在左半边就是这么来的。
+   这里只兜一种情况：宿主 App 的窗口比屏幕还大（自带方向变换的 App），那就采信它的窗口尺寸 */
 static CGRect ACScreenBounds(void)
 {
-    CGRect b = [UIScreen mainScreen].bounds;
-    UIInterfaceOrientation o = UIInterfaceOrientationPortrait;
+    CGRect sb = [UIScreen mainScreen].bounds;
+    CGRect best = CGRectNull;
+    CGFloat bestArea = 0.0;
 
-    if (@available(iOS 13.0, *)) {
-        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-            UIWindowScene *ws;
+    @try {
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            CGRect b;
+            CGFloat area;
 
-            if (![s isKindOfClass:[UIWindowScene class]]) continue;
-            if (s.activationState != UISceneActivationStateForegroundActive) continue;
-            ws = (UIWindowScene *)s;
-            o = ws.interfaceOrientation;
-            break;
+            if (!w || w.isHidden) continue;
+            if (w.windowLevel > 1000.0) continue;      /* 悬浮窗自己那一层，跳过 */
+            b = w.bounds;
+            if (b.size.width < 100.0 || b.size.height < 100.0) continue;
+
+            area = b.size.width * b.size.height;
+            if (area > bestArea) {
+                bestArea = area;
+                best = CGRectMake(0, 0, b.size.width, b.size.height);
+            }
         }
-    }
+    } @catch (NSException *e) {}
 
-    if (o == UIInterfaceOrientationLandscapeLeft || o == UIInterfaceOrientationLandscapeRight) {
-        return CGRectMake(0, 0, b.size.height, b.size.width);
+    if (!CGRectIsNull(best) &&
+        (best.size.width > sb.size.width + 1.0 || best.size.height > sb.size.height + 1.0)) {
+        return best;
     }
-    return b;
+    return sb;
 }
 
 /* 上次排版时的界面尺寸，用来判断方向到底有没有变 */
