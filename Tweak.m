@@ -198,6 +198,31 @@ static CGRect ACOverlayVisibleRect(UIWindow *win)
 static BOOL gScreenGuard = NO;
 static BOOL gBallHidden = NO;
 
+/* 两只框各记各的：区域识图用 rx/ry/rw/rh，模板图用 tx/ty/tw/th，
+   重新框的时候各自带出上次的框，谁也不覆盖谁 */
+static CGRect gPickInitRect;
+static BOOL gPickHasInit = NO;
+
+/* 框选时允许的活动范围：区域识图第二步（选模板图）只能待在这个矩形里 */
+static CGRect gPickLimitRect;
+static BOOL gPickHasLimit = NO;
+
+static CGRect ACClampRectToLimit(CGRect r, CGRect lim, BOOL has)
+{
+    if (!has) return r;
+
+    if (r.size.width > lim.size.width) r.size.width = lim.size.width;
+    if (r.size.height > lim.size.height) r.size.height = lim.size.height;
+    if (r.origin.x < lim.origin.x) r.origin.x = lim.origin.x;
+    if (r.origin.y < lim.origin.y) r.origin.y = lim.origin.y;
+    if (CGRectGetMaxX(r) > CGRectGetMaxX(lim)) r.origin.x = CGRectGetMaxX(lim) - r.size.width;
+    if (CGRectGetMaxY(r) > CGRectGetMaxY(lim)) r.origin.y = CGRectGetMaxY(lim) - r.size.height;
+    if (r.origin.x < lim.origin.x) r.origin.x = lim.origin.x;
+    if (r.origin.y < lim.origin.y) r.origin.y = lim.origin.y;
+
+    return r;
+}
+
 /* 上次排版时的界面尺寸，用来判断方向到底有没有变 */
 static CGSize gLastUISize = {0, 0};
 
@@ -4162,6 +4187,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)addFind
 {
     [self stopIfRunning];
+    gPickHasInit = NO;
+    gPickHasLimit = NO;
     [self pickRectThen:^(CGRect rect) {
         UIImage *shot = ACSnapshot();
         CGFloat s = ACScreenScale();
@@ -4888,6 +4915,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!step) return;
 
     [self closeEditors];
+
+    {
+        CGRect old = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                                [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+
+        gPickHasInit = (old.size.width >= 8 && old.size.height >= 8);
+        gPickInitRect = gPickHasInit ? old : CGRectZero;
+        gPickHasLimit = NO;          /* 第一步是全屏随便框 */
+    }
+
     [self pickRectThen:^(CGRect rect) {
         if (!step) return;
 
@@ -4905,6 +4942,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
         step[@"rw"] = @(rect.size.width);
         step[@"rh"] = @(rect.size.height);
         ACSaveScript();
+
+        {
+            CGRect tb = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
+                                   [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
+
+            if ((tb.size.width >= 8 || tb.size.height >= 8) &&
+                !CGRectIntersectsRect(tb, rect)) {
+                [self setHUD:@"范围已保存，原图不在范围内，重新选图"];
+                [self editFind:step];
+                return;
+            }
+        }
         [self setHUD:@"搜索范围已保存"];
         [self editFind:step];
     }];
@@ -5062,6 +5111,37 @@ static BOOL ACSetSystemVolume(CGFloat v)
     NSMutableDictionary *step = _editingStep;
 
     [self closeEditors];
+
+    {
+        BOOL regional = [step[@"regional"] boolValue];
+        CGRect reg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                                [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+        CGRect old = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
+                                [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
+
+        if (regional && !(reg.size.width >= 8 && reg.size.height >= 8)) {
+            [self setHUD:@"先框选识图范围，再选图像"];
+            gPickHasLimit = NO;
+            [self editFind:step];
+            return;
+        }
+
+        gPickHasLimit = regional;
+        gPickLimitRect = reg;
+
+        /* 区域模式下：上次的模板框还在范围里就沿用它，否则先用整个范围垫着 */
+        if (old.size.width >= 8 && old.size.height >= 8) {
+            gPickInitRect = ACClampRectToLimit(old, reg, regional);
+            gPickHasInit = YES;
+        } else if (regional) {
+            gPickInitRect = reg;
+            gPickHasInit = YES;
+        } else {
+            gPickHasInit = NO;
+            gPickInitRect = CGRectZero;
+        }
+    }
+
     [self pickRectThen:^(CGRect rect) {
         UIImage *shot;
         CGFloat s;
@@ -5096,6 +5176,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
         name = [NSString stringWithFormat:@"tpl_%ld.png", (long)[[NSDate date] timeIntervalSince1970]];
         if (png && [png writeToFile:[ACDir() stringByAppendingPathComponent:name] atomically:YES]) {
             step[@"image"] = name;
+            /* 模板图自己这只框，跟区域识图的搜索范围分开存 */
+            step[@"tx"] = @(rect.origin.x);
+            step[@"ty"] = @(rect.origin.y);
+            step[@"tw"] = @(rect.size.width);
+            step[@"th"] = @(rect.size.height);
             ACMarkOrigin(step);
             ACSaveScript();
             [self refreshList];
@@ -7354,6 +7439,9 @@ completionHandler:^(BOOL ok) {
 
 - (void)pickPointThen:(void (^)(CGPoint))done
 {
+    gPickHasInit = NO;
+    gPickHasLimit = NO;
+
     UITapGestureRecognizer *tap;
 
     [self hidePanelForPick];
@@ -7653,6 +7741,19 @@ completionHandler:^(BOOL ok) {
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
     [_mask addGestureRecognizer:pan];
+
+    /* 这只框上次选过就原样摆出来，不一样的两只框不会互相顶掉 */
+    if (gPickHasInit) {
+        gPickHasInit = NO;
+        _pickRect = gPickInitRect;
+        _band.frame = _pickRect;
+        [self movePickCorners];
+
+        if ([_mask viewWithTag:999]) {
+            UILabel *h = (UILabel *)[_mask viewWithTag:999];
+            h.text = @"上次的框还在，拖角改大小 / 拖框内移动";
+        }
+    }
 }
 
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
@@ -7700,8 +7801,11 @@ completionHandler:^(BOOL ok) {
 
     if (g.state == UIGestureRecognizerStateChanged) {
         if (_pickMode == 0) {
-            _band.frame = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
-                                     fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+            CGRect br = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
+                                   fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+
+            br = ACClampRectToLimit(br, gPickLimitRect, gPickHasLimit);
+            _band.frame = br;
             return;
         }
 
@@ -7727,6 +7831,7 @@ completionHandler:^(BOOL ok) {
             r = CGRectMake(x1, y1, x2 - x1, y2 - y1);
         }
 
+        r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
         _pickRect = r;
         _band.frame = r;
         [self movePickCorners];
@@ -7795,6 +7900,7 @@ completionHandler:^(BOOL ok) {
     if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
     if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
 
+    r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
     _pickRect = r;
     if (!_pickCard) [self buildPickCard];
     [self refreshPickPreview];
@@ -7960,6 +8066,7 @@ completionHandler:^(BOOL ok) {
     if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
     if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
 
+    r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
     _pickRect = r;
     [self refreshPickPreview];
 }
@@ -7975,6 +8082,7 @@ completionHandler:^(BOOL ok) {
 
     [self removeMask];
     _pickingRect = NO;
+    gPickHasLimit = NO;
     [self restoreOverlayAfterPick];
     [self setHUD:@"已取消框选"];
 }
@@ -7993,6 +8101,7 @@ completionHandler:^(BOOL ok) {
 
     [self removeMask];
     _pickingRect = NO;
+    gPickHasLimit = NO;
 
     if (done) done(r);
 }
