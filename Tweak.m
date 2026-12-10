@@ -45,7 +45,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"9.31";
+static NSString * const kACVersion     = @"9.32";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -3162,7 +3162,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 bl
     [close setTitleColor:[UIColor colorWithWhite:0.10 alpha:1.0] forState:UIControlStateNormal];
     close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
     close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-    close.layer.cornerRadius:13;
+    close.layer.cornerRadius = 13;
     close.frame = CGRectMake(w - 40, 7, 26, 26);
     [close addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:close];
