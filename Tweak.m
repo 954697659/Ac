@@ -249,6 +249,8 @@ static void ACUIKitSendTouch(UIWindow *win, CGPoint p, UITouchPhase phase)
 
     ev = [[UIEvent alloc] init];
     ACSetKey(ev, @"touches", [NSSet setWithObject:t]);
+    ACSetKey(ev, @"_touches", [NSSet setWithObject:t]);
+    ACSetKey(ev, @"hitTestWindow", win);
     [win sendEvent:ev];
 }
 
@@ -923,6 +925,12 @@ static void ACDoClick(CGPoint p)
     if (gInterval < 0.05) gInterval = kDefaultInterval;
 
     gMode = (int)[ud integerForKey:@"AC_mode"];
+    /* 老配置里 AC_backend 默认是 0(HID)，免越狱下不具备 HID 派发权限会静默失效，
+       这里做一次性迁移，强制切到 UIKit 注入 */
+    if (![ud boolForKey:@"AC_mig_v2"]) {
+        [ud setBool:YES forKey:@"AC_mig_v2"];
+        [ud setInteger:1 forKey:@"AC_backend"];
+    }
     gBackend = (int)[ud integerForKey:@"AC_backend"];
     if (gBackend != 0 && gBackend != 1) gBackend = 1;
     gJitter = (int)[ud integerForKey:@"AC_jitter"];
