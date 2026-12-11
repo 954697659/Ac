@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.1.4";
+static NSString * const kACVersion     = @"1.1.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -772,6 +772,133 @@ static void ACDoClick(CGPoint p)
     dispatch_async(dispatch_get_main_queue(), ^{
         ACInjectTapAsync(p, 30, ^{ });
     });
+}
+
+/* 合成一次拖拽：begin → 逐帧 move → end。
+   全程走异步帧调度，主线程不再被 usleep 长时间占住：
+   以前一次滑动会在主线程里 sleep 住几百毫秒，期间用户自己的手指事件全被压住，
+   表现就是「脚本一动，屏幕就不跟手」。现在每帧只占一瞬间，抬手后回调 done。 */
+static void ACInjectSwipeAsync(CGPoint from, CGPoint to, int durMs, void (^done)(void))
+{
+    UIWindow *win = nil;
+    UIView *hit;
+    UIScrollView *sv = nil;
+    UITouch *t;
+    UIEvent *ev;
+    NSSet *tset;
+    __block NSValue *loc;
+    int steps;
+    double gapMs;
+    __block void (^step)(int);
+
+    if (!done) done = ^{};
+
+    hit = ACHitViewAt(from, &win);
+    if (!win || !hit) {
+        done();
+        return;
+    }
+
+    if (durMs < 30) durMs = 30;
+    if (durMs > 3000) durMs = 3000;
+
+    for (UIView *v = hit; v; v = v.superview) {
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            sv = (UIScrollView *)v;
+            break;
+        }
+    }
+
+    if (sv) {
+        CGPoint off = sv.contentOffset;
+        CGSize cs = sv.contentSize;
+        CGSize bs = sv.bounds.size;
+        CGPoint target = CGPointMake(off.x - (to.x - from.x), off.y - (to.y - from.y));
+        CGFloat maxX = MAX(0.0, cs.width - bs.width);
+        CGFloat maxY = MAX(0.0, cs.height - bs.height);
+
+        if (target.x < 0) target.x = 0;
+        if (target.y < 0) target.y = 0;
+        if (target.x > maxX) target.x = maxX;
+        if (target.y > maxY) target.y = maxY;
+
+        [sv setContentOffset:target animated:NO];
+        done();
+        return;
+    }
+
+    steps = durMs / 16;
+    if (steps < 4) steps = 4;
+    if (steps > 90) steps = 90;
+    gapMs = (double)durMs / (double)steps;
+    if (gapMs < 4.0) gapMs = 4.0;
+
+    t = [[UITouch alloc] init];
+    ACSetKey(t, @"window", win);
+    ACSetKey(t, @"view", hit);
+    loc = [NSValue valueWithCGPoint:from];
+    ACSetKey(t, @"locationInWindow", loc);
+    ACSetKey(t, @"previousLocationInWindow", loc);
+    ACSetKey(t, @"tapCount", @(1));
+    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+    ACSetKey(t, @"phase", @(UITouchPhaseBegan));
+
+    ev = [[UIEvent alloc] init];
+    tset = [NSSet setWithObject:t];
+    ACSetKey(ev, @"touches", tset);
+    ACSetKey(ev, @"_touches", tset);
+    ACSetKey(ev, @"hitTestWindow", win);
+
+    @try { [hit touchesBegan:tset withEvent:ev]; } @catch (NSException *e) { }
+
+    step = ^(int i) {
+        if (i > steps) {
+            UIView *endHit;
+
+            /* 走到终点立刻抬手，一帧都不多按 */
+            ACSetKey(t, @"previousLocationInWindow", loc);
+            ACSetKey(t, @"locationInWindow", [NSValue valueWithCGPoint:to]);
+            ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+            ACSetKey(t, @"phase", @(UITouchPhaseEnded));
+
+            @try { [hit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+
+            /* 手指滑出起点视图后，底下换成了别的视图，两边都补一次抬手 */
+            endHit = ACHitViewAt(to, NULL);
+            if (endHit && endHit != hit) {
+                ACSetKey(t, @"view", endHit);
+                @try { [endHit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+                if (endHit.superview) {
+                    @try { [endHit.superview touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+                }
+
+                /* 只认 cancel 才肯复位的控件，再补一个取消 */
+                ACSetKey(t, @"phase", @(UITouchPhaseCancelled));
+                @try { [hit touchesCancelled:tset withEvent:ev]; } @catch (NSException *e) { }
+            }
+
+            done();
+            return;
+        }
+
+        {
+            CGPoint q = CGPointMake(from.x + (to.x - from.x) * (double)i / (double)steps,
+                                    from.y + (to.y - from.y) * (double)i / (double)steps);
+            NSValue *prev = loc;
+
+            loc = [NSValue valueWithCGPoint:q];
+            ACSetKey(t, @"previousLocationInWindow", prev);
+            ACSetKey(t, @"locationInWindow", loc);
+            ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+            ACSetKey(t, @"phase", @(UITouchPhaseMoved));
+            @try { [hit touchesMoved:tset withEvent:ev]; } @catch (NSException *e) { }
+        }
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gapMs * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), ^{ step(i + 1); });
+    };
+
+    dispatch_async(dispatch_get_main_queue(), ^{ step(1); });
 }
 
 /* 可中断的等待 */
@@ -7431,6 +7558,8 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.1.5", @"d": @"2026-12-12",
+          @"log": @"修复编译报错：滑动注入函数在上次改动里被误删，补回"},
         @{@"v": @"1.1.4", @"d": @"2026-12-11",
           @"log": @"插件功能新增「音乐播放器」：热歌榜 60 首 + 搜歌，点开独立小窗\n"
                   @"支持上一首 / 播放暂停 / 下一首，放不了自动跳下一首"},
