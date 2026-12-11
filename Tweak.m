@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.1.6";
+static NSString * const kACVersion     = @"1.1.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1546,6 +1546,7 @@ static __weak UILabel *gRewardDbg = nil;
 @end
 
 static ACMusicDone *gMusicDone = nil;
+static NSInteger gMusicGen = 0;
 
 #pragma mark - 主控制器
 
@@ -1640,6 +1641,7 @@ static ACMusicDone *gMusicDone = nil;
 - (void)musicStartData:(NSData *)data at:(NSInteger)i;
 - (void)musicSkip:(NSInteger)i;
 - (void)musicAdvance;
+- (void)musicArmWatchdog:(NSInteger)gen;
 - (void)musicToggle;
 - (void)musicPrev;
 - (void)musicNext;
@@ -3033,9 +3035,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_panelHeader addSubview:close];
     }
 
-    /* 音乐播放器入口：就在右上角 ✕ 的左边，底子跟它一样 */
+    /* 音乐播放器入口：紧挨左上角四宫格的右边，跟 ✕ 一样的小圆底 */
     {
-        UIView *ring2 = [[UIView alloc] initWithFrame:CGRectMake(w - 44 - 34, 14, 30, 30)];
+        UIView *ring2 = [[UIView alloc] initWithFrame:CGRectMake(54, 14, 30, 30)];
         ring2.tag = 9105;
         ring2.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
         ring2.layer.cornerRadius = 15;
@@ -3047,7 +3049,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [mus setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.70] forState:UIControlStateNormal];
         mus.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
         mus.tag = 9106;
-        mus.frame = CGRectMake(w - 44 - 34, 14, 30, 30);
+        mus.frame = CGRectMake(54, 14, 30, 30);
         [mus addTarget:self action:@selector(onMusicPlayer) forControlEvents:UIControlEventTouchUpInside];
         [_panelHeader addSubview:mus];
     }
@@ -3317,8 +3319,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         v1.frame = CGRectMake(0, 17, w, 24);
         v3.frame = CGRectMake(w - 44, 14, 30, 30);
         v4.frame = CGRectMake(w - 44, 14, 30, 30);
-        v5.frame = CGRectMake(w - 44 - 34, 14, 30, 30);
-        v6.frame = CGRectMake(w - 44 - 34, 14, 30, 30);
+        v5.frame = CGRectMake(54, 14, 30, 30);
+        v6.frame = CGRectMake(54, 14, 30, 30);
     }
 }
 
@@ -5382,6 +5384,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 /* 弹层右上角 ✕：弹层与编辑器一起清掉 */
 - (void)onCloseSheetBtn:(UIButton *)sender
 {
+    /* 关的就是音乐窗：先停播，再走正常的关窗流程 */
+    if (gMusicCard && sender.superview == gMusicCard) [self musicStop];
+
     if (sender.superview && sender.superview.tag == 9904) {
         [self closeTopSheet];       /* 叠层里的只关自己那层 */
         return;
@@ -6503,6 +6508,8 @@ static BOOL ACLoadConfigFile(NSString *path)
         /* 兜底：老路径没经过 sheetCard 的情况 */
         UIView *root = self.window.rootViewController.view;
 
+        if (gMusicCard) [self musicStop];   /* 这一批全清掉，音乐窗也在里面 */
+
         for (UIView *v in [root.subviews copy]) {
             if (v.tag == 9901 || v.tag == 9902 || v.tag == 9903 || v.tag == 9904) {
                 [v removeFromSuperview];
@@ -7501,6 +7508,11 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     }
 
     [self updateMusicNow:ACMusicNowText()];
+
+    if (gMusicCard) {
+        gMusicGen++;
+        [self musicArmWatchdog:gMusicGen];
+    }
 }
 
 /* 这首没版权 / 拉不到直链：自动往后跳一首，别让用户卡在这 */
@@ -7559,16 +7571,38 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
 - (void)musicStop
 {
-    if (gMusicDone) gMusicDone.onDone = nil;   /* 断开回调，停就是真停 */
+    id p = gMusicPlayer;
 
-    @try {
-        [(id<ACVolPlayerProto>)gMusicPlayer setDelegate:nil];
-        [gMusicPlayer stop];
-    } @catch (NSException *e) { }
+    if (gMusicDone) gMusicDone.onDone = nil;   /* 先断回调，停就是真停，不会自动续下一首 */
 
-    gMusicPlayer = nil;
+    gMusicPlayer = nil;                        /* 先摘掉全局引用，后面就算抛异常也不会再被用 */
     gMusicIndex = -1;
+
+    @try { [(id<ACVolPlayerProto>)p setVolume:0.0]; } @catch (NSException *e) { }
+    @try { [(id<ACVolPlayerProto>)p pause]; } @catch (NSException *e) { }
+    @try { [p stop]; } @catch (NSException *e) { }
+    @try { [(id<ACVolPlayerProto>)p setDelegate:nil]; } @catch (NSException *e) { }
+
     gMusicCard = nil;
+    gMusicGen++;                               /* 作废还在排队的巡检 */
+}
+
+/* 保险丝：每 0.8 秒看一眼音乐窗还在不在，窗口没了就直接停。
+   这样不管从哪条路把窗口弄没（✕ / 点空白 / 关闭键 / 别的清理逻辑），声音都不会留 */
+- (void)musicArmWatchdog:(NSInteger)gen
+{
+    __weak ACManager *ws = self;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gen != gMusicGen) return;
+        if (!gMusicPlayer) return;
+        if (!gMusicCard || !gMusicCard.window) {
+            [ws musicStop];
+            return;
+        }
+        [ws musicArmWatchdog:gen];
+    });
 }
 
 /* 一首放完自动切下一首（到末尾就回到第一首） */
@@ -7584,6 +7618,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 {
     [self musicStop];
     [self closeTopSheet];
+    [self setHUD:@"音乐已停止"];
 }
 
 /* 帮助与更新：使用说明 + 更新入口都收在这里，设置页只留一个按钮 */
@@ -7622,6 +7657,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.1.7", @"d": @"2026-12-12",
+          @"log": @"音乐入口挪到左上角四宫格的右边\n"
+                  @"关音乐窗（✕ / 点空白 / 关闭键）一律先静音再停播"},
         @{@"v": @"1.1.6", @"d": @"2026-12-12",
           @"log": @"音乐播放器入口挪到主面板右上角 ✕ 的左边\n"
                   @"关闭音乐窗口（含右上角 ✕）会立刻停播\n"
