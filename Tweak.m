@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.0.4";
+static NSString * const kACVersion     = @"1.0.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -84,6 +84,9 @@ static __weak id       gUI             = nil;  // ACManager，用于回写界面
 
 #pragma mark - 基础工具
 
+/* 悬浮窗层级：拉得很高，保证压在 App 自己的窗口之上 */
+static const CGFloat kACOverlayLevel = 9000000.0;
+
 static UIWindow *ACKeyWindow(void)
 {
     UIWindow *best = nil;
@@ -95,6 +98,118 @@ static UIWindow *ACKeyWindow(void)
     }
     if (!best) best = [UIApplication sharedApplication].windows.firstObject;
     return best;
+}
+
+/* 点在某个窗口自己的坐标系里的位置：
+   全屏窗口原点一般是 (0,0)，但多场景/画中画时可能不是，先减掉窗口原点更稳 */
+static CGPoint ACPointInWindow(UIWindow *w, CGPoint p)
+{
+    CGPoint o = CGPointZero;
+
+    if (!w) return p;
+    @try { o = [w convertPoint:CGPointZero toWindow:nil]; } @catch (NSException *e) { o = CGPointZero; }
+
+    return CGPointMake(p.x - o.x, p.y - o.y);
+}
+
+/* 在所有可见窗口里找真正接触摸的那个视图。
+   以前只认「最后一个普通层窗口」，被注入的 App 只要有第二个透明窗口（游戏、场景化 App
+   很常见），hitTest 就会落到那层空视图上，于是点击全都没反应。
+   现在按 keyWindow → 其余普通层 → 提示/浮层 依次试，跳过自己的悬浮窗，取命中层级最深的那个 */
+static UIView *ACHitViewAt(CGPoint p, UIWindow **outWin)
+{
+    UIApplication *app = [UIApplication sharedApplication];
+    NSMutableArray *cands = [NSMutableArray array];
+    UIWindow *key = nil;
+    UIView *best = nil;
+    UIWindow *bestWin = nil;
+    NSInteger bestDepth = -1;
+    NSInteger i;
+
+    for (UIWindow *w in app.windows) {
+        if (!w || w.hidden) continue;
+        if (w.windowLevel == kACOverlayLevel) continue;     /* 自己的悬浮窗 */
+        if (w.bounds.size.width < 1.0 || w.bounds.size.height < 1.0) continue;
+        if (w.isKeyWindow && !key) key = w;
+        [cands addObject:w];
+    }
+
+    if (key) {
+        [cands removeObject:key];
+        [cands insertObject:key atIndex:0];
+    }
+
+    for (i = 0; i < (NSInteger)cands.count; i++) {
+        UIWindow *w = cands[(NSUInteger)i];
+        CGPoint q = ACPointInWindow(w, p);
+        UIView *hit = nil;
+
+        @try { hit = [w hitTest:q withEvent:nil]; } @catch (NSException *e) { hit = nil; }
+        if (!hit || hit == w) continue;
+
+        /* 命中层级越深，越可能是真正吃点击的控件 */
+        NSInteger depth = 0;
+        for (UIView *v = hit; v && v != w; v = v.superview) depth++;
+
+        if (depth > bestDepth) {
+            bestDepth = depth;
+            best = hit;
+            bestWin = w;
+        }
+    }
+
+    if (best && outWin) *outWin = bestWin;
+    return best;
+}
+
+/* 这一支视图链上有没有手势识别器。
+   手势识别器只吃「窗口派发的事件流」，直接往视图投 touchesBegan 它根本不看，
+   所以这种情况要走 [window sendEvent:] 这条路 */
+static BOOL ACHasGesture(UIView *v)
+{
+    for (UIView *p = v; p; p = p.superview) {
+        for (UIGestureRecognizer *g in p.gestureRecognizers) {
+            if ([g isKindOfClass:[UITapGestureRecognizer class]]) return YES;
+            if ([g isKindOfClass:[UILongPressGestureRecognizer class]]) return YES;
+        }
+    }
+    return NO;
+}
+
+/* 用事件流往窗口发一次点击：手势识别器认这条 */
+static BOOL ACSendTapEvents(UIWindow *win, CGPoint p)
+{
+    UITouch *t;
+    UIEvent *ev;
+    NSSet *set;
+    NSValue *loc;
+
+    if (!win) return NO;
+
+    loc = [NSValue valueWithCGPoint:p];
+    t = [[UITouch alloc] init];
+    ACSetKey(t, @"window", win);
+    ACSetKey(t, @"view", win);
+    ACSetKey(t, @"locationInWindow", loc);
+    ACSetKey(t, @"previousLocationInWindow", loc);
+    ACSetKey(t, @"tapCount", @(1));
+    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+    ACSetKey(t, @"phase", @(UITouchPhaseBegan));
+
+    ev = [[UIEvent alloc] init];
+    set = [NSSet setWithObject:t];
+    ACSetKey(ev, @"touches", set);
+    ACSetKey(ev, @"_touches", set);
+    ACSetKey(ev, @"hitTestWindow", win);
+
+    @try { [win sendEvent:ev]; } @catch (NSException *e) { return NO; }
+
+    usleep(45 * 1000);
+
+    ACSetKey(t, @"phase", @(UITouchPhaseEnded));
+    @try { [win sendEvent:ev]; } @catch (NSException *e) { return NO; }
+
+    return YES;
 }
 
 static CGFloat ACScreenScale(void)
@@ -528,7 +643,7 @@ static NSString *ACDurText(double d)
    返回一句诊断，便于排查。 */
 static NSString *ACInjectTapAt(CGPoint p, int holdMs)
 {
-    UIWindow *win = ACKeyWindow();
+    UIWindow *win = nil;
     UIView *hit;
     UIView *v;
     UIControl *ctrl = nil;
@@ -539,10 +654,8 @@ static NSString *ACInjectTapAt(CGPoint p, int holdMs)
     BOOL located = NO;
     NSMutableString *diag;
 
-    if (!win) return @"无窗口";
-
-    hit = [win hitTest:p withEvent:nil];
-    if (!hit) return @"未命中视图";
+    hit = ACHitViewAt(p, &win);
+    if (!win || !hit) return @"未命中视图";
 
     diag = [NSMutableString stringWithFormat:@"%@", NSStringFromClass([hit class])];
 
@@ -560,6 +673,14 @@ static NSString *ACInjectTapAt(CGPoint p, int holdMs)
         } @catch (NSException *e) { }
         [diag appendFormat:@" → 已派发 %@", NSStringFromClass([ctrl class])];
         return diag;
+    }
+
+    /* 这层视图只挂了手势（游戏界面基本都是），合成触摸它不认，改走事件流 */
+    if (ACHasGesture(hit)) {
+        if (ACSendTapEvents(win, p)) {
+            [diag appendFormat:@" → 事件流投递"];
+            return diag;
+        }
     }
 
     loc = [NSValue valueWithCGPoint:p];
@@ -602,7 +723,7 @@ static NSString *ACInjectTapAt(CGPoint p, int holdMs)
    （UIScrollView 的滚动手势认的是真实触摸，合成 UITouch 驱动不了它） */
 static NSString *ACInjectSwipeAt(CGPoint from, CGPoint to, int durMs)
 {
-    UIWindow *win = ACKeyWindow();
+    UIWindow *win = nil;
     UIView *hit;
     UIView *endHit;
     UIScrollView *sv = nil;
@@ -613,10 +734,8 @@ static NSString *ACInjectSwipeAt(CGPoint from, CGPoint to, int durMs)
     int steps, i;
     useconds_t gap;
 
-    if (!win) return @"无窗口";
-
-    hit = [win hitTest:from withEvent:nil];
-    if (!hit) return @"起点未命中视图";
+    hit = ACHitViewAt(from, &win);
+    if (!win || !hit) return @"起点未命中视图";
 
     if (durMs < 30) durMs = 30;
     if (durMs > 3000) durMs = 3000;
@@ -692,7 +811,7 @@ static NSString *ACInjectSwipeAt(CGPoint from, CGPoint to, int durMs)
 
     /* 手指滑出去以后，底下已经是另一个视图了（拖物品、拖滑块最常见）。
        只给起点视图抬手，新视图就可能一直停在"按住"状态，所以两边都补一次。 */
-    endHit = [win hitTest:to withEvent:nil];
+    endHit = ACHitViewAt(to, NULL);
     if (endHit && endHit != hit) {
         ACSetKey(t, @"view", endHit);
         @try { [endHit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
@@ -940,12 +1059,20 @@ static void ACExecSwipe(NSDictionary *step)
     for (k = 0; k < times; k++) {
         if (!gRunning) return;
 
+        if (times > 1) {
+            ACNotify([NSString stringWithFormat:@"滑动 %ld/%ld", (long)(k + 1), (long)times]);
+        }
+
         dispatch_sync(dispatch_get_main_queue(), ^{
             (void)ACInjectSwipeAt(a, b, (int)(ms + 0.5));
         });
 
-        if (k + 1 < times && !ACWait(80)) return;
+        if (k + 1 < times && !ACWait(100)) return;
     }
+
+    /* 把次数全部滑完、手也抬起来了，再留一点时间让界面稳住，
+       否则紧跟的点击/识图会打在动画中间 */
+    if (times > 1) ACWait(150);
 }
 
 /* 区域识图：把整屏截图裁到搜索范围内，返回裁剪后图像并给出像素偏移。
@@ -1288,7 +1415,6 @@ static NSString *gRewardQRPayload = nil;
 static __weak UILabel *gRewardDbg = nil;
 
 /* 悬浮窗层级：远高于 App 自己的弹窗 / 广告 / 键盘之外的浮层（键盘窗口约 1e7，落在它下面） */
-static const CGFloat kACOverlayLevel = 9000000.0;
 
 @interface ACPassWindow : UIWindow
 @end
@@ -1402,6 +1528,22 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)onSwipeDoneBtn:(id)sender;
 - (void)onSwipeCancelBtn:(id)sender;
 - (void)reopenEditorFor:(NSMutableDictionary *)step;
+- (void)onPluginFeatures;
+- (UIView *)subSheetCard:(NSString *)title height:(CGFloat)height;
+- (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
+- (void)closeTopSheet;
+- (void)onSubDimTap:(UITapGestureRecognizer *)g;
+- (void)onSubSheetRow:(UIButton *)sender;
+- (CGFloat)subSheetRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+                 title:(NSString *)title sub:(NSString *)sub
+                 color:(UIColor *)color block:(void (^)(void))block;
+- (CGFloat)rowIn:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+           title:(NSString *)title sub:(NSString *)sub
+           color:(UIColor *)color block:(void (^)(void))block
+             sub2:(BOOL)isSub compact:(BOOL)compact;
+- (CGFloat)compactSubRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+                   title:(NSString *)title sub:(NSString *)sub
+                   color:(UIColor *)color block:(void (^)(void))block;
 - (void)onHelpUpdates;
 - (void)onChangelog;
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
@@ -5093,6 +5235,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
 /* 弹层右上角 ✕：弹层与编辑器一起清掉 */
 - (void)onCloseSheetBtn:(UIButton *)sender
 {
+    if (sender.superview && sender.superview.tag == 9904) {
+        [self closeTopSheet];       /* 子弹窗只关自己那层 */
+        return;
+    }
+
     [self closeSheets];
     [self closeEditors];
     _editingStep = nil;
@@ -6018,21 +6165,34 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height
 {
+    return [self sheetCard:title height:height stacked:NO];
+}
+
+/* 叠在当前弹窗之上的子弹窗：不动底下一层，关掉自己就回到下面那页 */
+- (UIView *)subSheetCard:(NSString *)title height:(CGFloat)height
+{
+    return [self sheetCard:title height:height stacked:YES];
+}
+
+- (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked
+{
     UIView *root = self.window.rootViewController.view;
     CGRect sb = ACScreenBounds();
     UIView *dim;
     UIView *card;
     UILabel *t;
     CGFloat w;
+    SEL dimSel;
 
-    [self closeSheets];
+    if (stacked) [self closeTopSheet]; else [self closeSheets];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
-    dim.tag = 9901;
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(stacked ? 0.42 : 0.62)];
+    dim.tag = stacked ? 9903 : 9901;
+    dimSel = stacked ? @selector(onSubDimTap:) : @selector(onDimTap:);
     {
         UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                           action:@selector(onDimTap:)];
+                                                                           action:dimSel];
         t.cancelsTouchesInView = NO;
         [dim addGestureRecognizer:t];
     }
@@ -6049,7 +6209,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     card.layer.shadowOpacity = 0.38;
     card.layer.shadowRadius = 28;
     card.layer.shadowOffset = CGSizeMake(0, 16);
-    card.tag = 9902;
+    card.tag = (stacked ? 9904 : 9902);
     [root addSubview:card];
 
     t = [self label:title size:15.5 color:[UIColor whiteColor] bold:YES];
@@ -6187,10 +6347,32 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     UIView *root = self.window.rootViewController.view;
     for (UIView *v in [root.subviews copy]) {
-        if (v.tag == 9901 || v.tag == 9902) {
+        if (v.tag == 9901 || v.tag == 9902 || v.tag == 9903 || v.tag == 9904) {
             [v removeFromSuperview];
         }
     }
+}
+
+/* 只关最上面那层子弹窗，底下那页留着 */
+- (void)closeTopSheet
+{
+    UIView *root = self.window.rootViewController.view;
+
+    for (UIView *v in [root.subviews copy]) {
+        if (v.tag == 9903 || v.tag == 9904) [v removeFromSuperview];
+    }
+}
+
+- (void)onSubDimTap:(UITapGestureRecognizer *)g
+{
+    [self closeTopSheet];
+}
+
+- (void)onSubSheetRow:(UIButton *)sender
+{
+    void (^blk)(void) = (void (^)(void))objc_getAssociatedObject(sender, "blk");
+    [self closeTopSheet];
+    if (blk) blk();
 }
 
 - (void)onSheetRow:(UIButton *)sender
@@ -6204,31 +6386,66 @@ static BOOL ACLoadConfigFile(NSString *path)
               title:(NSString *)title sub:(NSString *)sub
               color:(UIColor *)color block:(void (^)(void))block
 {
+    return [self rowIn:card y:y width:w title:title sub:sub color:color
+                   block:block sub2:NO compact:NO];
+}
+
+/* 子弹窗里的行：点完只关自己这层 */
+- (CGFloat)subSheetRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+                 title:(NSString *)title sub:(NSString *)sub
+                 color:(UIColor *)color block:(void (^)(void))block
+{
+    return [self rowIn:card y:y width:w title:title sub:sub color:color
+                   block:block sub2:YES compact:NO];
+}
+
+/* 紧凑子弹窗行：跟设置页「联系作者」同尺寸（38 高 / 12 圆角 / 13+9 字号） */
+- (CGFloat)compactSubRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+                   title:(NSString *)title sub:(NSString *)sub
+                   color:(UIColor *)color block:(void (^)(void))block
+{
+    return [self rowIn:card y:y width:w title:title sub:sub color:color
+                   block:block sub2:YES compact:YES];
+}
+
+- (CGFloat)rowIn:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+           title:(NSString *)title sub:(NSString *)sub
+           color:(UIColor *)color block:(void (^)(void))block
+             sub2:(BOOL)isSub compact:(BOOL)compact
+{
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
 
-    b.frame = CGRectMake(12, y, w - 24, sub.length ? 56 : 46);
+    b.frame = CGRectMake(12, y, w - 24, compact ? 38.0 : (sub.length ? 56 : 46));
     b.backgroundColor = color ? color : [UIColor colorWithWhite:1.0 alpha:0.045];
-    b.layer.cornerRadius = 14;
+    b.layer.cornerRadius = (compact ? 12.0 : 14.0);
     b.layer.borderWidth = 1.0;
     b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
-    [b addTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    [b addTarget:self
+          action:(isSub ? @selector(onSubSheetRow:) : @selector(onSheetRow:))
+ forControlEvents:UIControlEventTouchUpInside];
     if (block) objc_setAssociatedObject(b, "blk", block, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
     if (sub.length) {
-        UILabel *l1 = [self label:title size:14.5 color:[UIColor whiteColor] bold:YES];
-        UILabel *l2 = [self label:sub size:11 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+        UILabel *l1 = [self label:title size:(compact ? 13.0 : 14.5)
+                             color:[UIColor whiteColor] bold:YES];
+        UILabel *l2 = [self label:sub size:(compact ? 9.0 : 11.0)
+                             color:[UIColor colorWithWhite:1.0 alpha:(compact ? 0.62 : 0.42)]
+                              bold:NO];
 
-        l1.frame = CGRectMake(14, 9, w - 52, 20);
+        l1.frame = (compact ? CGRectMake(14, 4, w - 54, 18)
+                            : CGRectMake(14, 9, w - 52, 20));
         l1.userInteractionEnabled = NO;
         [b addSubview:l1];
 
-        l2.frame = CGRectMake(14, 30, w - 52, 16);
+        l2.frame = (compact ? CGRectMake(14, 21, w - 54, 13)
+                            : CGRectMake(14, 30, w - 52, 16));
         l2.userInteractionEnabled = NO;
         [b addSubview:l2];
     } else {
         [b setTitle:title forState:UIControlStateNormal];
         [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+        b.titleLabel.font = [UIFont systemFontOfSize:(compact ? 13.0 : 14.0)
+                                              weight:UIFontWeightMedium];
     }
 
     [card addSubview:b];
@@ -6450,18 +6667,12 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 
     y = 96;
 
-    /* 收纳：使用说明与更新都进这一页，主设置只留一个入口 */
+    /* 顺序固定：插件功能 → 打赏作者 → 联系作者 → 帮助与更新 */
     y = [self setRowC:sv y:y width:w
-                title:@"帮助与更新"
-                  sub:@"使用说明 · 检查新版本"
-                color:[ACCyan() colorWithAlphaComponent:0.24]
-                block:^{ [self onHelpUpdates]; }];
-
-    y = [self setRowC:sv y:y width:w
-                title:@"联系作者"
-                  sub:@"点击直接跳 QQ，反馈问题"
-                color:[ACOrange() colorWithAlphaComponent:0.24]
-                block:^{ [self openAuthor]; }];
+                title:@"插件功能"
+                  sub:@"长按隐藏悬浮球 · 拦截浏览器跳转"
+                color:[ACBlue() colorWithAlphaComponent:0.24]
+                block:^{ [self onPluginFeatures]; }];
 
     y = [self setRowC:sv y:y width:w
                 title:@"打赏作者"
@@ -6469,17 +6680,18 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                 color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.88]
                 block:^{ [self showReward]; }];
 
-    /* 长按隐藏悬浮球 */
-    y = [self switchRowC:sv y:y width:w
-                  title:@"长按隐藏悬浮球"
-                    sub:@"隐藏后三指显示悬浮球"
-                     on:gScreenGuard rowTag:403];
+    y = [self setRowC:sv y:y width:w
+                title:@"联系作者"
+                  sub:@"点击直接跳 QQ，反馈问题"
+                color:[ACOrange() colorWithAlphaComponent:0.24]
+                block:^{ [self openAuthor]; }];
 
-    /* 拦截浏览器跳转开关 */
-    y = [self switchRowC:sv y:y width:w
-                  title:@"拦截浏览器跳转"
-                    sub:@"不跳 Safari / App Store"
-                     on:gBlockBrowserJump rowTag:401];
+    /* 收纳：使用说明与更新都进这一页，主设置只留一个入口 */
+    y = [self setRowC:sv y:y width:w
+                title:@"帮助与更新"
+                  sub:@"使用说明 · 更新内容 · 检查新版本"
+                color:[ACCyan() colorWithAlphaComponent:0.24]
+                block:^{ [self onHelpUpdates]; }];
 
     ch = y + 2.0;
     if (ch < 256.0) ch = 256.0;
@@ -6492,6 +6704,34 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
             block:^{ [self closeSheets]; }];
 }
 
+/* 插件功能：开关类都收在这一页，主设置页只留一个入口 */
+- (void)onPluginFeatures
+{
+    UIView *card;
+    CGFloat w, y;
+
+    w = MIN(ACScreenBounds().size.width - 56, 264);
+    card = [self sheetCard:@"插件功能" height:200];
+
+    y = 58;
+
+    /* 长按隐藏悬浮球 */
+    y = [self switchRowC:card y:y width:w
+                  title:@"长按隐藏悬浮球"
+                    sub:@"隐藏后三指显示悬浮球"
+                     on:gScreenGuard rowTag:403];
+
+    /* 拦截浏览器跳转开关 */
+    y = [self switchRowC:card y:y width:w
+                  title:@"拦截浏览器跳转"
+                    sub:@"不跳 Safari / App Store"
+                     on:gBlockBrowserJump rowTag:401];
+
+    [self sheetRow:card y:y + 4 width:w
+             title:@"关闭" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+}
+
 /* 帮助与更新：使用说明 + 更新入口都收在这里，设置页只留一个按钮 */
 - (void)onHelpUpdates
 {
@@ -6499,34 +6739,45 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     CGFloat w, y;
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self sheetCard:@"帮助与更新" height:308];
+    card = [self sheetCard:@"帮助与更新" height:232];
 
     y = 58;
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"使用说明"
-                   sub:@"识图 / 分支 / 运行 怎么用"
-                 color:[ACPurple() colorWithAlphaComponent:0.30]
-                 block:^{ [self showHelp]; }];
+    y = [self compactSubRow:card y:y width:w
+                      title:@"使用说明"
+                        sub:@"识图 / 分支 / 运行 怎么用"
+                      color:[ACPurple() colorWithAlphaComponent:0.30]
+                      block:^{ [self showHelp]; }];
 
-    y = [self sheetRow:card y:y width:w
-                 title:@"更新内容"
-                   sub:@"每个版本改了什么，按版本记录"
-                 color:[ACGreen() colorWithAlphaComponent:0.24]
-                 block:^{ [self onChangelog]; }];
+    y = [self compactSubRow:card y:y width:w
+                      title:@"更新内容"
+                        sub:@"每个版本改了什么，按版本记录"
+                      color:[ACGreen() colorWithAlphaComponent:0.24]
+                      block:^{ [self onChangelog]; }];
 
     /* 以后往里加新行，一律插在这一句上面，「更新最新版本」自然还是最后一个 */
     y = [self updateRowFor:card y:y width:w];
 
-    [self sheetRow:card y:y width:w
-             title:@"关闭" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+    [self compactSubRow:card y:y - 2 width:w
+                  title:@"关闭" sub:nil
+                  color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
 }
 
 /* 更新日志：新版本在最上面。每次改版本号，都在这里补一条 */
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.0.8", @"d": @"2026-12-11",
+          @"log": @"「帮助与更新」里的按键改成与设置页「联系作者」同尺寸"},
+        @{@"v": @"1.0.7", @"d": @"2026-12-11",
+          @"log": @"使用说明 / 更新内容改为叠层弹窗：点「知道了」只关当前这层，回到帮助与更新"},
+        @{@"v": @"1.0.6", @"d": @"2026-12-11",
+          @"log": @"修复：多处窗口的 App（TrollStore 注入后常见）点击全都没反应\n"
+                  @"点击遇到手势界面改走事件流投递\n"
+                  @"滑动多次时逐次提示，全部滑完再执行下一步"},
+        @{@"v": @"1.0.5", @"d": @"2026-12-11",
+          @"log": @"设置新增「插件功能」，收纳长按隐藏悬浮球与拦截浏览器跳转\n"
+                  @"主设置排序调整为：插件功能 / 打赏作者 / 联系作者 / 帮助与更新"},
         @{@"v": @"1.0.4", @"d": @"2026-12-11",
           @"log": @"「帮助与更新」里新增「更新内容」，按版本记录改动"},
         @{@"v": @"1.0.3", @"d": @"2026-12-11",
@@ -6553,7 +6804,7 @@ static NSArray *ACChangelog(void)
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
     iw = w - 36;
-    card = [self sheetCard:@"更新内容" height:408];
+    card = [self subSheetCard:@"更新内容" height:408];
 
     sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 296)];
     sv.backgroundColor = [UIColor clearColor];
@@ -6588,19 +6839,19 @@ static NSArray *ACChangelog(void)
 
     sv.contentSize = CGSizeMake(w, MAX(y, 296.0));
 
-    [self sheetRow:card y:350 width:w
-             title:@"关闭" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+    [self subSheetRow:card y:350 width:w
+                title:@"关闭" sub:nil
+                color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
 }
 
 /* 「更新最新版本」专用行：调用方永远把它放在最后一行 */
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w
 {
-    return [self sheetRow:host y:y width:w
-                    title:@"更新最新版本"
-                      sub:@"跳转 QQ 群，拿新版 / 反馈问题"
-                    color:[ACBlue() colorWithAlphaComponent:0.85]
-                    block:^{ [self onCheckUpdate]; }];
+    return [self compactSubRow:host y:y width:w
+                         title:@"更新最新版本"
+                           sub:@"跳转 QQ 群，拿新版 / 反馈问题"
+                         color:[ACBlue() colorWithAlphaComponent:0.85]
+                         block:^{ [self onCheckUpdate]; }];
 }
 
 - (void)showReward
@@ -6943,16 +7194,17 @@ completionHandler:^(BOOL ok) {
     @"7  面板可拖动、双指缩放，长按卡片排序";
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self sheetCard:@"使用说明" height:252];
+    /* 叠在「帮助与更新」上面，点「知道了」只关这一层，不退回主面板 */
+    card = [self subSheetCard:@"使用说明" height:252];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
     t.frame = CGRectMake(18, 54, w - 36, 146);
     [card addSubview:t];
 
-    [self sheetRow:card y:198 width:w
-             title:@"知道了" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+    [self subSheetRow:card y:198 width:w
+                title:@"知道了" sub:nil
+                color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
 /* 「更新最新版本」= 打开作者 QQ 群邀请页（外面默认拦截浏览器跳转，这里单独放行一次） */
