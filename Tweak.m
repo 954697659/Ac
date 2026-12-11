@@ -732,6 +732,7 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"x2"] = @0;
         d[@"y2"] = @0;
         d[@"ms"] = @(300);       /* 整段滑动的时长，默认 300ms */
+        d[@"times"] = @(1);      /* 连续滑几次，默认 1 次 */
         d[@"note"] = @"";
     } else if ([type isEqualToString:@"tap"]) {
         d[@"x"] = @0;
@@ -901,16 +902,26 @@ static void ACExecSwipe(NSDictionary *step)
     CGPoint a = CGPointMake([step[@"x1"] doubleValue], [step[@"y1"] doubleValue]);
     CGPoint b = CGPointMake([step[@"x2"] doubleValue], [step[@"y2"] doubleValue]);
     double ms = step[@"ms"] ? [step[@"ms"] doubleValue] : 300.0;
+    NSInteger times = step[@"times"] ? [step[@"times"] integerValue] : 1;
+    NSInteger k;
 
     a = ACScalePointForStep(step, a);
     b = ACScalePointForStep(step, b);
 
     if (ms < 30) ms = 30;
     if (ms > 3000) ms = 3000;
+    if (times < 1) times = 1;
+    if (times > 99) times = 99;
 
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        (void)ACInjectSwipeAt(a, b, (int)(ms + 0.5));
-    });
+    for (k = 0; k < times; k++) {
+        if (!gRunning) return;
+
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            (void)ACInjectSwipeAt(a, b, (int)(ms + 0.5));
+        });
+
+        if (k + 1 < times && !ACWait(80)) return;
+    }
 }
 
 /* 区域识图：把整屏截图裁到搜索范围内，返回裁剪后图像并给出像素偏移。
@@ -1415,6 +1426,12 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     CGFloat         _dragGrab;
     BOOL           _pickingRect;
     NSMutableDictionary *_editingStep;
+    id              _swipeDone;
+    CGPoint         _swA;
+    CGPoint         _swB;
+    UIView         *_swLine;
+    UIView         *_swDotA;
+    UIView         *_swDotB;
 }
 
 + (instancetype)shared
@@ -3362,7 +3379,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if ([type isEqualToString:@"swipe"]) {
         double ms = step[@"ms"] ? [step[@"ms"] doubleValue] : 300.0;
 
+        NSInteger times = step[@"times"] ? [step[@"times"] integerValue] : 1;
+
         if (ms < 30) ms = 30;
+        if (times < 1) times = 1;
+        if (times > 1) {
+            return [NSString stringWithFormat:@"(%.0f,%.0f)→(%.0f,%.0f) · %.0fms · %ld 次",
+                    [step[@"x1"] doubleValue], [step[@"y1"] doubleValue],
+                    [step[@"x2"] doubleValue], [step[@"y2"] doubleValue], ms, (long)times];
+        }
         return [NSString stringWithFormat:@"(%.0f,%.0f)→(%.0f,%.0f) · %.0fms",
                 [step[@"x1"] doubleValue], [step[@"y1"] doubleValue],
                 [step[@"x2"] doubleValue], [step[@"y2"] doubleValue], ms];
@@ -4120,40 +4145,35 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }];
 }
 
-/* 录一条滑动：先点起点，再点终点 */
+/* 录一条滑动：在屏幕上按住起点拖到终点，松手就成 */
 - (void)addSwipe
 {
     __weak ACManager *ws = self;
 
     [self stopIfRunning];
 
-    [self pickPointThen:^(CGPoint p1) {
-        [ws pickPointThen:^(CGPoint p2) {
-            ACManager *ss = ws;
-            NSMutableDictionary *step;
+    [ws pickSwipeThen:^(CGPoint a, CGPoint b) {
+        ACManager *ss = ws;
+        NSMutableDictionary *step;
 
-            if (!ss) return;
+        if (!ss) return;
 
-            step = ACNewStep(@"swipe");
-            step[@"x1"] = @(p1.x);
-            step[@"y1"] = @(p1.y);
-            step[@"x2"] = @(p2.x);
-            step[@"y2"] = @(p2.y);
-            ACMarkOrigin(step);
+        step = ACNewStep(@"swipe");
+        step[@"x1"] = @(a.x);
+        step[@"y1"] = @(a.y);
+        step[@"x2"] = @(b.x);
+        step[@"y2"] = @(b.y);
+        ACMarkOrigin(step);
 
-            [[ss addTarget] addObject:step];
-            gEditTarget = nil;
-            gEditTargetName = nil;
-            ACSaveScript();
-            [ss refreshList];
-            [ss setHUD:[NSString stringWithFormat:@"已添加滑动 (%.0f,%.0f)→(%.0f,%.0f)",
-                        p1.x, p1.y, p2.x, p2.y]];
-            [ss editSwipe:step];
-        }];
-        [ws setHUD:@"再点一下滑动的终点"];
+        [[ss addTarget] addObject:step];
+        gEditTarget = nil;
+        gEditTargetName = nil;
+        ACSaveScript();
+        [ss refreshList];
+        [ss setHUD:[NSString stringWithFormat:@"已添加滑动 (%.0f,%.0f)→(%.0f,%.0f)",
+                    a.x, a.y, b.x, b.y]];
+        [ss editSwipe:step];
     }];
-
-    [self setHUD:@"点滑动的起点"];
 }
 
 - (void)editSwipe:(NSMutableDictionary *)step
@@ -4169,85 +4189,150 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _editingStep = step;
 
-    card = [self openEditor:@"滑动动作" height:266];
+    card = [self openEditor:@"滑动动作" height:318];
     w = card.frame.size.width;
     iw = w - 36;
 
-    cap = [self label:@"从起点拖到终点，时长越短滑得越快"
+    cap = [self label:@"在屏幕上按住起点拖到终点，松手就设好"
                 size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
     cap.frame = CGRectMake(18, 50, iw, 15);
     [card addSubview:cap];
 
-    b = [self mini:[NSString stringWithFormat:@"起点 (%.0f, %.0f)",
-                    [step[@"x1"] doubleValue], [step[@"y1"] doubleValue]]
-           action:@selector(onSwipePickA:)];
-    b.tag = 131;
-    b.frame = CGRectMake(18, 74, iw, 34);
-    [card addSubview:b];
+    cap = [self label:[NSString stringWithFormat:@"(%.0f, %.0f) → (%.0f, %.0f)",
+                       [step[@"x1"] doubleValue], [step[@"y1"] doubleValue],
+                       [step[@"x2"] doubleValue], [step[@"y2"] doubleValue]]
+                size:13 color:[UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:1.0] bold:YES];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 70, iw, 17);
+    [card addSubview:cap];
 
-    b = [self mini:[NSString stringWithFormat:@"终点 (%.0f, %.0f)",
-                    [step[@"x2"] doubleValue], [step[@"y2"] doubleValue]]
-           action:@selector(onSwipePickB:)];
-    b.tag = 132;
-    b.frame = CGRectMake(18, 116, iw, 34);
+    {
+        NSString *n = step[@"note"];
+        BOOL hn = ([n isKindOfClass:[NSString class]] && n.length > 0);
+        UIButton *nb = [self mini:@"备注" action:@selector(onSwipeNote:)];
+
+        nb.frame = CGRectMake(18, 92, iw, 30);
+        nb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        nb.layer.cornerRadius = 10;
+        nb.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+        [nb setTitle:(hn ? n : @"备注（点这里填写）") forState:UIControlStateNormal];
+        [nb setTitleColor:(hn ? [UIColor whiteColor]
+                             : [UIColor colorWithWhite:1.0 alpha:0.35])
+                forState:UIControlStateNormal];
+        [card addSubview:nb];
+    }
+
+    b = [self mini:@"拖动重设起点 / 终点" action:@selector(onSwipeRedraw:)];
+    b.tag = 131;
+    b.frame = CGRectMake(18, 128, iw, 34);
+    b.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    [b setTitleColor:[UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:1.0]
+            forState:UIControlStateNormal];
+    b.backgroundColor = [[UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:1.0]
+                         colorWithAlphaComponent:0.20];
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [[UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:1.0]
+                           colorWithAlphaComponent:0.45].CGColor;
     [card addSubview:b];
 
     b = [self mini:[NSString stringWithFormat:@"时长 %.0f ms", ms]
            action:@selector(onSwipeDur:)];
     b.tag = 133;
-    b.frame = CGRectMake(18, 158, iw, 34);
+    b.frame = CGRectMake(18, 168, iw, 34);
     [b setTitleColor:ACCyan() forState:UIControlStateNormal];
     b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
     [card addSubview:b];
 
-    cap = [self label:@"起点 / 终点可以点一下重选，时长 30 ~ 3000 毫秒"
+    {
+        NSInteger times = step[@"times"] ? [step[@"times"] integerValue] : 1;
+
+        if (times < 1) times = 1;
+        if (times > 99) times = 99;
+
+        b = [self mini:[NSString stringWithFormat:@"执行 %ld 次", (long)times]
+               action:@selector(onSwipeTimes:)];
+        b.tag = 134;
+        b.frame = CGRectMake(18, 208, iw, 34);
+        [b setTitleColor:[UIColor colorWithRed:0.36 green:0.78 blue:0.52 alpha:1.0]
+                forState:UIControlStateNormal];
+        b.backgroundColor = [[UIColor colorWithRed:0.30 green:0.72 blue:0.48 alpha:1.0]
+                             colorWithAlphaComponent:0.18];
+        [card addSubview:b];
+    }
+
+    cap = [self label:@"时长 30 ~ 3000 毫秒；次数 1 ~ 99，两次之间隔 80ms"
                 size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
-    cap.frame = CGRectMake(18, 200, iw, 13);
+    cap.frame = CGRectMake(18, 248, iw, 13);
     [card addSubview:cap];
 
     b = [self mini:@"完成" action:@selector(onDone:)];
-    b.frame = CGRectMake(18, 218, iw, 38);
+    b.frame = CGRectMake(18, 268, iw, 38);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
     [card addSubview:b];
 }
 
-/* 重选起点 / 终点：收起编辑器去点屏幕，点完再弹回来 */
-- (void)onSwipePickA:(id)sender
+- (void)onSwipeNote:(id)sender
 {
-    NSMutableDictionary *step = _editingStep;
-
-    if (!step) return;
-
-    [self closeEditors];
-    [self pickPointThen:^(CGPoint p) {
-        step[@"x1"] = @(p.x);
-        step[@"y1"] = @(p.y);
-        ACMarkOrigin(step);
-        ACSaveScript();
-        [self refreshList];
-        [self editSwipe:step];
-    }];
-    [self setHUD:@"点新的起点"];
+    if (!_editingStep) return;
+    [self askNote:_editingStep isFind:NO];
 }
 
-- (void)onSwipePickB:(id)sender
+/* 次数：1 ~ 99 */
+- (void)onSwipeTimes:(id)sender
 {
     NSMutableDictionary *step = _editingStep;
+    NSInteger cur;
+
+    if (!step) return;
+
+    cur = step[@"times"] ? [step[@"times"] integerValue] : 1;
+    if (cur < 1) cur = 1;
+
+    [self askNumber:@"执行次数"
+               hint:@"这条滑动连续执行几次，1 ~ 99"
+              value:[NSString stringWithFormat:@"%ld", (long)cur]
+            decimal:NO minValue:1 maxValue:99
+              apply:^(double v) {
+        UIButton *btn;
+
+        step[@"times"] = @((NSInteger)v);
+        ACSaveScript();
+        [self refreshList];
+
+        btn = (UIButton *)[self.window.rootViewController.view viewWithTag:134];
+        if ([btn isKindOfClass:[UIButton class]]) {
+            [btn setTitle:[NSString stringWithFormat:@"执行 %ld 次", (long)(NSInteger)v]
+                 forState:UIControlStateNormal];
+        }
+    }];
+}
+
+/* 重画一条：收起编辑器去屏幕上拖，松手带着新端点弹回来 */
+- (void)onSwipeRedraw:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+    __weak ACManager *ws = self;
 
     if (!step) return;
 
     [self closeEditors];
-    [self pickPointThen:^(CGPoint p) {
-        step[@"x2"] = @(p.x);
-        step[@"y2"] = @(p.y);
+
+    [ws pickSwipeThen:^(CGPoint a, CGPoint b) {
+        ACManager *ss = ws;
+
+        if (!ss) return;
+
+        step[@"x1"] = @(a.x);
+        step[@"y1"] = @(a.y);
+        step[@"x2"] = @(b.x);
+        step[@"y2"] = @(b.y);
         ACMarkOrigin(step);
         ACSaveScript();
-        [self refreshList];
-        [self editSwipe:step];
+        [ss refreshList];
+        [ss editSwipe:step];
     }];
-    [self setHUD:@"点新的终点"];
 }
 
 - (void)onSwipeDur:(id)sender
@@ -4363,8 +4448,27 @@ static BOOL ACSetSystemVolume(CGFloat v)
     return vc;
 }
 
+/* 备注弹窗关掉后回到对应编辑器：识图 / 点击 / 滑动 / 提示 / 等待 */
+- (void)reopenEditorFor:(NSMutableDictionary *)step
+{
+    NSString *t = step[@"type"];
+
+    if ([t isEqualToString:@"find"]) {
+        [self editFind:step];
+    } else if ([t isEqualToString:@"swipe"]) {
+        [self editSwipe:step];
+    } else if ([t isEqualToString:@"text"]) {
+        [self editText:step];
+    } else if ([t isEqualToString:@"wait"]) {
+        [self editWait:step];
+    } else {
+        [self editTap:step];
+    }
+}
+
 - (void)askNote:(NSMutableDictionary *)step isFind:(BOOL)isFind
 {
+    (void)isFind;               /* 现在按 step 的 type 决定回哪个编辑器 */
     UIAlertController *al;
     UIWindow *appWin;
     UIViewController *host;
@@ -4391,7 +4495,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (appWin) [appWin makeKeyWindow];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            if (isFind) [self editFind:step]; else [self editTap:step];
+            [self reopenEditorFor:step];
         });
     }]];
     [al addAction:[UIAlertAction actionWithTitle:@"确定"
@@ -4406,7 +4510,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            if (isFind) [self editFind:step]; else [self editTap:step];
+            [self reopenEditorFor:step];
         });
     }]];
 
@@ -7312,6 +7416,7 @@ completionHandler:^(BOOL ok) {
 - (void)removeMask
 {
     [self stopHoldTimers];
+    _swipeDone = nil;
 
     [_mask removeFromSuperview];
     _mask = nil;
@@ -7327,6 +7432,13 @@ completionHandler:^(BOOL ok) {
     [_tapMark removeFromSuperview];
     _tapMark = nil;
     _tapPos = nil;
+
+    [_swLine removeFromSuperview];
+    _swLine = nil;
+    [_swDotA removeFromSuperview];
+    _swDotA = nil;
+    [_swDotB removeFromSuperview];
+    _swDotB = nil;
 }
 
 - (void)makeMask
@@ -7395,6 +7507,137 @@ completionHandler:^(BOOL ok) {
     _tapStep = 1.0;
     [_mask addGestureRecognizer:tap];
     [self setHUD:@"点屏幕上要点击的位置"];
+}
+
+/* 滑动路径拾取：按住起点拖到终点，屏幕上实时画一条线 */
+- (void)pickSwipeThen:(void (^)(CGPoint, CGPoint))done
+{
+    UIPanGestureRecognizer *pan;
+    UITapGestureRecognizer *tap;
+    UILabel *hint;
+
+    [self hidePanelForPick];
+    [self makeMask];
+
+    _swipeDone = [done copy];
+    _swA = CGPointZero;
+    _swB = CGPointZero;
+
+    hint = (UILabel *)[_mask viewWithTag:999];
+    if ([hint isKindOfClass:[UILabel class]]) {
+        hint.text = @"按住起点拖到终点，松手就设好 · 轻点屏幕取消";
+    }
+
+    pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipeDraw:)];
+    pan.maximumNumberOfTouches = 1;
+    [_mask addGestureRecognizer:pan];
+
+    tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipeCancel:)];
+    [tap requireGestureRecognizerToFail:pan];
+    [_mask addGestureRecognizer:tap];
+
+    [self setHUD:@"按住起点拖到终点"];
+}
+
+- (UIView *)swipeDot
+{
+    UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 28, 28)];
+
+    d.userInteractionEnabled = NO;
+    d.backgroundColor = [UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:0.28];
+    d.layer.cornerRadius = 14;
+    d.layer.borderWidth = 2.0;
+    d.layer.borderColor = [UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:1.0].CGColor;
+
+    return d;
+}
+
+/* 把线拉成 A→B：中心放中点，长度等于两点距离，再按角度旋转 */
+- (void)updateSwipeGuide
+{
+    CGFloat dx = _swB.x - _swA.x;
+    CGFloat dy = _swB.y - _swA.y;
+    CGFloat len = sqrt(dx * dx + dy * dy);
+
+    if (!_swLine) {
+        _swLine = [[UIView alloc] initWithFrame:CGRectZero];
+        _swLine.userInteractionEnabled = NO;
+        _swLine.backgroundColor = [UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:0.95];
+        _swLine.layer.cornerRadius = 1.5;
+        [_mask addSubview:_swLine];
+
+        _swDotA = [self swipeDot];
+        _swDotB = [self swipeDot];
+        [_mask addSubview:_swDotA];
+        [_mask addSubview:_swDotB];
+    }
+
+    _swLine.transform = CGAffineTransformIdentity;
+    _swLine.bounds = CGRectMake(0, 0, MAX(len, 1.0), 3);
+    _swLine.center = CGPointMake((_swA.x + _swB.x) / 2.0, (_swA.y + _swB.y) / 2.0);
+    _swLine.transform = CGAffineTransformMakeRotation(atan2(dy, dx));
+
+    _swDotA.center = _swA;
+    _swDotB.center = _swB;
+}
+
+- (void)onSwipeDraw:(UIPanGestureRecognizer *)g
+{
+    CGPoint p = [g locationInView:_mask];
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _swA = p;
+        _swB = p;
+        [self updateSwipeGuide];
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        _swB = p;
+        [self updateSwipeGuide];
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateEnded) {
+        CGPoint a = _swA;
+        CGPoint b = _swB;
+        void (^done)(CGPoint, CGPoint) = _swipeDone;
+        CGFloat len = sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+
+        if (len < 12.0) {
+            /* 几乎没动，当成误触，重新拖一次即可 */
+            _swA = CGPointZero;
+            _swB = CGPointZero;
+            [_swLine removeFromSuperview];
+            [_swDotA removeFromSuperview];
+            [_swDotB removeFromSuperview];
+            _swLine = nil;
+            _swDotA = nil;
+            _swDotB = nil;
+            [self setHUD:@"拖的距离太短，再拖一次"];
+            return;
+        }
+
+        _swipeDone = nil;
+        [self removeMask];
+
+        if (done) done(a, b);
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        _swipeDone = nil;
+        [self removeMask];
+        [self restoreOverlayAfterPick];
+    }
+}
+
+- (void)onSwipeCancel:(UITapGestureRecognizer *)g
+{
+    _swipeDone = nil;
+    [self removeMask];
+    [self restoreOverlayAfterPick];
+    [self setHUD:@"已取消"];
 }
 
 - (void)onMaskTap:(UITapGestureRecognizer *)g
