@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.0.9";
+static NSString * const kACVersion     = @"1.1.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1537,6 +1537,10 @@ static __weak UILabel *gRewardDbg = nil;
 - (UIView *)subSheetCard:(NSString *)title height:(CGFloat)height;
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
 - (void)closeTopSheet;
+- (void)closeSheetsFrom:(NSInteger)idx;
+- (NSInteger)sheetIndexOfDim:(UIView *)dim;
+- (NSInteger)sheetIndexOfCard:(UIView *)v;
+- (void)onStackDimTap:(UITapGestureRecognizer *)g;
 - (void)onSubDimTap:(UITapGestureRecognizer *)g;
 - (void)onSubSheetRow:(UIButton *)sender;
 - (CGFloat)subSheetRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
@@ -1549,6 +1553,10 @@ static __weak UILabel *gRewardDbg = nil;
 - (CGFloat)compactSubRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
                    title:(NSString *)title sub:(NSString *)sub
                    color:(UIColor *)color block:(void (^)(void))block;
+- (CGFloat)setSubRowC:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+                title:(NSString *)title sub:(NSString *)sub
+                color:(UIColor *)color block:(void (^)(void))block;
+- (void)fitSheetCard:(UIView *)card bottom:(CGFloat)bottom;
 - (void)onHelpUpdates;
 - (void)onChangelog;
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
@@ -1630,6 +1638,7 @@ static __weak UILabel *gRewardDbg = nil;
     NSInteger       _swWhich;
     NSInteger       _swDrag;
     double          _swStep;
+    NSMutableArray *_sheetStack;      /* 一层一层叠着的弹窗，最后一个是当前在操作的 */
 }
 
 + (instancetype)shared
@@ -5241,7 +5250,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onCloseSheetBtn:(UIButton *)sender
 {
     if (sender.superview && sender.superview.tag == 9904) {
-        [self closeTopSheet];       /* 子弹窗只关自己那层 */
+        [self closeTopSheet];       /* 叠层里的只关自己那层 */
         return;
     }
 
@@ -6189,12 +6198,12 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w;
     SEL dimSel;
 
-    if (stacked) [self closeTopSheet]; else [self closeSheets];
+    if (!stacked) [self closeSheets];    /* 普通弹窗：先清空，再当第一层 */
 
     dim = [[UIView alloc] initWithFrame:sb];
     dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(stacked ? 0.42 : 0.62)];
     dim.tag = stacked ? 9903 : 9901;
-    dimSel = stacked ? @selector(onSubDimTap:) : @selector(onDimTap:);
+    dimSel = @selector(onStackDimTap:);
     {
         UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                                            action:dimSel];
@@ -6216,6 +6225,10 @@ static BOOL ACLoadConfigFile(NSString *path)
     card.layer.shadowOffset = CGSizeMake(0, 16);
     card.tag = (stacked ? 9904 : 9902);
     [root addSubview:card];
+
+    /* 记进栈里，关的时候才知道该弹到哪一层 */
+    if (!_sheetStack) _sheetStack = [NSMutableArray array];
+    [_sheetStack addObject:@[dim, card]];
 
     t = [self label:title size:15.5 color:[UIColor whiteColor] bold:YES];
     /* 面板标题居中：高度取到分隔线 49.5，文字正好卡在标题栏上下正中 */
@@ -6348,36 +6361,123 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
 }
 
+/* 从第 idx 层往上全部关掉（0 = 全关） */
+- (void)closeSheetsFrom:(NSInteger)idx
+{
+    NSInteger i;
+
+    if (!_sheetStack) {
+        /* 兜底：老路径没经过 sheetCard 的情况 */
+        UIView *root = self.window.rootViewController.view;
+
+        for (UIView *v in [root.subviews copy]) {
+            if (v.tag == 9901 || v.tag == 9902 || v.tag == 9903 || v.tag == 9904) {
+                [v removeFromSuperview];
+            }
+        }
+        return;
+    }
+
+    if (idx < 0) idx = 0;
+
+    for (i = (NSInteger)_sheetStack.count - 1; i >= idx; i--) {
+        NSArray *pair = _sheetStack[(NSUInteger)i];
+
+        if (pair.count == 2) {
+            [pair[0] removeFromSuperview];
+            [pair[1] removeFromSuperview];
+        }
+    }
+
+    while ((NSInteger)_sheetStack.count > idx) {
+        [_sheetStack removeLastObject];
+    }
+}
+
 - (void)closeSheets
 {
-    UIView *root = self.window.rootViewController.view;
-    for (UIView *v in [root.subviews copy]) {
-        if (v.tag == 9901 || v.tag == 9902 || v.tag == 9903 || v.tag == 9904) {
-            [v removeFromSuperview];
+    [self closeSheetsFrom:0];
+}
+
+/* 只关最上面那层，底下那页留着 */
+- (void)closeTopSheet
+{
+    NSInteger n = _sheetStack ? (NSInteger)_sheetStack.count : 0;
+
+    if (n <= 0) {
+        [self closeSheetsFrom:0];
+        return;
+    }
+
+    [self closeSheetsFrom:n - 1];
+}
+
+- (NSInteger)sheetIndexOfDim:(UIView *)dim
+{
+    NSInteger i;
+
+    if (!dim || !_sheetStack) return 0;
+
+    for (i = 0; i < (NSInteger)_sheetStack.count; i++) {
+        NSArray *pair = _sheetStack[(NSUInteger)i];
+
+        if (pair.count == 2 && pair[0] == dim) return i;
+    }
+
+    return 0;
+}
+
+- (void)onStackDimTap:(UITapGestureRecognizer *)g
+{
+    NSInteger idx = [self sheetIndexOfDim:(UIView *)g.view];
+
+    if (idx <= 0) {
+        [self closeSheets];
+        _editingStep = nil;
+
+        if (gEditTarget || gEditTargetName) {
+            gEditTarget = nil;
+            gEditTargetName = nil;
+            [self refreshList];
+        }
+        return;
+    }
+
+    [self closeSheetsFrom:idx];      /* 中间层：连它上面的也一起收掉 */
+}
+
+/* 叠层里的行：
+   有动作 → 先执行动作（动作自己决定要不要再叠一页）；
+   没动作（就是「关闭」这类）→ 只关掉自己所在那一层 */
+- (void)onSubSheetRow:(UIButton *)sender
+{
+    void (^blk)(void) = (void (^)(void))objc_getAssociatedObject(sender, "blk");
+    NSInteger idx = [self sheetIndexOfCard:sender];
+    NSInteger top = _sheetStack ? (NSInteger)_sheetStack.count - 1 : -1;
+
+    if (blk) blk();
+
+    if (!blk && idx >= 0) {
+        if (idx == top) {
+            [self closeSheetsFrom:idx];
         }
     }
 }
 
-/* 只关最上面那层子弹窗，底下那页留着 */
-- (void)closeTopSheet
+/* 这个视图属于第几层弹窗 */
+- (NSInteger)sheetIndexOfCard:(UIView *)v
 {
-    UIView *root = self.window.rootViewController.view;
+    NSInteger i;
 
-    for (UIView *v in [root.subviews copy]) {
-        if (v.tag == 9903 || v.tag == 9904) [v removeFromSuperview];
+    if (!v || !_sheetStack) return -1;
+
+    for (i = 0; i < (NSInteger)_sheetStack.count; i++) {
+        NSArray *pair = _sheetStack[(NSUInteger)i];
+
+        if (pair.count == 2 && [v isDescendantOfView:pair[1]]) return i;
     }
-}
 
-- (void)onSubDimTap:(UITapGestureRecognizer *)g
-{
-    [self closeTopSheet];
-}
-
-- (void)onSubSheetRow:(UIButton *)sender
-{
-    void (^blk)(void) = (void (^)(void))objc_getAssociatedObject(sender, "blk");
-    [self closeTopSheet];
-    if (blk) blk();
+    return -1;
 }
 
 - (void)onSheetRow:(UIButton *)sender
@@ -6464,6 +6564,42 @@ static BOOL ACLoadConfigFile(NSString *path)
     /* 这条链接是自家按钮要用的，临时放行，拦截开着也能跳 */
     ACAllowOpenURLFor(2.0);
     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+}
+
+/* 设置页专用叠加行：尺寸跟 setRowC 一模一样，
+   区别是点完只把新页叠上去，不关掉设置页本身 */
+- (CGFloat)setSubRowC:(UIView *)card y:(CGFloat)y width:(CGFloat)w
+                title:(NSString *)title sub:(NSString *)sub
+                color:(UIColor *)color block:(void (^)(void))block
+{
+    CGFloat ny = [self setRowC:card y:y width:w title:title sub:sub color:color block:block];
+    UIView *last = card.subviews.lastObject;
+
+    if ([last isKindOfClass:[UIButton class]]) {
+        [last removeTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+        [last addTarget:self action:@selector(onSubSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    }
+
+    return ny;
+}
+
+/* 内容建完后按实际高度把卡片收到刚好，避免按钮露到卡片外面 */
+- (void)fitSheetCard:(UIView *)card bottom:(CGFloat)bottom
+{
+    CGFloat need;
+    CGPoint c;
+    CGRect f;
+
+    if (!card) return;
+
+    need = bottom + 12.0;
+    if (need < 120.0) need = 120.0;
+
+    c = card.center;
+    f = card.frame;
+    f.size.height = need;
+    card.frame = f;
+    card.center = c;
 }
 
 /* 设置页专用紧凑行：38 高，标题 13 + 小字 9 */
@@ -6673,14 +6809,14 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     y = 96;
 
     /* 顺序固定：插件功能 → 打赏作者 → 联系作者 → 帮助与更新 */
-    y = [self setRowC:sv y:y width:w
-                title:@"插件功能"
+    y = [self setSubRowC:sv y:y width:w
+                   title:@"插件功能"
                   sub:@"长按隐藏悬浮球 · 拦截浏览器跳转"
                 color:[ACBlue() colorWithAlphaComponent:0.24]
                 block:^{ [self onPluginFeatures]; }];
 
-    y = [self setRowC:sv y:y width:w
-                title:@"打赏作者"
+    y = [self setSubRowC:sv y:y width:w
+                   title:@"打赏作者"
                   sub:@"请作者喝杯奶茶，微信扫码随意打赏"
                 color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.88]
                 block:^{ [self showReward]; }];
@@ -6692,8 +6828,8 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                 block:^{ [self openAuthor]; }];
 
     /* 收纳：使用说明与更新都进这一页，主设置只留一个入口 */
-    y = [self setRowC:sv y:y width:w
-                title:@"帮助与更新"
+    y = [self setSubRowC:sv y:y width:w
+                   title:@"帮助与更新"
                   sub:@"使用说明 · 更新内容 · 检查新版本"
                 color:[ACCyan() colorWithAlphaComponent:0.24]
                 block:^{ [self onHelpUpdates]; }];
@@ -6732,9 +6868,10 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                     sub:@"不跳 Safari / App Store"
                      on:gBlockBrowserJump rowTag:401];
 
-    [self sheetRow:card y:y + 4 width:w
-             title:@"关闭" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+    y = [self subSheetRow:card y:y + 4 width:w
+                    title:@"关闭" sub:nil
+                    color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+    [self fitSheetCard:card bottom:y];
 }
 
 /* 帮助与更新：使用说明 + 更新入口都收在这里，设置页只留一个按钮 */
@@ -6744,7 +6881,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     CGFloat w, y;
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self sheetCard:@"帮助与更新" height:232];
+    card = [self subSheetCard:@"帮助与更新" height:232];
 
     y = 58;
 
@@ -6763,15 +6900,19 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     /* 以后往里加新行，一律插在这一句上面，「更新最新版本」自然还是最后一个 */
     y = [self updateRowFor:card y:y width:w];
 
-    [self compactSubRow:card y:y - 2 width:w
-                  title:@"关闭" sub:nil
-                  color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+    y = [self compactSubRow:card y:y - 2 width:w
+                       title:@"关闭" sub:nil
+                       color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+    [self fitSheetCard:card bottom:y];
 }
 
 /* 更新日志：新版本在最上面。每次改版本号，都在这里补一条 */
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.1.0", @"d": @"2026-12-11",
+          @"log": @"弹窗改多层堆叠：关闭只关当前这层，回到上一页\n"
+                  @"帮助与更新 / 插件功能 / 打赏作者高度按内容自适应，按钮不再超出卡片"},
         @{@"v": @"1.0.9", @"d": @"2026-12-11",
           @"log": @"修复编译报错：补 ACSetKey / ACInstallURLBlock 的前向声明"},
         @{@"v": @"1.0.8", @"d": @"2026-12-11",
@@ -6899,9 +7040,9 @@ static NSArray *ACChangelog(void)
     b.backgroundColor = [ACBlue() colorWithAlphaComponent:0.9];
     [card addSubview:b];
 
-    [self sheetRow:card y:380 width:w
-             title:@"关闭" sub:nil
-             color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
+    [self subSheetRow:card y:380 width:w
+                 title:@"关闭" sub:nil
+                 color:[UIColor colorWithWhite:1.0 alpha:0.13] block:nil];
 }
 
 /* PHAccessLevelAddOnly = 1、ReadWrite = 2；
@@ -7222,6 +7363,7 @@ completionHandler:^(BOOL ok) {
     NSURL *u = [NSURL URLWithString:@"https://qm.qq.com/q/NErA3OTn2w"];
     UIApplication *app = [UIApplication sharedApplication];
 
+    [self closeSheets];
     ACAllowOpenURLFor(3.0);
     [self prepareForLeave];
     [app openURL:u options:@{} completionHandler:^(BOOL ok) {
