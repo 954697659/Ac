@@ -66,7 +66,10 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.0";
+/* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
+   1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
+   改完记得同步 kACVersion 与设置页里的更新日志 */
+static NSString * const kACVersion     = @"1.0.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -601,6 +604,7 @@ static NSString *ACInjectSwipeAt(CGPoint from, CGPoint to, int durMs)
 {
     UIWindow *win = ACKeyWindow();
     UIView *hit;
+    UIView *endHit;
     UIScrollView *sv = nil;
     UITouch *t;
     UIEvent *ev;
@@ -678,10 +682,30 @@ static NSString *ACInjectSwipeAt(CGPoint from, CGPoint to, int durMs)
         @try { [hit touchesMoved:tset withEvent:ev]; } @catch (NSException *e) { }
     }
 
+    /* 走到终点立刻抬手，一帧都不多按 */
     ACSetKey(t, @"previousLocationInWindow", loc);
     ACSetKey(t, @"locationInWindow", [NSValue valueWithCGPoint:to]);
+    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
     ACSetKey(t, @"phase", @(UITouchPhaseEnded));
+
     @try { [hit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+
+    /* 手指滑出去以后，底下已经是另一个视图了（拖物品、拖滑块最常见）。
+       只给起点视图抬手，新视图就可能一直停在"按住"状态，所以两边都补一次。 */
+    endHit = [win hitTest:to withEvent:nil];
+    if (endHit && endHit != hit) {
+        ACSetKey(t, @"view", endHit);
+        @try { [endHit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+        if (endHit.superview) {
+            @try { [endHit.superview touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+        }
+    }
+
+    /* 再兜一层：万一某个视图只认 cancel 才肯复位，补一个取消也不会有副作用 */
+    if (endHit && endHit != hit) {
+        ACSetKey(t, @"phase", @(UITouchPhaseCancelled));
+        @try { [hit touchesCancelled:tset withEvent:ev]; } @catch (NSException *e) { }
+    }
 
     return @"已投递滑动";
 }
@@ -1349,6 +1373,7 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)resumeAfterLeave;
 - (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel;
 - (void)holdTapBegan:(UILongPressGestureRecognizer *)g;
+- (void)holdSwipeBegan:(UILongPressGestureRecognizer *)g;
 - (void)holdPickBegan:(UILongPressGestureRecognizer *)g;
 - (void)stopHoldTimers;
 - (void)restoreOverlayAfterPick;
@@ -1365,6 +1390,21 @@ static const CGFloat kACOverlayLevel = 9000000.0;
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i;
 - (void)raiseOverlay;
 - (void)setHUD:(NSString *)text;
+- (UIView *)swipeDotWithColor:(UIColor *)c;
+- (UILabel *)swipeTag:(NSString *)text color:(UIColor *)c;
+- (void)updateSwipeLabels;
+- (void)enterSwipePreview;
+- (void)exitSwipePreview;
+- (void)buildSwipeCard;
+- (void)swipeSelect;
+- (void)onSwipeSel:(UIButton *)btn;
+- (void)nudgeSwipe:(UIButton *)btn;
+- (void)onSwipeDoneBtn:(id)sender;
+- (void)onSwipeCancelBtn:(id)sender;
+- (void)reopenEditorFor:(NSMutableDictionary *)step;
+- (void)onHelpUpdates;
+- (void)onChangelog;
+- (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
 @end
 
 @implementation ACManager {
@@ -1432,6 +1472,17 @@ static const CGFloat kACOverlayLevel = 9000000.0;
     UIView         *_swLine;
     UIView         *_swDotA;
     UIView         *_swDotB;
+    UIView         *_swCard;
+    UILabel        *_swLabA;
+    UILabel        *_swLabB;
+    UILabel        *_swPosA;
+    UILabel        *_swPosB;
+    UIButton       *_swSelA;
+    UIButton       *_swSelB;
+    BOOL            _swPreview;
+    NSInteger       _swWhich;
+    NSInteger       _swDrag;
+    double          _swStep;
 }
 
 + (instancetype)shared
@@ -6398,11 +6449,13 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     [info addSubview:v];
 
     y = 96;
+
+    /* 收纳：使用说明与更新都进这一页，主设置只留一个入口 */
     y = [self setRowC:sv y:y width:w
-                title:@"使用说明"
-                  sub:@"识图 / 分支 / 运行 怎么用"
-                color:[ACPurple() colorWithAlphaComponent:0.26]
-                block:^{ [self showHelp]; }];
+                title:@"帮助与更新"
+                  sub:@"使用说明 · 检查新版本"
+                color:[ACCyan() colorWithAlphaComponent:0.24]
+                block:^{ [self onHelpUpdates]; }];
 
     y = [self setRowC:sv y:y width:w
                 title:@"联系作者"
@@ -6415,12 +6468,6 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                   sub:@"请作者喝杯奶茶，微信扫码随意打赏"
                 color:[UIColor colorWithRed:1.00 green:0.42 blue:0.52 alpha:0.88]
                 block:^{ [self showReward]; }];
-
-    y = [self setRowC:sv y:y width:w
-                title:@"更新最新版本"
-                  sub:@"跳转 QQ 群，拿新版 / 反馈问题"
-                color:[ACBlue() colorWithAlphaComponent:0.9]
-                block:^{ [self onCheckUpdate]; }];
 
     /* 长按隐藏悬浮球 */
     y = [self switchRowC:sv y:y width:w
@@ -6443,6 +6490,117 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
             title:@"完成" sub:nil
             color:[ACGreen() colorWithAlphaComponent:0.88]
             block:^{ [self closeSheets]; }];
+}
+
+/* 帮助与更新：使用说明 + 更新入口都收在这里，设置页只留一个按钮 */
+- (void)onHelpUpdates
+{
+    UIView *card;
+    CGFloat w, y;
+
+    w = MIN(ACScreenBounds().size.width - 56, 264);
+    card = [self sheetCard:@"帮助与更新" height:308];
+
+    y = 58;
+
+    y = [self sheetRow:card y:y width:w
+                 title:@"使用说明"
+                   sub:@"识图 / 分支 / 运行 怎么用"
+                 color:[ACPurple() colorWithAlphaComponent:0.30]
+                 block:^{ [self showHelp]; }];
+
+    y = [self sheetRow:card y:y width:w
+                 title:@"更新内容"
+                   sub:@"每个版本改了什么，按版本记录"
+                 color:[ACGreen() colorWithAlphaComponent:0.24]
+                 block:^{ [self onChangelog]; }];
+
+    /* 以后往里加新行，一律插在这一句上面，「更新最新版本」自然还是最后一个 */
+    y = [self updateRowFor:card y:y width:w];
+
+    [self sheetRow:card y:y width:w
+             title:@"关闭" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+}
+
+/* 更新日志：新版本在最上面。每次改版本号，都在这里补一条 */
+static NSArray *ACChangelog(void)
+{
+    return @[
+        @{@"v": @"1.0.4", @"d": @"2026-12-11",
+          @"log": @"「帮助与更新」里新增「更新内容」，按版本记录改动"},
+        @{@"v": @"1.0.3", @"d": @"2026-12-11",
+          @"log": @"设置页收纳：使用说明与更新入口合并成「帮助与更新」"},
+        @{@"v": @"1.0.2", @"d": @"2026-12-11",
+          @"log": @"滑动走到终点立即抬手，不再粘住屏幕"},
+        @{@"v": @"1.0.1", @"d": @"2026-12-11",
+          @"log": @"滑动动作支持备注与执行次数（默认 1 次）\n备注关掉后回到正确的编辑器"},
+        @{@"v": @"1.0.0", @"d": @"2026-12-11",
+          @"log": @"首版：识图 / 点击 / 提示 / 等待 / 滑动五种动作\n"
+                  @"滑动拖动设置路径，起点终点带标签与预览微调\n"
+                  @"卡密网络验证、脚本导入导出、区域识图"}
+    ];
+}
+
+- (void)onChangelog
+{
+    UIView *card;
+    UIScrollView *sv;
+    UILabel *t, *body, *lv;
+    CGFloat w, y, iw;
+    NSArray *list = ACChangelog();
+    NSDictionary *e;
+
+    w = MIN(ACScreenBounds().size.width - 56, 264);
+    iw = w - 36;
+    card = [self sheetCard:@"更新内容" height:408];
+
+    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 296)];
+    sv.backgroundColor = [UIColor clearColor];
+    sv.showsVerticalScrollIndicator = YES;
+    sv.alwaysBounceVertical = YES;
+    [card addSubview:sv];
+
+    y = 8;
+
+    for (e in list) {
+        t = [self label:[NSString stringWithFormat:@"v%@", e[@"v"]]
+                   size:13 color:ACCyan() bold:YES];
+        t.frame = CGRectMake(18, y, iw - 76, 17);
+        [sv addSubview:t];
+
+        lv = [self label:e[@"d"] size:9.5
+                  color:[UIColor colorWithWhite:1.0 alpha:0.35] bold:NO];
+        lv.textAlignment = NSTextAlignmentRight;
+        lv.frame = CGRectMake(w - 18 - 76, y + 2, 76, 14);
+        [sv addSubview:lv];
+
+        body = [self label:e[@"log"] size:11.5
+                    color:[UIColor colorWithWhite:1.0 alpha:0.66] bold:NO];
+        body.numberOfLines = 0;
+        body.frame = CGRectMake(18, y + 21, iw, 200);
+        [body sizeToFit];
+        body.frame = CGRectMake(18, y + 21, iw, body.frame.size.height);
+        [sv addSubview:body];
+
+        y += 21 + body.frame.size.height + 14;
+    }
+
+    sv.contentSize = CGSizeMake(w, MAX(y, 296.0));
+
+    [self sheetRow:card y:350 width:w
+             title:@"关闭" sub:nil
+             color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+}
+
+/* 「更新最新版本」专用行：调用方永远把它放在最后一行 */
+- (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w
+{
+    return [self sheetRow:host y:y width:w
+                    title:@"更新最新版本"
+                      sub:@"跳转 QQ 群，拿新版 / 反馈问题"
+                    color:[ACBlue() colorWithAlphaComponent:0.85]
+                    block:^{ [self onCheckUpdate]; }];
 }
 
 - (void)showReward
@@ -7439,6 +7597,18 @@ completionHandler:^(BOOL ok) {
     _swDotA = nil;
     [_swDotB removeFromSuperview];
     _swDotB = nil;
+    [_swLabA removeFromSuperview];
+    _swLabA = nil;
+    [_swLabB removeFromSuperview];
+    _swLabB = nil;
+    [_swCard removeFromSuperview];
+    _swCard = nil;
+    _swPosA = nil;
+    _swPosB = nil;
+    _swSelA = nil;
+    _swSelB = nil;
+    _swPreview = NO;
+    _swDrag = 0;
 }
 
 - (void)makeMask
@@ -7522,6 +7692,10 @@ completionHandler:^(BOOL ok) {
     _swipeDone = [done copy];
     _swA = CGPointZero;
     _swB = CGPointZero;
+    _swPreview = NO;
+    _swDrag = 0;
+    _swWhich = 1;
+    _swStep = 5.0;
 
     hint = (UILabel *)[_mask viewWithTag:999];
     if ([hint isKindOfClass:[UILabel class]]) {
@@ -7539,17 +7713,36 @@ completionHandler:^(BOOL ok) {
     [self setHUD:@"按住起点拖到终点"];
 }
 
-- (UIView *)swipeDot
+- (UIView *)swipeDotWithColor:(UIColor *)c
 {
-    UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 28, 28)];
+    UIView *d = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
 
     d.userInteractionEnabled = NO;
-    d.backgroundColor = [UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:0.28];
-    d.layer.cornerRadius = 14;
-    d.layer.borderWidth = 2.0;
-    d.layer.borderColor = [UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:1.0].CGColor;
+    d.backgroundColor = [c colorWithAlphaComponent:0.26];
+    d.layer.cornerRadius = 15;
+    d.layer.borderWidth = 2.5;
+    d.layer.borderColor = c.CGColor;
 
     return d;
+}
+
+/* 起终点的小标签：白字浅底，跟着圆点走 */
+- (UILabel *)swipeTag:(NSString *)text color:(UIColor *)c
+{
+    UIFont *f = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    CGFloat tw = [text sizeWithAttributes:@{NSFontAttributeName: f}].width + 14.0;
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, MAX(tw, 34.0), 18)];
+
+    l.text = text;
+    l.font = f;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.textColor = [UIColor whiteColor];
+    l.backgroundColor = c;
+    l.userInteractionEnabled = NO;
+    l.layer.cornerRadius = 9;
+    l.layer.masksToBounds = YES;
+
+    return l;
 }
 
 /* 把线拉成 A→B：中心放中点，长度等于两点距离，再按角度旋转 */
@@ -7566,10 +7759,15 @@ completionHandler:^(BOOL ok) {
         _swLine.layer.cornerRadius = 1.5;
         [_mask addSubview:_swLine];
 
-        _swDotA = [self swipeDot];
-        _swDotB = [self swipeDot];
+        _swDotA = [self swipeDotWithColor:[UIColor colorWithRed:0.34 green:0.78 blue:0.53 alpha:1.0]];
+        _swDotB = [self swipeDotWithColor:[UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:1.0]];
         [_mask addSubview:_swDotA];
         [_mask addSubview:_swDotB];
+
+        _swLabA = [self swipeTag:@"起点" color:[UIColor colorWithRed:0.28 green:0.70 blue:0.47 alpha:1.0]];
+        _swLabB = [self swipeTag:@"终点" color:[UIColor colorWithRed:0.88 green:0.32 blue:0.55 alpha:1.0]];
+        [_mask addSubview:_swLabA];
+        [_mask addSubview:_swLabB];
     }
 
     _swLine.transform = CGAffineTransformIdentity;
@@ -7579,6 +7777,37 @@ completionHandler:^(BOOL ok) {
 
     _swDotA.center = _swA;
     _swDotB.center = _swB;
+
+    [self updateSwipeLabels];
+}
+
+/* 标签默认挂在圆点上方；贴边时自动翻到下方，再夹回屏幕内 */
+- (void)updateSwipeLabels
+{
+    CGRect sb = ACScreenBounds();
+    CGFloat w = sb.size.width;
+
+    if (!_swLabA || !_swLabB) return;
+
+    _swLabA.center = CGPointMake(_swA.x, _swA.y - 26);
+    if (_swLabA.center.y < 16) _swLabA.center = CGPointMake(_swA.x, _swA.y + 26);
+
+    _swLabB.center = CGPointMake(_swB.x, _swB.y + 26);
+    if (_swLabB.center.y > sb.size.height - 16) {
+        _swLabB.center = CGPointMake(_swB.x, _swB.y - 26);
+    }
+
+    if (_swLabA.center.x < 20) _swLabA.center = CGPointMake(20, _swLabA.center.y);
+    if (_swLabA.center.x > w - 20) _swLabA.center = CGPointMake(w - 20, _swLabA.center.y);
+    if (_swLabB.center.x < 20) _swLabB.center = CGPointMake(20, _swLabB.center.y);
+    if (_swLabB.center.x > w - 20) _swLabB.center = CGPointMake(w - 20, _swLabB.center.y);
+
+    if (_swPosA) {
+        _swPosA.text = [NSString stringWithFormat:@"起点 (%.0f, %.0f)", _swA.x, _swA.y];
+    }
+    if (_swPosB) {
+        _swPosB.text = [NSString stringWithFormat:@"终点 (%.0f, %.0f)", _swB.x, _swB.y];
+    }
 }
 
 - (void)onSwipeDraw:(UIPanGestureRecognizer *)g
@@ -7586,6 +7815,23 @@ completionHandler:^(BOOL ok) {
     CGPoint p = [g locationInView:_mask];
 
     if (g.state == UIGestureRecognizerStateBegan) {
+        _swDrag = 0;
+
+        if (_swPreview) {
+            CGFloat da = sqrt((p.x - _swA.x) * (p.x - _swA.x) + (p.y - _swA.y) * (p.y - _swA.y));
+            CGFloat db = sqrt((p.x - _swB.x) * (p.x - _swB.x) + (p.y - _swB.y) * (p.y - _swB.y));
+
+            /* 按在圆点附近 = 拖这一头；按在空白 = 重新拖一条 */
+            if (da <= 40.0 || db <= 40.0) {
+                _swDrag = (da <= db) ? 1 : 2;
+                _swWhich = (_swDrag == 1) ? 0 : 1;
+                [self swipeSelect];
+                return;
+            }
+
+            [self exitSwipePreview];
+        }
+
         _swA = p;
         _swB = p;
         [self updateSwipeGuide];
@@ -7593,7 +7839,7 @@ completionHandler:^(BOOL ok) {
     }
 
     if (g.state == UIGestureRecognizerStateChanged) {
-        _swB = p;
+        if (_swDrag == 1) _swA = p; else _swB = p;
         [self updateSwipeGuide];
         return;
     }
@@ -7601,45 +7847,272 @@ completionHandler:^(BOOL ok) {
     if (g.state == UIGestureRecognizerStateEnded) {
         CGPoint a = _swA;
         CGPoint b = _swB;
-        void (^done)(CGPoint, CGPoint) = _swipeDone;
         CGFloat len = sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
 
+        _swDrag = 0;
+
         if (len < 12.0) {
+            if (_swPreview) return;     /* 预览里把两头拖到一起了，先不动，等用户再拖开 */
+
             /* 几乎没动，当成误触，重新拖一次即可 */
             _swA = CGPointZero;
             _swB = CGPointZero;
             [_swLine removeFromSuperview];
             [_swDotA removeFromSuperview];
             [_swDotB removeFromSuperview];
+            [_swLabA removeFromSuperview];
+            [_swLabB removeFromSuperview];
             _swLine = nil;
             _swDotA = nil;
             _swDotB = nil;
+            _swLabA = nil;
+            _swLabB = nil;
             [self setHUD:@"拖的距离太短，再拖一次"];
             return;
         }
 
-        _swipeDone = nil;
-        [self removeMask];
-
-        if (done) done(a, b);
+        [self enterSwipePreview];
         return;
     }
 
     if (g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        _swDrag = 0;
+        if (_swPreview) return;
+
         _swipeDone = nil;
         [self removeMask];
         [self restoreOverlayAfterPick];
     }
 }
 
-- (void)onSwipeCancel:(UITapGestureRecognizer *)g
+/* 松手后进入预览：线还在，两端各有「起点」「终点」标签，再弹一张能微调的卡片 */
+- (void)enterSwipePreview
+{
+    if (_swWhich != 1) _swWhich = 1;
+
+    [self buildSwipeCard];
+    _swPreview = YES;
+    [self updateSwipeGuide];
+    [self swipeSelect];
+
+    if ([_mask viewWithTag:999]) {
+        UILabel *h = (UILabel *)[_mask viewWithTag:999];
+        h.text = @"拖圆点可改起终点，或用方向键微调 · 点「确定」保存";
+    }
+
+    [self setHUD:[NSString stringWithFormat:@"(%.0f,%.0f)→(%.0f,%.0f) 可微调",
+                _swA.x, _swA.y, _swB.x, _swB.y]];
+}
+
+/* 空白处重新拖一条：先把预览卡片收掉 */
+- (void)exitSwipePreview
+{
+    _swPreview = NO;
+    [_swCard removeFromSuperview];
+    _swCard = nil;
+    _swPosA = nil;
+    _swPosB = nil;
+    _swSelA = nil;
+    _swSelB = nil;
+}
+
+- (void)buildSwipeCard
+{
+    CGRect sb = ACScreenBounds();
+    UIView *root = self.window.rootViewController.view;
+    CGFloat w = MIN(sb.size.width - 40, 286);
+    CGFloat h = 300;
+    CGFloat y0 = sb.size.height - h - 24;
+    CGFloat bw = (w - 24 - 10) / 2.0;
+    CGFloat cx = w / 2.0;
+    UILabel *t, *hint;
+    UIButton *b;
+
+    [_swCard removeFromSuperview];
+    _swCard = nil;
+    _swPosA = nil;
+    _swPosB = nil;
+    _swSelA = nil;
+    _swSelB = nil;
+    if (y0 < 40) y0 = 40;
+
+    _swCard = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
+    _swCard.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
+    _swCard.layer.cornerRadius = 20;
+    _swCard.layer.borderWidth = 1.0;
+    _swCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    _swCard.layer.shadowColor = [UIColor blackColor].CGColor;
+    _swCard.layer.shadowOpacity = 0.38;
+    _swCard.layer.shadowRadius = 26;
+    _swCard.layer.shadowOffset = CGSizeMake(0, 14);
+    [root addSubview:_swCard];
+
+    t = [self label:@"滑动路径" size:16 color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(0, 8, w, 22);
+    [_swCard addSubview:t];
+
+    hint = [self label:@"拖圆点或点方向键，改完点确定" size:10.5
+                color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.frame = CGRectMake(0, 32, w, 14);
+    [_swCard addSubview:hint];
+
+    _swPosA = [self label:[NSString stringWithFormat:@"起点 (%.0f, %.0f)", _swA.x, _swA.y]
+                     size:12.5 color:ACGreen() bold:YES];
+    _swPosA.textAlignment = NSTextAlignmentCenter;
+    _swPosA.frame = CGRectMake(0, 50, w, 17);
+    [_swCard addSubview:_swPosA];
+
+    _swPosB = [self label:[NSString stringWithFormat:@"终点 (%.0f, %.0f)", _swB.x, _swB.y]
+                     size:12.5
+                    color:[UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:1.0]
+                     bold:YES];
+    _swPosB.textAlignment = NSTextAlignmentCenter;
+    _swPosB.frame = CGRectMake(0, 68, w, 17);
+    [_swCard addSubview:_swPosB];
+
+    _swSelA = [self padBtn:@"起点" tag:1 action:@selector(onSwipeSel:)];
+    _swSelA.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    _swSelA.frame = CGRectMake(12, 92, bw, 34);
+    [_swCard addSubview:_swSelA];
+
+    _swSelB = [self padBtn:@"终点" tag:2 action:@selector(onSwipeSel:)];
+    _swSelB.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    _swSelB.frame = CGRectMake(12 + bw + 10, 92, bw, 34);
+    [_swCard addSubview:_swSelB];
+
+    b = [self padBtn:@"↑" tag:1 action:@selector(nudgeSwipe:)];
+    b.frame = CGRectMake(cx - 22, 136, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdSwipeBegan:)];
+    [_swCard addSubview:b];
+
+    b = [self padBtn:@"←" tag:2 action:@selector(nudgeSwipe:)];
+    b.frame = CGRectMake(cx - 22 - 54, 186, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdSwipeBegan:)];
+    [_swCard addSubview:b];
+
+    b = [self padBtn:@"↓" tag:3 action:@selector(nudgeSwipe:)];
+    b.frame = CGRectMake(cx - 22, 186, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdSwipeBegan:)];
+    [_swCard addSubview:b];
+
+    b = [self padBtn:@"→" tag:4 action:@selector(nudgeSwipe:)];
+    b.frame = CGRectMake(cx - 22 + 54, 186, 44, 44);
+    [self attachHoldRepeat:b action:@selector(holdSwipeBegan:)];
+    [_swCard addSubview:b];
+
+    b = [self padBtn:@"取消" tag:0 action:@selector(onSwipeCancelBtn:)];
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    b.frame = CGRectMake(12, 244, bw, 44);
+    [_swCard addSubview:b];
+
+    b = [self padBtn:@"确定" tag:0 action:@selector(onSwipeDoneBtn:)];
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    b.backgroundColor = ACBlue();
+    b.frame = CGRectMake(12 + bw + 10, 244, bw, 44);
+    [_swCard addSubview:b];
+
+    [self enableDragResize:_swCard stripHeight:54.0];
+}
+
+/* 高亮当前在调的那一头 */
+- (void)swipeSelect
+{
+    UIColor *onG = [[UIColor colorWithRed:0.28 green:0.70 blue:0.47 alpha:1.0] colorWithAlphaComponent:0.85];
+    UIColor *onP = [[UIColor colorWithRed:0.88 green:0.32 blue:0.55 alpha:1.0] colorWithAlphaComponent:0.85];
+    UIColor *off = [UIColor colorWithWhite:1.0 alpha:0.10];
+    BOOL a = (_swWhich != 1);
+
+    if (_swSelA) {
+        _swSelA.backgroundColor = (a ? onG : off);
+        [_swSelA setTitleColor:(a ? [UIColor whiteColor]
+                                : [UIColor colorWithWhite:1.0 alpha:0.55])
+                      forState:UIControlStateNormal];
+    }
+    if (_swSelB) {
+        _swSelB.backgroundColor = (a ? off : onP);
+        [_swSelB setTitleColor:(a ? [UIColor colorWithWhite:1.0 alpha:0.55]
+                                 : [UIColor whiteColor])
+                      forState:UIControlStateNormal];
+    }
+
+    if (_swDotA) {
+        _swDotA.transform = (a ? CGAffineTransformMakeScale(1.12, 1.12)
+                               : CGAffineTransformIdentity);
+    }
+    if (_swDotB) {
+        _swDotB.transform = (a ? CGAffineTransformIdentity
+                               : CGAffineTransformMakeScale(1.12, 1.12));
+    }
+
+    if (_swPosA) _swPosA.alpha = (a ? 1.0 : 0.45);
+    if (_swPosB) _swPosB.alpha = (a ? 0.45 : 1.0);
+}
+
+- (void)onSwipeSel:(UIButton *)btn
+{
+    _swWhich = (btn.tag == 1) ? 0 : 1;
+    [self swipeSelect];
+    [self setHUD:(_swWhich == 0 ? @"正在调起点" : @"正在调终点")];
+}
+
+- (void)nudgeSwipe:(UIButton *)btn
+{
+    CGRect sb = ACScreenBounds();
+    double d = (_swStep > 0) ? _swStep : 5.0;
+    NSInteger tag = btn.tag;
+    CGPoint *pt = (_swWhich == 0) ? &_swA : &_swB;
+    CGPoint p = *pt;
+
+    if (tag == 1) p.y -= d;
+    else if (tag == 2) p.x -= d;
+    else if (tag == 3) p.y += d;
+    else if (tag == 4) p.x += d;
+
+    if (p.x < 2) p.x = 2;
+    if (p.y < 2) p.y = 2;
+    if (p.x > sb.size.width - 2) p.x = sb.size.width - 2;
+    if (p.y > sb.size.height - 2) p.y = sb.size.height - 2;
+
+    *pt = p;
+    [self updateSwipeGuide];
+}
+
+/* 确定：带着最终的两端点回到上游 */
+- (void)onSwipeDoneBtn:(id)sender
+{
+    CGPoint a = _swA;
+    CGPoint b = _swB;
+    void (^done)(CGPoint, CGPoint) = _swipeDone;
+
+    _swipeDone = nil;
+    _swPreview = NO;
+    _swDrag = 0;
+    [self removeMask];
+
+    if (done) done(a, b);
+}
+
+- (void)onSwipeCancelBtn:(id)sender
 {
     _swipeDone = nil;
+    _swPreview = NO;
+    _swDrag = 0;
     [self removeMask];
     [self restoreOverlayAfterPick];
     [self setHUD:@"已取消"];
 }
 
+- (void)onSwipeCancel:(UITapGestureRecognizer *)g
+{
+    if (_swPreview) return;     /* 预览阶段用「取消」按钮退出，避免轻点丢掉已拖好的两端 */
+
+    _swipeDone = nil;
+    [self removeMask];
+    [self restoreOverlayAfterPick];
+    [self setHUD:@"已取消"];
+}
 - (void)onMaskTap:(UITapGestureRecognizer *)g
 {
     CGPoint p = [g locationInView:_mask];
@@ -7819,6 +8292,32 @@ completionHandler:^(BOOL ok) {
             UIButton *bb = wb;
             if (!ss || !bb) { [t invalidate]; return; }
             [ss nudgeTap:bb];
+        }];
+        gTapNudgeTimer = tm;
+        [[NSRunLoop mainRunLoop] addTimer:tm forMode:NSRunLoopCommonModes];
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled ||
+               g.state == UIGestureRecognizerStateFailed) {
+        [self stopHoldTimers];
+    }
+}
+
+- (void)holdSwipeBegan:(UILongPressGestureRecognizer *)g
+{
+    UIButton *b = (UIButton *)g.view;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        [self stopHoldTimers];
+        [self nudgeSwipe:b];
+
+        __weak typeof(self) ws = self;
+        __weak UIButton *wb = b;
+        NSTimer *tm = [NSTimer timerWithTimeInterval:0.055 repeats:YES
+                                                block:^(NSTimer *t) {
+            __strong typeof(ws) ss = ws;
+            UIButton *bb = wb;
+            if (!ss || !bb) { [t invalidate]; return; }
+            [ss nudgeSwipe:bb];
         }];
         gTapNudgeTimer = tm;
         [[NSRunLoop mainRunLoop] addTimer:tm forMode:NSRunLoopCommonModes];
