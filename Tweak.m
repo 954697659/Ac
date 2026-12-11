@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.1.0";
+static NSString * const kACVersion     = @"1.1.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1541,7 +1541,6 @@ static __weak UILabel *gRewardDbg = nil;
 - (NSInteger)sheetIndexOfDim:(UIView *)dim;
 - (NSInteger)sheetIndexOfCard:(UIView *)v;
 - (void)onStackDimTap:(UITapGestureRecognizer *)g;
-- (void)onSubDimTap:(UITapGestureRecognizer *)g;
 - (void)onSubSheetRow:(UIButton *)sender;
 - (CGFloat)subSheetRow:(UIView *)card y:(CGFloat)y width:(CGFloat)w
                  title:(NSString *)title sub:(NSString *)sub
@@ -6575,9 +6574,11 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat ny = [self setRowC:card y:y width:w title:title sub:sub color:color block:block];
     UIView *last = card.subviews.lastObject;
 
-    if ([last isKindOfClass:[UIButton class]]) {
-        [last removeTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
-        [last addTarget:self action:@selector(onSubSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+    if ([last isKindOfClass:[UIControl class]]) {
+        UIControl *ctl = (UIControl *)last;      /* UIView 没有 addTarget，先转成 UIControl */
+
+        [ctl removeTarget:self action:@selector(onSheetRow:) forControlEvents:UIControlEventTouchUpInside];
+        [ctl addTarget:self action:@selector(onSubSheetRow:) forControlEvents:UIControlEventTouchUpInside];
     }
 
     return ny;
@@ -6910,6 +6911,9 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.1.1", @"d": @"2026-12-11",
+          @"log": @"修复编译报错：UIControl 方法误用在 UIView 上\n"
+                  @"清掉已删除方法的残留声明"},
         @{@"v": @"1.1.0", @"d": @"2026-12-11",
           @"log": @"弹窗改多层堆叠：关闭只关当前这层，回到上一页\n"
                   @"帮助与更新 / 插件功能 / 打赏作者高度按内容自适应，按钮不再超出卡片"},
