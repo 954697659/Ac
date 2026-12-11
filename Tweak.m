@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.2.0";
+static NSString * const kACVersion     = @"1.2.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1634,6 +1634,7 @@ static NSInteger gMusicMiss = 0;             /* 连续跳过了几首，用来�
 - (void)reopenEditorFor:(NSMutableDictionary *)step;
 - (void)onPluginFeatures;
 - (void)onMusicPlayer;
+- (void)onMusicLongPress:(UILongPressGestureRecognizer *)g;
 - (void)reloadMusicRows;
 - (void)updateMusicNow:(NSString *)text;
 - (void)loadMusicChart;
@@ -1646,7 +1647,6 @@ static NSInteger gMusicMiss = 0;             /* 连续跳过了几首，用来�
 - (void)musicSkip:(NSInteger)i;
 - (void)musicSkip:(NSInteger)i why:(NSString *)why;
 - (void)musicAdvance;
-- (void)musicArmWatchdog:(NSInteger)gen;
 - (void)musicToggle;
 - (void)musicPrev;
 - (void)musicNext;
@@ -3054,20 +3054,53 @@ static BOOL ACSetSystemVolume(CGFloat v)
         mus.layer.borderWidth = 1.0;
         mus.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.35].CGColor;
         [mus addTarget:self action:@selector(onMusicPlayer) forControlEvents:UIControlEventTouchUpInside];
+        {
+            /* 关窗不停播，所以给一个「长按 = 彻底停」的出口 */
+            UILongPressGestureRecognizer *lp =
+                [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onMusicLongPress:)];
+
+            lp.minimumPressDuration = 0.8;
+            [mus addGestureRecognizer:lp];
+        }
         [_panelHeader addSubview:mus];
 
         {
-            UIImage *mic = [UIImage systemImageNamed:@"music.note"];
+            UIImage *mic = nil;
+            NSArray *musIcons = @[@"music.quarternote.3", @"music.note.list", @"music.note"];
+
+            for (NSString *nm in musIcons) {
+                if (@available(iOS 13.0, *)) {
+                    mic = [UIImage systemImageNamed:nm];
+                }
+                if (mic) break;
+            }
 
             if (mic) {
                 UIImageView *iv = [[UIImageView alloc] initWithImage:
                                    [mic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
 
-                iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+                iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
                 iv.contentMode = UIViewContentModeScaleAspectFit;
                 iv.userInteractionEnabled = NO;
                 iv.frame = CGRectMake(9.5, 9.5, 18, 18);
+                /* 一点点青色辉光，跟四宫格那个图标区分开，看起来更像"在响" */
+                iv.layer.shadowColor = ACCyan().CGColor;
+                iv.layer.shadowOpacity = 0.85;
+                iv.layer.shadowRadius = 3.0;
+                iv.layer.shadowOffset = CGSizeZero;
                 [mus addSubview:iv];
+
+                /* 右上角一个小绿点，表示这里是放歌的地方 */
+                {
+                    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(27, 7, 5, 5)];
+
+                    dot.backgroundColor = ACGreen();
+                    dot.layer.cornerRadius = 2.5;
+                    dot.layer.borderWidth = 1.0;
+                    dot.layer.borderColor = [UIColor colorWithWhite:0.10 alpha:1.0].CGColor;
+                    dot.userInteractionEnabled = NO;
+                    [mus addSubview:dot];
+                }
             } else {
                 /* 老系统没有 SF Symbols：手绘一个音符，粗细对齐四宫格 */
                 UILabel *note = [self label:@"♫" size:18 color:[UIColor colorWithWhite:1.0 alpha:0.95] bold:YES];
@@ -5410,9 +5443,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
 /* 弹层右上角 ✕：弹层与编辑器一起清掉 */
 - (void)onCloseSheetBtn:(UIButton *)sender
 {
-    /* 关的就是音乐窗：先停播，再走正常的关窗流程 */
-    if (gMusicCard && sender.superview == gMusicCard) [self musicStop];
-
     if (sender.superview && sender.superview.tag == 9904) {
         [self closeTopSheet];       /* 叠层里的只关自己那层 */
         return;
@@ -6534,7 +6564,6 @@ static BOOL ACLoadConfigFile(NSString *path)
         /* 兜底：老路径没经过 sheetCard 的情况 */
         UIView *root = self.window.rootViewController.view;
 
-        if (gMusicCard) [self musicStop];   /* 这一批全清掉，音乐窗也在里面 */
 
         for (UIView *v in [root.subviews copy]) {
             if (v.tag == 9901 || v.tag == 9902 || v.tag == 9903 || v.tag == 9904) {
@@ -6550,8 +6579,7 @@ static BOOL ACLoadConfigFile(NSString *path)
         NSArray *pair = _sheetStack[(NSUInteger)i];
 
         if (pair.count == 2) {
-            /* 右上角 ✕、点空白、返回上级，任何一条路关掉音乐窗都要停播 */
-            if (pair[1] == gMusicCard) [self musicStop];
+            /* 关窗只是收起界面，音乐继续放；要停请按窗里的「暂停」 */
             [pair[0] removeFromSuperview];
             [pair[1] removeFromSuperview];
         }
@@ -7034,6 +7062,12 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 
     y = 58;
 
+    /* 音量键快捷键：音量+ 开始跑脚本，音量− 停（排第一个，最常用） */
+    y = [self switchRowC:card y:y width:w
+                  title:@"音量快捷键"
+                    sub:@"音量+ 运行脚本 · 音量− 停止"
+                     on:[self volKeysOn] rowTag:404];
+
     /* 长按隐藏悬浮球 */
     y = [self switchRowC:card y:y width:w
                   title:@"长按隐藏悬浮球"
@@ -7045,12 +7079,6 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                   title:@"拦截浏览器跳转"
                     sub:@"不跳 Safari / App Store"
                      on:gBlockBrowserJump rowTag:401];
-
-    /* 音量键快捷键：音量+ 开始跑脚本，音量− 停 */
-    y = [self switchRowC:card y:y width:w
-                  title:@"音量快捷键"
-                    sub:@"音量+ 运行脚本 · 音量− 停止"
-                     on:[self volKeysOn] rowTag:404];
 
     y = [self subSheetRow:card y:y + 4 width:w
                     title:@"关闭" sub:nil
@@ -7261,6 +7289,19 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     }
 
     ACMusicFillRows(gMusicScroll, self, @selector(onMusicRow:));
+}
+
+- (void)onMusicLongPress:(UILongPressGestureRecognizer *)g
+{
+    if (g.state != UIGestureRecognizerStateBegan) return;
+
+    if (!gMusicPlayer && gMusicIndex < 0) {
+        [self setHUD:@"现在没有在放歌"];
+        return;
+    }
+
+    [self musicStop];
+    [self setHUD:@"音乐已停止"];
 }
 
 - (void)onMusicPlayer
@@ -7615,10 +7656,6 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     gMusicMiss = 0;
     [self updateMusicNow:ACMusicNowText()];
 
-    if (gMusicCard) {
-        gMusicGen++;
-        [self musicArmWatchdog:gMusicGen];
-    }
 }
 
 /* 这首没版权 / 拉不到直链 / 只给试听：自动往后跳一首，别让用户卡在这 */
@@ -7724,24 +7761,6 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     gMusicGen++;                               /* 作废还在排队的巡检 */
 }
 
-/* 保险丝：每 0.8 秒看一眼音乐窗还在不在，窗口没了就直接停。
-   这样不管从哪条路把窗口弄没（✕ / 点空白 / 关闭键 / 别的清理逻辑），声音都不会留 */
-- (void)musicArmWatchdog:(NSInteger)gen
-{
-    __weak ACManager *ws = self;
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (gen != gMusicGen) return;
-        if (!gMusicPlayer) return;
-        if (!gMusicCard || !gMusicCard.window) {
-            [ws musicStop];
-            return;
-        }
-        [ws musicArmWatchdog:gen];
-    });
-}
-
 /* 一首放完自动切下一首（到末尾就回到第一首） */
 - (void)musicAdvance
 {
@@ -7753,9 +7772,8 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
 - (void)onMusicClose
 {
-    UIView *card = gMusicCard;      /* 停播会把 gMusicCard 置空，先留一份 */
+    UIView *card = gMusicCard;      /* 关窗后这张卡会被释放，先留一份用来清栈 */
 
-    [self musicStop];
     [self closeTopSheet];
 
     /* 双保险：栈里没记到这张卡（比如被别的清理逻辑提前摘掉过）就直接按 tag 扫掉，
@@ -7783,7 +7801,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         }
     }
 
-    [self setHUD:@"音乐已停止"];
+    [self setHUD:@"窗口已收起 · 音乐继续播放"];
 }
 
 /* 帮助与更新：使用说明 + 更新入口都收在这里，设置页只留一个按钮 */
@@ -7822,6 +7840,10 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.2.1", @"d": @"2026-12-12",
+          @"log": @"插件功能顺序：音量快捷键 → 长按隐藏悬浮球 → 拦截浏览器跳转\n"
+                  @"关掉音乐窗不再暂停，音乐接着放；长按音乐键才是彻底停止\n"
+                  @"音乐键换新图标（三连音符 + 青色辉光 + 绿点）"},
         @{@"v": @"1.2.0", @"d": @"2026-12-12",
           @"log": @"音乐键改成和四宫格同款（同色描边、同 37 尺寸）\n"
                   @"音乐窗标题栏加了 ✕；底部「关闭」不再依赖弹层栈，一定会关掉并停播\n"
