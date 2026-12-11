@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.0.8";
+static NSString * const kACVersion     = @"1.0.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -86,6 +86,11 @@ static __weak id       gUI             = nil;  // ACManager，用于回写界面
 
 /* 悬浮窗层级：拉得很高，保证压在 App 自己的窗口之上 */
 static const CGFloat kACOverlayLevel = 9000000.0;
+
+/* 下面几个在后面定义、在前面就要用，先声明一下，
+   否则 clang 会报 call to undeclared function，整个构建直接失败 */
+static BOOL ACSetKey(id obj, NSString *key, id value);
+static void ACInstallURLBlock(void);
 
 static UIWindow *ACKeyWindow(void)
 {
@@ -6767,6 +6772,8 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.0.9", @"d": @"2026-12-11",
+          @"log": @"修复编译报错：补 ACSetKey / ACInstallURLBlock 的前向声明"},
         @{@"v": @"1.0.8", @"d": @"2026-12-11",
           @"log": @"「帮助与更新」里的按键改成与设置页「联系作者」同尺寸"},
         @{@"v": @"1.0.7", @"d": @"2026-12-11",
