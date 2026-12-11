@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.1.7";
+static NSString * const kACVersion     = @"1.2.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1547,6 +1547,7 @@ static __weak UILabel *gRewardDbg = nil;
 
 static ACMusicDone *gMusicDone = nil;
 static NSInteger gMusicGen = 0;
+static NSInteger gMusicMiss = 0;             /* 连续跳过了几首，用来防止一直空转 */
 
 #pragma mark - 主控制器
 
@@ -1607,6 +1608,9 @@ static NSInteger gMusicGen = 0;
 - (void)normalizeSystemVolume:(CGFloat)v;
 - (BOOL)prepareVolumeAudio;
 - (void)teardownVolumeAudio;
+- (BOOL)volKeysOn;
+- (void)volumeKeys:(BOOL)on;
+- (void)setVolumeKeys:(BOOL)on;
 - (UISlider *)ensureVolumeSlider;
 - (BOOL)installSystemVolumeObserver;
 - (void)removeSystemVolumeObserver;
@@ -1640,6 +1644,7 @@ static NSInteger gMusicGen = 0;
 - (void)musicFetchURLFor:(NSInteger)i;
 - (void)musicStartData:(NSData *)data at:(NSInteger)i;
 - (void)musicSkip:(NSInteger)i;
+- (void)musicSkip:(NSInteger)i why:(NSString *)why;
 - (void)musicAdvance;
 - (void)musicArmWatchdog:(NSInteger)gen;
 - (void)musicToggle;
@@ -1859,9 +1864,12 @@ static NSInteger gMusicGen = 0;
         [[NSUserDefaults standardUserDefaults] synchronize];
     }
 
-    /* 音量键常开：音量+ 开始运行，音量− 停止运行 */
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
-    [self volumeKeys:YES];
+    /* 音量键快捷键：默认开着，但设置里能关；关了就记住，下次启动不再抢音量键 */
+    if (![[NSUserDefaults standardUserDefaults] objectForKey:@"AC_vol_keys"]) {
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_vol_keys"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
+    if ([self volKeysOn]) [self volumeKeys:YES];
 
     /* 横竖屏跟随：设备转了、且 App 的方向确实变了，再重排悬浮窗和面板 */
     [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
@@ -3035,23 +3043,41 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_panelHeader addSubview:close];
     }
 
-    /* 音乐播放器入口：紧挨左上角四宫格的右边，跟 ✕ 一样的小圆底 */
+    /* 音乐播放器入口：紧挨左上角四宫格右边，样式 / 尺寸跟它一模一样 */
     {
-        UIView *ring2 = [[UIView alloc] initWithFrame:CGRectMake(54, 14, 30, 30)];
-        ring2.tag = 9105;
-        ring2.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
-        ring2.layer.cornerRadius = 15;
-        ring2.userInteractionEnabled = NO;
-        [_panelHeader addSubview:ring2];
+        UIButton *mus = [UIButton buttonWithType:UIButtonTypeCustom];
 
-        UIButton *mus = [UIButton buttonWithType:UIButtonTypeSystem];
-        [mus setTitle:@"♫" forState:UIControlStateNormal];
-        [mus setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.70] forState:UIControlStateNormal];
-        mus.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
         mus.tag = 9106;
-        mus.frame = CGRectMake(54, 14, 30, 30);
+        mus.frame = CGRectMake(56, 9, 37, 37);
+        mus.backgroundColor = [ACCyan() colorWithAlphaComponent:0.15];
+        mus.layer.cornerRadius = 18.5;
+        mus.layer.borderWidth = 1.0;
+        mus.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.35].CGColor;
         [mus addTarget:self action:@selector(onMusicPlayer) forControlEvents:UIControlEventTouchUpInside];
         [_panelHeader addSubview:mus];
+
+        {
+            UIImage *mic = [UIImage systemImageNamed:@"music.note"];
+
+            if (mic) {
+                UIImageView *iv = [[UIImageView alloc] initWithImage:
+                                   [mic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+
+                iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+                iv.contentMode = UIViewContentModeScaleAspectFit;
+                iv.userInteractionEnabled = NO;
+                iv.frame = CGRectMake(9.5, 9.5, 18, 18);
+                [mus addSubview:iv];
+            } else {
+                /* 老系统没有 SF Symbols：手绘一个音符，粗细对齐四宫格 */
+                UILabel *note = [self label:@"♫" size:18 color:[UIColor colorWithWhite:1.0 alpha:0.95] bold:YES];
+
+                note.textAlignment = NSTextAlignmentCenter;
+                note.userInteractionEnabled = NO;
+                note.frame = CGRectMake(0, 0, 37, 37);
+                [mus addSubview:note];
+            }
+        }
     }
 
     _scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 61, w, h - 61 - 90)];
@@ -3319,8 +3345,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         v1.frame = CGRectMake(0, 17, w, 24);
         v3.frame = CGRectMake(w - 44, 14, 30, 30);
         v4.frame = CGRectMake(w - 44, 14, 30, 30);
-        v5.frame = CGRectMake(54, 14, 30, 30);
-        v6.frame = CGRectMake(54, 14, 30, 30);
+        if (v5) v5.frame = CGRectMake(56, 9, 37, 37);
+        v6.frame = CGRectMake(56, 9, 37, 37);
     }
 }
 
@@ -6874,6 +6900,12 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 {
     NSInteger tag = sw.superview.tag;
 
+    /* 404 = 音量键快捷键 */
+    if (tag == 404) {
+        [self setVolumeKeys:sw.on];
+        return;
+    }
+
     /* 403 = 防录屏防截屏；其它都当拦截跳转 */
     if (tag == 403) {
         gScreenGuard = sw.on;
@@ -6955,7 +6987,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     /* 顺序固定：插件功能 → 打赏作者 → 联系作者 → 帮助与更新 */
     y = [self setSubRowC:sv y:y width:w
                    title:@"插件功能"
-                  sub:@"长按隐藏悬浮球 · 拦截浏览器跳转"
+                  sub:@"长按隐藏 · 拦截跳转 · 音量键"
                 color:[ACBlue() colorWithAlphaComponent:0.24]
                 block:^{ [self onPluginFeatures]; }];
 
@@ -7013,6 +7045,12 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                   title:@"拦截浏览器跳转"
                     sub:@"不跳 Safari / App Store"
                      on:gBlockBrowserJump rowTag:401];
+
+    /* 音量键快捷键：音量+ 开始跑脚本，音量− 停 */
+    y = [self switchRowC:card y:y width:w
+                  title:@"音量快捷键"
+                    sub:@"音量+ 运行脚本 · 音量− 停止"
+                     on:[self volKeysOn] rowTag:404];
 
     y = [self subSheetRow:card y:y + 4 width:w
                     title:@"关闭" sub:nil
@@ -7097,7 +7135,15 @@ static NSDictionary *ACTrackFromSong(NSDictionary *s)
     }
     artist = names.count ? [names componentsJoinedByString:@"/"] : @"未知歌手";
 
-    return @{@"id": sid, @"name": name, @"artist": artist};
+    /* fee：0 免费 / 1 会员专享 / 4 需买专辑 / 8 低音质免费（这个能整首听，不算会员） */
+    {
+        NSInteger fee = [s[@"fee"] integerValue];
+        BOOL vip = (fee == 1 || fee == 4);
+
+        return @{@"id": sid, @"name": name, @"artist": artist,
+                 @"vip": @(vip),
+                 @"dur": s[@"duration"] ? [s[@"duration"] description] : @"0"};
+    }
 }
 
 static NSString *ACMusicNowText(void)
@@ -7147,9 +7193,17 @@ static void ACMusicFillRows(UIScrollView *host, id target, SEL action)
         b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         b.contentEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 10);
         b.titleLabel.font = [UIFont systemFontOfSize:11];
-        [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [b setTitle:[NSString stringWithFormat:@"%ld. %@ · %@", (long)(i + 1), t[@"name"], t[@"artist"]]
-           forState:UIControlStateNormal];
+
+        if ([t[@"vip"] boolValue]) {
+            /* 会员专享：灰一点，后面挂个标记，别让人以为点了能整首放 */
+            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.42] forState:UIControlStateNormal];
+            [b setTitle:[NSString stringWithFormat:@"%ld. %@ · %@（会员）", (long)(i + 1), t[@"name"], t[@"artist"]]
+               forState:UIControlStateNormal];
+        } else {
+            [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            [b setTitle:[NSString stringWithFormat:@"%ld. %@ · %@", (long)(i + 1), t[@"name"], t[@"artist"]]
+               forState:UIControlStateNormal];
+        }
         b.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         if (i == gMusicIndex) {
             b.backgroundColor = [ACGreen() colorWithAlphaComponent:0.22];
@@ -7255,6 +7309,8 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     [card addSubview:b];
 
+    [self sheetCloseBtn:card];   /* 标题栏右上角也给一个 ✕，不只靠底部那个「关闭」 */
+
     [self reloadMusicRows];
 
     if (gMusicTracks.count) {
@@ -7274,12 +7330,26 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         NSDictionary *j = ACJSONDict(d);
         NSDictionary *res = [j[@"result"] isKindOfClass:[NSDictionary class]] ? j[@"result"] : nil;
         NSArray *tracks = [res[@"tracks"] isKindOfClass:[NSArray class]] ? res[@"tracks"] : nil;
+        NSArray *privs = [res[@"privileges"] isKindOfClass:[NSArray class]] ? res[@"privileges"] : nil;
         NSMutableArray *out = [NSMutableArray array];
+        NSUInteger k;
 
-        for (NSDictionary *s in tracks) {
+        for (k = 0; k < tracks.count; k++) {
+            NSDictionary *s = tracks[k];
             NSDictionary *t = ACTrackFromSong(s);
 
-            if (t) [out addObject:t];
+            if (t) {
+                NSMutableDictionary *mt = [t mutableCopy];
+                NSDictionary *pv = (privs && k < privs.count) ? privs[k] : nil;
+
+                /* 接口另给的权限块更准：st 负数 = 不能完整播，pl 为 0 = 没有可播码率 */
+                if ([pv isKindOfClass:[NSDictionary class]]) {
+                    if ([pv[@"st"] integerValue] < 0 || [pv[@"pl"] integerValue] <= 0) {
+                        mt[@"vip"] = @(YES);
+                    }
+                }
+                [out addObject:mt];
+            }
             if (out.count >= 60) break;
         }
 
@@ -7411,6 +7481,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     NSInteger i = b.tag - 9100;
 
     if (i < 0 || i >= (NSInteger)gMusicTracks.count) return;
+    gMusicMiss = 0;
     [self playMusicAt:i];
 }
 
@@ -7443,9 +7514,29 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         NSDictionary *o = arr.count ? arr[0] : nil;
         NSString *u = [o[@"url"] isKindOfClass:[NSString class]] ? o[@"url"] : nil;
         NSMutableURLRequest *dr;
+        NSDictionary *ft = [o[@"freeTrialInfo"] isKindOfClass:[NSDictionary class]] ? o[@"freeTrialInfo"] : nil;
+        double size = [o[@"size"] doubleValue];      /* 这段音频实际多少字节 */
+        double time = [o[@"time"] doubleValue];      /* 整首多长（毫秒） */
+        double br = [o[@"br"] doubleValue];          /* 码率（bps） */
+        double need = (br > 0 && time > 0) ? (br * time / 8000.0) : 0.0;
+        BOOL trial = (ft != nil) || (need > 0 && size > 0 && size < need * 0.75);
 
         if (!u.length) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self musicSkip:i]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ [self musicSkip:i why:nil]; });
+            return;
+        }
+
+        /* 没会员只会给试听片段：直接跳过，别放个半首就断 */
+        if (trial) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (i >= 0 && i < (NSInteger)gMusicTracks.count) {
+                    NSMutableDictionary *mt = [gMusicTracks[i] mutableCopy];
+                    mt[@"vip"] = @(YES);
+                    gMusicTracks[i] = mt;
+                    [self reloadMusicRows];
+                }
+                [self musicSkip:i why:@"会员专享，只能试听一小段"];
+            });
             return;
         }
 
@@ -7458,7 +7549,21 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [[[NSURLSession sharedSession] dataTaskWithRequest:dr
                                         completionHandler:^(NSData *ad, NSURLResponse *ar, NSError *ae) {
             if (!ad.length) {
-                dispatch_async(dispatch_get_main_queue(), ^{ [self musicSkip:i]; });
+                dispatch_async(dispatch_get_main_queue(), ^{ [self musicSkip:i why:nil]; });
+                return;
+            }
+
+            /* 下回来的东西跟整首该有的体积差太多，说明还是试听片段，别放 */
+            if ((need > 0 && ad.length < need * 0.75) || (size > 0 && ad.length < size * 0.9)) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (i >= 0 && i < (NSInteger)gMusicTracks.count) {
+                        NSMutableDictionary *mt = [gMusicTracks[i] mutableCopy];
+                        mt[@"vip"] = @(YES);
+                        gMusicTracks[i] = mt;
+                        [self reloadMusicRows];
+                    }
+                    [self musicSkip:i why:@"只拿到试听片段"];
+                });
                 return;
             }
 
@@ -7507,6 +7612,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         return;
     }
 
+    gMusicMiss = 0;
     [self updateMusicNow:ACMusicNowText()];
 
     if (gMusicCard) {
@@ -7515,8 +7621,13 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     }
 }
 
-/* 这首没版权 / 拉不到直链：自动往后跳一首，别让用户卡在这 */
+/* 这首没版权 / 拉不到直链 / 只给试听：自动往后跳一首，别让用户卡在这 */
 - (void)musicSkip:(NSInteger)i
+{
+    [self musicSkip:i why:nil];
+}
+
+- (void)musicSkip:(NSInteger)i why:(NSString *)why
 {
     NSInteger n = (NSInteger)gMusicTracks.count;
 
@@ -7525,7 +7636,20 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         return;
     }
 
-    [self updateMusicNow:@"这首放不了，自动跳下一首…"];
+    gMusicMiss++;
+    if (gMusicMiss >= n) {
+        /* 整张列表都试过一遍了，别再空转 */
+        gMusicMiss = 0;
+        [self updateMusicNow:@"这批歌大多要会员，换个关键词搜个免费的"];
+        return;
+    }
+
+    if (why.length) {
+        [self updateMusicNow:[NSString stringWithFormat:@"%@，自动跳下一首…", why]];
+    } else {
+        [self updateMusicNow:@"这首放不了，自动跳下一首…"];
+    }
+
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (i != gMusicIndex) return;
@@ -7579,9 +7703,22 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     gMusicIndex = -1;
 
     @try { [(id<ACVolPlayerProto>)p setVolume:0.0]; } @catch (NSException *e) { }
+    @try { [(id<ACVolPlayerProto>)p setDelegate:nil]; } @catch (NSException *e) { }
     @try { [(id<ACVolPlayerProto>)p pause]; } @catch (NSException *e) { }
     @try { [p stop]; } @catch (NSException *e) { }
-    @try { [(id<ACVolPlayerProto>)p setDelegate:nil]; } @catch (NSException *e) { }
+
+    /* 再补两次：个别机型 / 音频会话被打断时，第一次 stop 不一定马上静音 */
+    if (p) {
+        NSInteger k;
+
+        for (k = 1; k <= 2; k++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * k * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                @try { [(id<ACVolPlayerProto>)p pause]; } @catch (NSException *e) { }
+                @try { [p stop]; } @catch (NSException *e) { }
+            });
+        }
+    }
 
     gMusicCard = nil;
     gMusicGen++;                               /* 作废还在排队的巡检 */
@@ -7616,8 +7753,36 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
 - (void)onMusicClose
 {
+    UIView *card = gMusicCard;      /* 停播会把 gMusicCard 置空，先留一份 */
+
     [self musicStop];
     [self closeTopSheet];
+
+    /* 双保险：栈里没记到这张卡（比如被别的清理逻辑提前摘掉过）就直接按 tag 扫掉，
+       免得窗口留在屏幕上、按钮看着"点了没反应" */
+    if (card && card.superview) {
+        UIView *root = self.window.rootViewController.view;
+        UIView *dim = nil;
+
+        for (UIView *v in [root.subviews copy]) {
+            if ((v.tag == 9901 || v.tag == 9903) && v.frame.size.height >= root.bounds.size.height - 1) {
+                dim = v;
+            }
+        }
+        [card removeFromSuperview];
+        if (dim) [dim removeFromSuperview];
+
+        while (_sheetStack.count) {
+            NSArray *pair = _sheetStack.lastObject;
+
+            if (pair.count == 2 && (pair[1] == card || pair[0] == dim)) {
+                [_sheetStack removeLastObject];
+                continue;
+            }
+            break;
+        }
+    }
+
     [self setHUD:@"音乐已停止"];
 }
 
@@ -7657,6 +7822,17 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.2.0", @"d": @"2026-12-12",
+          @"log": @"音乐键改成和四宫格同款（同色描边、同 37 尺寸）\n"
+                  @"音乐窗标题栏加了 ✕；底部「关闭」不再依赖弹层栈，一定会关掉并停播\n"
+                  @"停播补两次重试，避免个别机型第一次 stop 没静音"},
+        @{@"v": @"1.1.9", @"d": @"2026-12-12",
+          @"log": @"插件功能里新增「音量快捷键」开关\n"
+                  @"开：音量+ 运行脚本、音量− 停止；关：完全放开音量键，记忆设置"},
+        @{@"v": @"1.1.8", @"d": @"2026-12-12",
+          @"log": @"会员歌只给试听片段的问题：自动识别并跳过，只放能完整播的\n"
+                  @"列表里会员歌标灰并标注「（会员）」\n"
+                  @"整张列表都不可播时提示换关键词，不再空转"},
         @{@"v": @"1.1.7", @"d": @"2026-12-12",
           @"log": @"音乐入口挪到左上角四宫格的右边\n"
                   @"关音乐窗（✕ / 点空白 / 关闭键）一律先静音再停播"},
