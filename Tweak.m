@@ -594,6 +594,98 @@ static NSString *ACInjectTapAt(CGPoint p, int holdMs)
     return diag;
 }
 
+/* 合成一次拖拽：begin → 多次 move → end。
+   落点如果在 UIScrollView 里，直接改 contentOffset，比合成触摸靠谱得多
+   （UIScrollView 的滚动手势认的是真实触摸，合成 UITouch 驱动不了它） */
+static NSString *ACInjectSwipeAt(CGPoint from, CGPoint to, int durMs)
+{
+    UIWindow *win = ACKeyWindow();
+    UIView *hit;
+    UIScrollView *sv = nil;
+    UITouch *t;
+    UIEvent *ev;
+    NSSet *tset;
+    NSValue *loc;
+    int steps, i;
+    useconds_t gap;
+
+    if (!win) return @"无窗口";
+
+    hit = [win hitTest:from withEvent:nil];
+    if (!hit) return @"起点未命中视图";
+
+    if (durMs < 30) durMs = 30;
+    if (durMs > 3000) durMs = 3000;
+
+    for (UIView *v = hit; v; v = v.superview) {
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            sv = (UIScrollView *)v;
+            break;
+        }
+    }
+
+    if (sv) {
+        CGPoint off = sv.contentOffset;
+        CGSize cs = sv.contentSize;
+        CGSize bs = sv.bounds.size;
+        CGPoint target = CGPointMake(off.x - (to.x - from.x), off.y - (to.y - from.y));
+        CGFloat maxX = MAX(0.0, cs.width - bs.width);
+        CGFloat maxY = MAX(0.0, cs.height - bs.height);
+
+        if (target.x < 0) target.x = 0;
+        if (target.y < 0) target.y = 0;
+        if (target.x > maxX) target.x = maxX;
+        if (target.y > maxY) target.y = maxY;
+
+        [sv setContentOffset:target animated:NO];
+        return @"已滚动列表";
+    }
+
+    steps = durMs / 16;
+    if (steps < 4) steps = 4;
+    if (steps > 90) steps = 90;
+    gap = (useconds_t)((double)durMs * 1000.0 / (double)steps);
+
+    t = [[UITouch alloc] init];
+    ACSetKey(t, @"window", win);
+    ACSetKey(t, @"view", hit);
+    loc = [NSValue valueWithCGPoint:from];
+    ACSetKey(t, @"locationInWindow", loc);
+    ACSetKey(t, @"previousLocationInWindow", loc);
+    ACSetKey(t, @"tapCount", @(1));
+    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+    ACSetKey(t, @"phase", @(UITouchPhaseBegan));
+
+    ev = [[UIEvent alloc] init];
+    tset = [NSSet setWithObject:t];
+    ACSetKey(ev, @"touches", tset);
+    ACSetKey(ev, @"_touches", tset);
+    ACSetKey(ev, @"hitTestWindow", win);
+
+    @try { [hit touchesBegan:tset withEvent:ev]; } @catch (NSException *e) { }
+
+    for (i = 1; i <= steps; i++) {
+        CGPoint q = CGPointMake(from.x + (to.x - from.x) * (double)i / (double)steps,
+                                from.y + (to.y - from.y) * (double)i / (double)steps);
+        NSValue *prev = loc;
+
+        usleep(gap);
+        loc = [NSValue valueWithCGPoint:q];
+        ACSetKey(t, @"previousLocationInWindow", prev);
+        ACSetKey(t, @"locationInWindow", loc);
+        ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+        ACSetKey(t, @"phase", @(UITouchPhaseMoved));
+        @try { [hit touchesMoved:tset withEvent:ev]; } @catch (NSException *e) { }
+    }
+
+    ACSetKey(t, @"previousLocationInWindow", loc);
+    ACSetKey(t, @"locationInWindow", [NSValue valueWithCGPoint:to]);
+    ACSetKey(t, @"phase", @(UITouchPhaseEnded));
+    @try { [hit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
+
+    return @"已投递滑动";
+}
+
 static void ACDoClick(CGPoint p)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -634,6 +726,13 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"rh"] = @0;
         d[@"retry"]  = @(1);      /* 未找到：隔几秒重试 */
         d[@"retryCnt"] = @(0);    /* 未找到：重复几次，0 = 一直重复 */
+    } else if ([type isEqualToString:@"swipe"]) {
+        d[@"x1"] = @0;
+        d[@"y1"] = @0;
+        d[@"x2"] = @0;
+        d[@"y2"] = @0;
+        d[@"ms"] = @(300);       /* 整段滑动的时长，默认 300ms */
+        d[@"note"] = @"";
     } else if ([type isEqualToString:@"tap"]) {
         d[@"x"] = @0;
         d[@"y"] = @0;
@@ -794,6 +893,24 @@ static void ACExecTap(NSDictionary *step)
             if (k + 1 < times && !ACWait(MAX(20, hold))) return;
         }
     }
+}
+
+/* 滑动：两端坐标都按录制时的屏幕尺寸换算，换机型也不会跑偏 */
+static void ACExecSwipe(NSDictionary *step)
+{
+    CGPoint a = CGPointMake([step[@"x1"] doubleValue], [step[@"y1"] doubleValue]);
+    CGPoint b = CGPointMake([step[@"x2"] doubleValue], [step[@"y2"] doubleValue]);
+    double ms = step[@"ms"] ? [step[@"ms"] doubleValue] : 300.0;
+
+    a = ACScalePointForStep(step, a);
+    b = ACScalePointForStep(step, b);
+
+    if (ms < 30) ms = 30;
+    if (ms > 3000) ms = 3000;
+
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        (void)ACInjectSwipeAt(a, b, (int)(ms + 0.5));
+    });
 }
 
 /* 区域识图：把整屏截图裁到搜索范围内，返回裁剪后图像并给出像素偏移。
@@ -1023,6 +1140,11 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
                 ACExecTap(step);
                 ACNotify([NSString stringWithFormat:@"点击 (%.0f,%.0f)",
                           [step[@"x"] doubleValue], [step[@"y"] doubleValue]]);
+            } else if ([type isEqualToString:@"swipe"]) {
+                ACExecSwipe(step);
+                ACNotify([NSString stringWithFormat:@"滑动 (%.0f,%.0f)→(%.0f,%.0f)",
+                          [step[@"x1"] doubleValue], [step[@"y1"] doubleValue],
+                          [step[@"x2"] doubleValue], [step[@"y2"] doubleValue]]);
             } else if ([type isEqualToString:@"find"]) {
                 if (!ACExecFind(step, depth)) return NO;
             } else if ([type isEqualToString:@"wait"]) {
@@ -2549,7 +2671,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     title.tag = 9101;
     title.adjustsFontSizeToFitWidth = YES;
     title.minimumScaleFactor = 0.72;
-    title.frame = CGRectMake(2, 17, w - 56, 24);
+    /* 整条头部通栏居中：以前左边留 2、右边留 56，文字实际偏左 27pt */
+    title.frame = CGRectMake(0, 17, w, 24);
     title.attributedText = [[NSAttributedString alloc] initWithString:@"苏桑Lap1.0"
         attributes:@{NSKernAttributeName: @(0.2),
                      NSForegroundColorAttributeName: [UIColor whiteColor],
@@ -2836,7 +2959,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UIView *v3 = [_panelHeader viewWithTag:9103];
         UIView *v4 = [_panelHeader viewWithTag:9104];
 
-        v1.frame = CGRectMake(2, 17, w - 56, 24);
+        v1.frame = CGRectMake(0, 17, w, 24);
         v3.frame = CGRectMake(w - 44, 14, 30, 30);
         v4.frame = CGRectMake(w - 44, 14, 30, 30);
     }
@@ -3174,6 +3297,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if ([type isEqualToString:@"find"]) return [UIColor colorWithRed:0.56 green:0.36 blue:0.96 alpha:1.0];
     if ([type isEqualToString:@"tap"])  return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
     if ([type isEqualToString:@"text"]) return [UIColor colorWithRed:0.35 green:0.74 blue:0.66 alpha:1.0];
+    if ([type isEqualToString:@"swipe"]) return [UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:1.0];
     if ([type isEqualToString:@"wait"]) return [UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:1.0];
     return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
 }
@@ -3183,6 +3307,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if ([type isEqualToString:@"find"]) return @"识图";
     if ([type isEqualToString:@"tap"])  return @"点击";
     if ([type isEqualToString:@"text"]) return @"提示";
+    if ([type isEqualToString:@"swipe"]) return @"滑动";
     if ([type isEqualToString:@"wait"]) return @"等待";
     return @"点击";
 }
@@ -3200,6 +3325,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
         NSString *note = step[@"note"];
         if ([note isKindOfClass:[NSString class]] && note.length > 0) return note;
         return @"点击动作";
+    }
+    if ([type isEqualToString:@"swipe"]) {
+        NSString *note = step[@"note"];
+        if ([note isKindOfClass:[NSString class]] && note.length > 0) return note;
+        return @"滑动动作";
     }
     if ([type isEqualToString:@"text"]) return @"提示";
     if ([type isEqualToString:@"wait"]) return @"等待";
@@ -3228,6 +3358,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (times < 1) times = 1;
         return [NSString stringWithFormat:@"按下 %.0fms · %ld 次 · (%.0f, %.0f)",
                 dur, (long)times, [step[@"x"] doubleValue], [step[@"y"] doubleValue]];
+    }
+    if ([type isEqualToString:@"swipe"]) {
+        double ms = step[@"ms"] ? [step[@"ms"] doubleValue] : 300.0;
+
+        if (ms < 30) ms = 30;
+        return [NSString stringWithFormat:@"(%.0f,%.0f)→(%.0f,%.0f) · %.0fms",
+                [step[@"x1"] doubleValue], [step[@"y1"] doubleValue],
+                [step[@"x2"] doubleValue], [step[@"y2"] doubleValue], ms];
     }
     if ([type isEqualToString:@"wait"]) {
         return [NSString stringWithFormat:@"暂停 %@", ACWaitText(ACWaitMS(step))];
@@ -3760,6 +3898,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [self editFind:step];
     } else if ([type isEqualToString:@"tap"]) {
         [self editTap:step];
+    } else if ([type isEqualToString:@"swipe"]) {
+        [self editSwipe:step];
     } else if ([type isEqualToString:@"text"]) {
         [self editText:step];
     } else if ([type isEqualToString:@"wait"]) {
@@ -3976,6 +4116,167 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if ([b isKindOfClass:[UIButton class]]) {
             [b setTitle:[NSString stringWithFormat:@"等待 %@", ACWaitText(v)]
                forState:UIControlStateNormal];
+        }
+    }];
+}
+
+/* 录一条滑动：先点起点，再点终点 */
+- (void)addSwipe
+{
+    __weak ACManager *ws = self;
+
+    [self stopIfRunning];
+
+    [self pickPointThen:^(CGPoint p1) {
+        [ws pickPointThen:^(CGPoint p2) {
+            ACManager *ss = ws;
+            NSMutableDictionary *step;
+
+            if (!ss) return;
+
+            step = ACNewStep(@"swipe");
+            step[@"x1"] = @(p1.x);
+            step[@"y1"] = @(p1.y);
+            step[@"x2"] = @(p2.x);
+            step[@"y2"] = @(p2.y);
+            ACMarkOrigin(step);
+
+            [[ss addTarget] addObject:step];
+            gEditTarget = nil;
+            gEditTargetName = nil;
+            ACSaveScript();
+            [ss refreshList];
+            [ss setHUD:[NSString stringWithFormat:@"已添加滑动 (%.0f,%.0f)→(%.0f,%.0f)",
+                        p1.x, p1.y, p2.x, p2.y]];
+            [ss editSwipe:step];
+        }];
+        [ws setHUD:@"再点一下滑动的终点"];
+    }];
+
+    [self setHUD:@"点滑动的起点"];
+}
+
+- (void)editSwipe:(NSMutableDictionary *)step
+{
+    UIView *card;
+    CGFloat w, iw;
+    UILabel *cap;
+    UIButton *b;
+    double ms = step[@"ms"] ? [step[@"ms"] doubleValue] : 300.0;
+
+    if (ms < 30) ms = 30;
+    if (ms > 3000) ms = 3000;
+
+    _editingStep = step;
+
+    card = [self openEditor:@"滑动动作" height:266];
+    w = card.frame.size.width;
+    iw = w - 36;
+
+    cap = [self label:@"从起点拖到终点，时长越短滑得越快"
+                size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 50, iw, 15);
+    [card addSubview:cap];
+
+    b = [self mini:[NSString stringWithFormat:@"起点 (%.0f, %.0f)",
+                    [step[@"x1"] doubleValue], [step[@"y1"] doubleValue]]
+           action:@selector(onSwipePickA:)];
+    b.tag = 131;
+    b.frame = CGRectMake(18, 74, iw, 34);
+    [card addSubview:b];
+
+    b = [self mini:[NSString stringWithFormat:@"终点 (%.0f, %.0f)",
+                    [step[@"x2"] doubleValue], [step[@"y2"] doubleValue]]
+           action:@selector(onSwipePickB:)];
+    b.tag = 132;
+    b.frame = CGRectMake(18, 116, iw, 34);
+    [card addSubview:b];
+
+    b = [self mini:[NSString stringWithFormat:@"时长 %.0f ms", ms]
+           action:@selector(onSwipeDur:)];
+    b.tag = 133;
+    b.frame = CGRectMake(18, 158, iw, 34);
+    [b setTitleColor:ACCyan() forState:UIControlStateNormal];
+    b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
+    [card addSubview:b];
+
+    cap = [self label:@"起点 / 终点可以点一下重选，时长 30 ~ 3000 毫秒"
+                size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 200, iw, 13);
+    [card addSubview:cap];
+
+    b = [self mini:@"完成" action:@selector(onDone:)];
+    b.frame = CGRectMake(18, 218, iw, 38);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
+    [card addSubview:b];
+}
+
+/* 重选起点 / 终点：收起编辑器去点屏幕，点完再弹回来 */
+- (void)onSwipePickA:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self closeEditors];
+    [self pickPointThen:^(CGPoint p) {
+        step[@"x1"] = @(p.x);
+        step[@"y1"] = @(p.y);
+        ACMarkOrigin(step);
+        ACSaveScript();
+        [self refreshList];
+        [self editSwipe:step];
+    }];
+    [self setHUD:@"点新的起点"];
+}
+
+- (void)onSwipePickB:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    [self closeEditors];
+    [self pickPointThen:^(CGPoint p) {
+        step[@"x2"] = @(p.x);
+        step[@"y2"] = @(p.y);
+        ACMarkOrigin(step);
+        ACSaveScript();
+        [self refreshList];
+        [self editSwipe:step];
+    }];
+    [self setHUD:@"点新的终点"];
+}
+
+- (void)onSwipeDur:(id)sender
+{
+    NSMutableDictionary *step = _editingStep;
+    double ms;
+
+    if (!step) return;
+
+    ms = step[@"ms"] ? [step[@"ms"] doubleValue] : 300.0;
+    if (ms < 30) ms = 30;
+    if (ms > 3000) ms = 3000;
+
+    [self askNumber:@"滑动时长"
+               hint:@"多少毫秒滑完，30 ~ 3000"
+              value:[NSString stringWithFormat:@"%.0f", ms]
+            decimal:NO minValue:30 maxValue:3000
+              apply:^(double v) {
+        UIButton *btn;
+
+        step[@"ms"] = @(v);
+        ACSaveScript();
+        [self refreshList];
+
+        btn = (UIButton *)[self.window.rootViewController.view viewWithTag:133];
+        while (btn && ![btn isKindOfClass:[UIButton class]]) btn = nil;
+        if ([btn isKindOfClass:[UIButton class]]) {
+            [btn setTitle:[NSString stringWithFormat:@"时长 %.0f ms", v]
+                 forState:UIControlStateNormal];
         }
     }];
 }
@@ -4329,7 +4630,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 标题 + 关闭 */
     cap = [self label:@"识图动作" size:15 color:[UIColor whiteColor] bold:YES];
-    cap.frame = CGRectMake(18, 0, w - 60, 42);
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(0, 0, w, 42);
     [card addSubview:cap];
 
     close = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -5298,50 +5600,140 @@ static NSString *ACWriteExportFile(void)
     return p;
 }
 
-static BOOL ACInstallExportData(NSData *raw)
+/* 宽松解密：不校验校验和，专门对付传输过程中被改过一两个字节的文件 */
+static NSData *ACDecryptLoose(NSData *raw)
 {
-    NSData *plain;
-    id plist;
-    NSDictionary *dict;
-    NSArray *script;
-    NSDictionary *imgs;
+    const uint8_t *b = raw.bytes;
+    size_t n = raw.length;
+    size_t clen;
+    NSMutableData *plain;
+
+    if (!b || n < 26) return nil;
+    if (memcmp(b, "EYAC1", 5) != 0) return nil;
+
+    clen = n - 25;
+    plain = [NSMutableData dataWithLength:clen];
+    ACRC4(b + 9, b + 25, clen, plain.mutableBytes);
+    return plain.length ? plain : nil;
+}
+
+/* 从解密出来的内容里取步骤：新包是 {script, images}，老包可能叫 steps，或者干脆就是个数组 */
+static NSArray *ACStepsFromPlist(id plist, NSDictionary **imgsOut)
+{
+    NSArray *steps = nil;
+
+    if (imgsOut) *imgsOut = nil;
+
+    if ([plist isKindOfClass:[NSDictionary class]]) {
+        id s = ((NSDictionary *)plist)[@"script"];
+        id im;
+
+        if (![s isKindOfClass:[NSArray class]]) s = ((NSDictionary *)plist)[@"steps"];
+        if ([s isKindOfClass:[NSArray class]]) steps = s;
+
+        im = ((NSDictionary *)plist)[@"images"];
+        if (imgsOut && [im isKindOfClass:[NSDictionary class]]) *imgsOut = im;
+    } else if ([plist isKindOfClass:[NSArray class]]) {
+        steps = plist;
+    }
+    return steps;
+}
+
+static BOOL ACApplySteps(NSArray *steps, NSDictionary *imgs, NSString **why)
+{
     NSData *sp;
 
-    plain = ACDecryptData(raw);
-    if (!plain) return NO;
+    if (![steps isKindOfClass:[NSArray class]]) {
+        if (why) *why = @"包里没有脚本步骤";
+        return NO;
+    }
 
-    plist = [NSPropertyListSerialization propertyListWithData:plain
-                                                      options:NSPropertyListMutableContainers
-                                                       format:NULL
-                                                        error:NULL];
-    if (![plist isKindOfClass:[NSDictionary class]]) return NO;
-
-    dict = plist;
-    script = dict[@"script"];
-    if (![script isKindOfClass:[NSArray class]]) return NO;
-
-    imgs = dict[@"images"];
+    /* 模板图先落盘，后面步骤里的 image 名字才对得上 */
     if ([imgs isKindOfClass:[NSDictionary class]]) {
         for (NSString *name in imgs) {
             NSData *d = imgs[name];
 
             if (![name isKindOfClass:[NSString class]] || name.length == 0) continue;
-            if (![d isKindOfClass:[NSData class]]) continue;
+            if (![d isKindOfClass:[NSData class]] || d.length == 0) continue;
             [d writeToFile:[ACDir() stringByAppendingPathComponent:name] atomically:YES];
         }
     }
 
-    sp = [NSPropertyListSerialization dataWithPropertyList:script
+    sp = [NSPropertyListSerialization dataWithPropertyList:steps
                                                     format:NSPropertyListBinaryFormat_v1_0
                                                    options:0
                                                      error:NULL];
-    if (!sp || ![sp writeToFile:ACScriptPath() atomically:YES]) return NO;
+    if (!sp || ![sp writeToFile:ACScriptPath() atomically:YES]) {
+        if (why) *why = @"写入脚本失败，检查存储空间";
+        return NO;
+    }
 
     gScript = nil;
     gEditTarget = nil;
     gEditTargetName = nil;
     ACLoadScript();
-    return (gScript != nil);
+
+    if (!gScript) {
+        if (why) *why = @"脚本读回失败";
+        return NO;
+    }
+    return YES;
+}
+
+/* 导入主入口：加密包 / 未加密 plist / JSON 都认，失败时给出确切原因 */
+static BOOL ACInstallExportDataWhy(NSData *raw, NSString **why)
+{
+    NSData *plain;
+    id plist = nil;
+    NSDictionary *imgs = nil;
+    NSArray *steps;
+    BOOL magic;
+
+    if (![raw isKindOfClass:[NSData class]] || raw.length == 0) {
+        if (why) *why = @"文件是空的";
+        return NO;
+    }
+
+    magic = (raw.length >= 26 && memcmp(raw.bytes, "EYAC1", 5) == 0);
+
+    if (magic) {
+        plain = ACDecryptData(raw);
+        if (!plain) plain = ACDecryptLoose(raw);     /* 校验对不上也先解开看看内容 */
+        if (!plain) {
+            if (why) *why = @"文件损坏，解不开";
+            return NO;
+        }
+    } else {
+        plain = raw;                                 /* 也许本来就是没加密的 plist / json */
+    }
+
+    plist = [NSPropertyListSerialization propertyListWithData:plain
+                                                      options:NSPropertyListMutableContainers
+                                                       format:NULL
+                                                        error:NULL];
+    if (!plist) {
+        @try {
+            plist = [NSJSONSerialization JSONObjectWithData:plain
+                                                    options:NSJSONReadingMutableContainers
+                                                      error:NULL];
+        } @catch (NSException *e) {
+            plist = nil;
+        }
+    }
+
+    if (!plist) {
+        if (why) *why = (magic ? @"文件内容不完整，可能被聊天软件改过"
+                               : @"不是有效的加密脚本");
+        return NO;
+    }
+
+    steps = ACStepsFromPlist(plist, &imgs);
+    return ACApplySteps(steps, imgs, why);
+}
+
+static BOOL ACInstallExportData(NSData *raw)
+{
+    return ACInstallExportDataWhy(raw, NULL);
 }
 
 static BOOL ACLoadExportFile(NSString *path)
@@ -6280,7 +6672,7 @@ completionHandler:^(BOOL ok) {
     UILabel *t;
     CGFloat w;
     NSString *txt =
-    @"1  「+」加动作：识图 / 点击 / 提示 / 等待\n"
+    @"1  「+」加动作：识图 / 点击 / 提示 / 等待 / 滑动\n"
     @"2  识图＝截屏框住目标，命中就点它\n"
     @"3  「如果 / 否则」＝命中、未命中各走一条\n"
     @"4  「▶」循环跑，「−」进删除模式\n"
@@ -6389,7 +6781,7 @@ completionHandler:^(BOOL ok) {
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
-                    height:264];
+                    height:318];
     [self sheetCloseBtn:card];
 
     [self actionRow:card rect:CGRectMake(12, 50, iw, 46)
@@ -6409,6 +6801,11 @@ completionHandler:^(BOOL ok) {
               title:@"等待" sub:@"暂停 N 毫秒"
               color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
               block:^{ [self addWait]; }];
+
+    [self actionRow:card rect:CGRectMake(12, 258, iw, 46)
+              title:@"滑动" sub:@"从起点拖到终点"
+              color:[UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:0.85]
+              block:^{ [self addSwipe]; }];
 }
 
 - (void)refreshDeleteButton
@@ -6686,22 +7083,44 @@ completionHandler:^(BOOL ok) {
     dg = [[ACPickDelegate alloc] init];
     dg.handler = ^(NSURL *u) {
         NSData *raw = nil;
+        NSString *why = nil;
+        BOOL scoped = NO;
         BOOL ok = NO;
 
         gAllowWindowKey = NO;
         if (appWin) [appWin makeKeyWindow];
 
-        if (u && [u startAccessingSecurityScopedResource]) {
-            raw = [NSData dataWithContentsOfURL:u];
-            [u stopAccessingSecurityScopedResource];
-            ok = raw ? ACInstallExportData(raw) : NO;
+        if (!u) {
+            _docPicker = nil;
+            return;
+        }
+
+        /* 关键修复：startAccessingSecurityScopedResource 对本地文件会返回 NO，
+           以前只有它返回 YES 才读文件，等于本地文件一律导入失败 */
+        @try { scoped = [u startAccessingSecurityScopedResource]; } @catch (NSException *e) {}
+
+        @try {
+            raw = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:NULL];
+        } @catch (NSException *e) {
+            raw = nil;
+        }
+        if ((!raw || raw.length == 0) && u.path.length) {
+            raw = [NSData dataWithContentsOfFile:u.path];      /* 兜底再按路径读一次 */
+        }
+        if (scoped) @try { [u stopAccessingSecurityScopedResource]; } @catch (NSException *e) {}
+
+        if (!raw || raw.length == 0) {
+            why = @"读不到文件，云盘里的先下载到本机";
+        } else {
+            ok = ACInstallExportDataWhy(raw, &why);
         }
 
         if (ok) {
             [self refreshList];
             [self setHUD:@"已导入加密脚本"];
-        } else if (u) {
-            [self setHUD:@"导入失败：不是有效的加密脚本"];
+        } else {
+            [self setHUD:[NSString stringWithFormat:@"导入失败：%@",
+                          (why.length ? why : @"不是有效的加密脚本")]];
         }
         _docPicker = nil;
     };
@@ -7047,13 +7466,13 @@ completionHandler:^(BOOL ok) {
     /* 标题和副标题都水平居中，上下也压到同一个视觉中线 */
     t = [self label:@"点击位置" size:16 color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(20, 11, w - 40, 22);
+    t.frame = CGRectMake(0, 8, w, 22);
     [_tapCard addSubview:t];
 
     hint = [self label:@"点方向键微调，蓝圈就是实际落点" size:10.5
                 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
-    hint.frame = CGRectMake(20, 35, w - 40, 14);
+    hint.frame = CGRectMake(0, 32, w, 14);
     [_tapCard addSubview:hint];
 
     _tapPos = [self label:[NSString stringWithFormat:@"(%.0f, %.0f)", _tapPoint.x, _tapPoint.y]
@@ -7530,13 +7949,13 @@ completionHandler:^(BOOL ok) {
     /* 标题和副标题都水平居中，跟「点击位置」那块保持同一套对齐 */
     t = [self label:@"搜索区域" size:16 color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(20, 11, w - 40, 22);
+    t.frame = CGRectMake(0, 8, w, 22);
     [card addSubview:t];
 
     hint = [self label:@"点方向键微调，拖标题可移窗、双指可缩放"
                  size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
-    hint.frame = CGRectMake(20, 35, w - 40, 14);
+    hint.frame = CGRectMake(0, 32, w, 14);
     [card addSubview:hint];
 
     [self enableDragResize:card stripHeight:54.0];
