@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.1.5";
+static NSString * const kACVersion     = @"1.1.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -81,6 +81,7 @@ static NSMutableArray *gScript         = nil;  // 顶层动作列表
 static NSMutableArray *gEditTarget     = nil;  // 下一次「+动作」加到哪里，nil 表示主流程
 static NSString       *gEditTargetName = nil;  // 目标的可读名字，用于提示
 static __weak id       gUI             = nil;  // ACManager，用于回写界面文字
+static __weak UIView  *gMusicCard      = nil;  // 音乐小窗的卡片，关它时顺手停播
 
 #pragma mark - 基础工具
 
@@ -1531,6 +1532,21 @@ static __weak UILabel *gRewardDbg = nil;
 }
 @end
 
+/* 一首放完自动跳下一首：AVAudioPlayer 的 delegate 回调，用 block 转出去。
+   注意 AVAudioPlayer 的 delegate 是弱引用，所以这里要留一个强引用全局变量 */
+@interface ACMusicDone : NSObject
+@property (nonatomic, copy) void (^onDone)(void);
+@end
+
+@implementation ACMusicDone
+- (void)audioPlayerDidFinishPlaying:(id)player successfully:(BOOL)flag
+{
+    if (self.onDone) self.onDone();
+}
+@end
+
+static ACMusicDone *gMusicDone = nil;
+
 #pragma mark - 主控制器
 
 /* AVAudioPlayer 是运行时 dlopen 来的，这里只声明用到的那几个方法 */
@@ -1543,6 +1559,7 @@ static __weak UILabel *gRewardDbg = nil;
 - (void)setVolume:(float)v;
 - (void)pause;
 - (BOOL)isPlaying;
+- (void)setDelegate:(id)d;
 @end
 
 
@@ -1622,6 +1639,7 @@ static __weak UILabel *gRewardDbg = nil;
 - (void)musicFetchURLFor:(NSInteger)i;
 - (void)musicStartData:(NSData *)data at:(NSInteger)i;
 - (void)musicSkip:(NSInteger)i;
+- (void)musicAdvance;
 - (void)musicToggle;
 - (void)musicPrev;
 - (void)musicNext;
@@ -3015,6 +3033,25 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_panelHeader addSubview:close];
     }
 
+    /* 音乐播放器入口：就在右上角 ✕ 的左边，底子跟它一样 */
+    {
+        UIView *ring2 = [[UIView alloc] initWithFrame:CGRectMake(w - 44 - 34, 14, 30, 30)];
+        ring2.tag = 9105;
+        ring2.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+        ring2.layer.cornerRadius = 15;
+        ring2.userInteractionEnabled = NO;
+        [_panelHeader addSubview:ring2];
+
+        UIButton *mus = [UIButton buttonWithType:UIButtonTypeSystem];
+        [mus setTitle:@"♫" forState:UIControlStateNormal];
+        [mus setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.70] forState:UIControlStateNormal];
+        mus.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        mus.tag = 9106;
+        mus.frame = CGRectMake(w - 44 - 34, 14, 30, 30);
+        [mus addTarget:self action:@selector(onMusicPlayer) forControlEvents:UIControlEventTouchUpInside];
+        [_panelHeader addSubview:mus];
+    }
+
     _scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 61, w, h - 61 - 90)];
     _scroll.showsVerticalScrollIndicator = NO;
     _scroll.alwaysBounceVertical = YES;
@@ -3274,10 +3311,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UIView *v1 = [_panelHeader viewWithTag:9101];
         UIView *v3 = [_panelHeader viewWithTag:9103];
         UIView *v4 = [_panelHeader viewWithTag:9104];
+        UIView *v5 = [_panelHeader viewWithTag:9105];
+        UIView *v6 = [_panelHeader viewWithTag:9106];
 
         v1.frame = CGRectMake(0, 17, w, 24);
         v3.frame = CGRectMake(w - 44, 14, 30, 30);
         v4.frame = CGRectMake(w - 44, 14, 30, 30);
+        v5.frame = CGRectMake(w - 44 - 34, 14, 30, 30);
+        v6.frame = CGRectMake(w - 44 - 34, 14, 30, 30);
     }
 }
 
@@ -6476,6 +6517,8 @@ static BOOL ACLoadConfigFile(NSString *path)
         NSArray *pair = _sheetStack[(NSUInteger)i];
 
         if (pair.count == 2) {
+            /* 右上角 ✕、点空白、返回上级，任何一条路关掉音乐窗都要停播 */
+            if (pair[1] == gMusicCard) [self musicStop];
             [pair[0] removeFromSuperview];
             [pair[1] removeFromSuperview];
         }
@@ -6964,13 +7007,6 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                     sub:@"不跳 Safari / App Store"
                      on:gBlockBrowserJump rowTag:401];
 
-    /* 音乐播放器：热歌榜 + 搜歌，点开是一个独立小窗 */
-    y = [self subSheetRow:card y:y + 4 width:w
-                    title:@"音乐播放器"
-                      sub:@"热门榜单 · 搜歌即放"
-                    color:[ACPurple() colorWithAlphaComponent:0.24]
-                    block:^{ [self onMusicPlayer]; }];
-
     y = [self subSheetRow:card y:y + 4 width:w
                     title:@"关闭" sub:nil
                     color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
@@ -7177,6 +7213,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self subSheetCard:@"音乐播放器" height:392];
     cw = w - 24;
+    gMusicCard = card;          /* closeSheetsFrom: 认它，关这层就停播 */
 
     now = [self label:@"正在加载热歌榜…" size:10.5
                 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
@@ -7440,11 +7477,23 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         return;
     }
 
+    if (!gMusicDone) gMusicDone = [[ACMusicDone alloc] init];
+
+    /* 放完自动接着下一首；弱引用自己，避免循环持有 */
+    {
+        __weak ACManager *ws = self;
+
+        gMusicDone.onDone = ^{
+            dispatch_async(dispatch_get_main_queue(), ^{ [ws musicAdvance]; });
+        };
+    }
+
     @try {
         [gMusicPlayer stop];
         gMusicPlayer = p;
         [p setNumberOfLoops:0];
         [p setVolume:0.9];
+        [p setDelegate:gMusicDone];
         [p play];
     } @catch (NSException *ex) {
         [self updateMusicNow:@"播放失败"];
@@ -7510,10 +7559,25 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
 - (void)musicStop
 {
-    @try { [gMusicPlayer stop]; } @catch (NSException *e) { }
+    if (gMusicDone) gMusicDone.onDone = nil;   /* 断开回调，停就是真停 */
+
+    @try {
+        [(id<ACVolPlayerProto>)gMusicPlayer setDelegate:nil];
+        [gMusicPlayer stop];
+    } @catch (NSException *e) { }
 
     gMusicPlayer = nil;
     gMusicIndex = -1;
+    gMusicCard = nil;
+}
+
+/* 一首放完自动切下一首（到末尾就回到第一首） */
+- (void)musicAdvance
+{
+    NSInteger n = (NSInteger)gMusicTracks.count;
+
+    if (!n || gMusicIndex < 0) return;
+    [self playMusicAt:(gMusicIndex + 1) % n];
 }
 
 - (void)onMusicClose
@@ -7558,6 +7622,10 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.1.6", @"d": @"2026-12-12",
+          @"log": @"音乐播放器入口挪到主面板右上角 ✕ 的左边\n"
+                  @"关闭音乐窗口（含右上角 ✕）会立刻停播\n"
+                  @"一首放完自动切下一首，最后一首放完回到第一首"},
         @{@"v": @"1.1.5", @"d": @"2026-12-12",
           @"log": @"修复编译报错：滑动注入函数在上次改动里被误删，补回"},
         @{@"v": @"1.1.4", @"d": @"2026-12-11",
