@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.0";
+static NSString * const kACVersion     = @"1.6.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2805,7 +2805,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.11].CGColor;
 
     g = [CAGradientLayer layer];
-    g.name = @"acGlass";
+
     g.frame = v.bounds;
     g.cornerRadius = r;
     g.masksToBounds = YES;
@@ -2815,7 +2815,6 @@ static void ACGlassify(UIView *v, CGFloat r)
     g.locations = @[@0.0, @0.40, @1.0];
     g.startPoint = CGPointMake(0.5, 0.0);
     g.endPoint = CGPointMake(0.5, 1.0);
-    g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     [v.layer insertSublayer:g atIndex:0];
 }
 
