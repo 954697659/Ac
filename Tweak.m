@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.5.3";
+static NSString * const kACVersion     = @"1.5.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -4104,7 +4104,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     /* 顶栏：左 齿轮/分享/音乐（白字青底），右 运行/添加/收起（青描边青字），图标走 SF Symbol */
     {
         CGFloat bd = 24.0, gap = 7.0, by = 4.0, gi = 15.0;
-        NSArray *lsym = @[@"gearshape", @"square.and.arrow.up", @"music.note"];
+        NSArray *lsym = @[@"gearshape.fill", @"square.and.arrow.up", @"music.note"];
         NSArray *lfb  = @[@"\u2699", @"\u21E7", @"\u266B"];
         SEL ls[3] = { @selector(onSettings), @selector(onFunctions), @selector(onMusicPlayer) };
         NSArray *rsym = @[@"play.fill", @"plus", @"minus"];
@@ -4116,7 +4116,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             UIButton *b = [self roundButton:lfb[(NSUInteger)k]
                                       color:[UIColor colorWithWhite:1.0 alpha:0.97]
                                      action:ls[k]];
-            UIImage *ic = ACSymW(lsym[(NSUInteger)k], 15.5, UIImageSymbolWeightLight);
+            UIImage *ic = ACSymW(lsym[(NSUInteger)k], 15.5, UIImageSymbolWeightSemibold);
 
             b.frame = CGRectMake(14.0 + k * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
@@ -4142,7 +4142,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             UIButton *b = [self roundButton:rfb[(NSUInteger)k]
                                       color:ACCyan()
                                      action:rs[k]];
-            UIImage *ic = ACSymW(rsym[(NSUInteger)k], 15.5, UIImageSymbolWeightLight);
+            UIImage *ic = ACSymW(rsym[(NSUInteger)k], 15.5, UIImageSymbolWeightSemibold);
 
             b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
