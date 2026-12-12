@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.1";
+static NSString * const kACVersion     = @"1.4.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7606,8 +7606,12 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         dr.frame = f;
         sc.alpha = 0.0;
     } completion:^(BOOL done) {
+        UIView *host = dr.superview;
+
         [dr removeFromSuperview];
         [sc removeFromSuperview];
+        /* 卡片恢复成不裁，阴影才露得出来 */
+        if (host) host.layer.masksToBounds = NO;
     }];
 }
 
@@ -7685,6 +7689,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
         [scrim addGestureRecognizer:tp];
     }
+    /* 关键：卡片自己不裁的话，这层遮罩的方形四角会盖到卡片圆角外面，
+       等于在圆角处压出四个灰角。开抽屉期间把卡片裁成圆角，四角就干净了 */
+    card.layer.masksToBounds = YES;
     [card addSubview:scrim];
     gQQScrim = scrim;
 
@@ -8235,7 +8242,8 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
                     }
                 }
             }
-            if (!mid.length || !nm.length) continue;
+            if (!nm.length) continue;
+        if (!mid.length) mid = nm;
 
             [out addObject:@{@"id": mid, @"name": nm,
                              @"artist": names.count ? [names componentsJoinedByString:@"/"] : @"未知歌手",
@@ -8534,6 +8542,71 @@ static NSArray *ACQQSongArray(NSDictionary *j)
     return nil;
 }
 
+/* 兜底：结构不认识就把整棵树翻一遍，找最像歌曲列表的那一队
+   打分靠这些字段，只有歌曲才有 interval / album / file，歌手数组不会误判 */
+static NSInteger ACQQSongScore(NSDictionary *o)
+{
+    NSInteger sc = 0;
+
+    if ([o[@"mid"] isKindOfClass:[NSString class]] || [o[@"songmid"] isKindOfClass:[NSString class]]) sc++;
+    if ([o[@"name"] isKindOfClass:[NSString class]] || [o[@"title"] isKindOfClass:[NSString class]] ||
+        [o[@"songname"] isKindOfClass:[NSString class]]) sc++;
+    if ([o[@"interval"] isKindOfClass:[NSNumber class]] || [o[@"songid"] isKindOfClass:[NSNumber class]]) sc++;
+    if ([o[@"album"] isKindOfClass:[NSDictionary class]] || [o[@"albumname"] isKindOfClass:[NSString class]]) sc++;
+    if ([o[@"singer"] isKindOfClass:[NSArray class]] || [o[@"singer"] isKindOfClass:[NSString class]]) sc++;
+    if ([o[@"file"] isKindOfClass:[NSDictionary class]]) sc++;
+    return sc;
+}
+
+static NSArray *ACQQDeepSongs(id node, NSInteger depth, NSInteger *best)
+{
+    if (depth > 7 || !node) return nil;
+
+    if ([node isKindOfClass:[NSArray class]]) {
+        NSArray *arr = node;
+        id first = [arr firstObject];
+
+        if ([first isKindOfClass:[NSDictionary class]] && arr.count) {
+            NSInteger sc = ACQQSongScore(first);
+
+            if (sc >= 3 && sc > *best) {
+                *best = sc;
+                return arr;
+            }
+        }
+        {
+            NSArray *cur = nil;
+
+            for (id x in arr) {
+                NSArray *r = ACQQDeepSongs(x, depth + 1, best);
+
+                if (r) cur = r;
+            }
+            return cur;
+        }
+    }
+
+    if ([node isKindOfClass:[NSDictionary class]]) {
+        NSArray *cur = nil;
+
+        for (id k in [(NSDictionary *)node allKeys]) {
+            NSArray *r = ACQQDeepSongs([(NSDictionary *)node objectForKey:k], depth + 1, best);
+
+            if (r) cur = r;
+        }
+        return cur;
+    }
+    return nil;
+}
+
+static NSArray *ACQQSongsAnywhere(NSDictionary *j)
+{
+    NSInteger best = 0;
+    NSArray *r = ACQQDeepSongs(j, 0, &best);
+
+    return r.count ? r : nil;
+}
+
 /* 歌曲数组 → 我们自己的行（id 用 mid） */
 static NSMutableArray *ACQQSongRows(NSArray *songs)
 {
@@ -8547,6 +8620,12 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
         mid = [o[@"mid"] isKindOfClass:[NSString class]] ? o[@"mid"] : nil;
         if (!mid.length) mid = [o[@"songmid"] isKindOfClass:[NSString class]] ? o[@"songmid"] : nil;
+        if (!mid.length && [o[@"songid"] isKindOfClass:[NSNumber class]]) {
+            mid = [NSString stringWithFormat:@"%@", o[@"songid"]];
+        }
+        if (!mid.length && [o[@"strMediaMid"] isKindOfClass:[NSString class]]) {
+            mid = o[@"strMediaMid"];
+        }
 
         nm = [o[@"name"] isKindOfClass:[NSString class]] ? o[@"name"] : nil;
         if (!nm.length) nm = [o[@"title"] isKindOfClass:[NSString class]] ? o[@"title"] : nil;
@@ -8876,6 +8955,8 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         NSDictionary *j = ACJSONDict(d);
         NSMutableArray *rows = ACQQSongRows(ACQQSongArray(j));
 
+        if (!rows.count) rows = ACQQSongRows(ACQQSongsAnywhere(j));
+
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!rows.count) {
                 /* 记诊断：优先看 req_1.code，顶层的 code 永远是 0，看不出问题 */
@@ -8895,6 +8976,12 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                                  (long)[code integerValue],
                                  ([data isKindOfClass:[NSDictionary class]] ? @"有" : @"无"),
                                  (long)gQQCookieCount];
+                    if ([data isKindOfClass:[NSDictionary class]]) {
+                        NSString *ks = [[(NSDictionary *)data allKeys] componentsJoinedByString:@","];
+
+                        if (ks.length > 28) ks = [ks substringToIndex:28];
+                        gQQFavWhy = [gQQFavWhy stringByAppendingFormat:@" · 键:%@", ks];
+                    }
                 } else if (e) {
                     gQQFavWhy = [NSString stringWithFormat:@"网络没通 · 凭证%ld项", (long)gQQCookieCount];
                 } else {
@@ -9690,6 +9777,13 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.3", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」这次接口是真回数据了（code 0、data 有），是解析没认出来\n"
+                  @"加了一层兜底：固定路径找不到，就把整棵树翻一遍，按字段打分找出真正那一队歌曲；mid 缺了也不整条丢\n"
+                  @"提示里多打印 data 的键名，万一还不行一眼能看出结构"},
+        @{@"v": @"1.4.2", @"d": @"2026-12-12",
+          @"log": @"抽屉四角的灰块：卡片本身没裁圆角，遮罩那一层的方形四角盖到了圆角外面，双重压暗就发灰\n"
+                  @"现在开抽屉期间把卡片临时裁成圆角，关掉再放开（阴影照旧）"},
         @{@"v": @"1.4.1", @"d": @"2026-12-12",
           @"log": @"「我喜欢」多备一条同接口的写法（onlysonglist 0/1 各试），共四条路\n"
                   @"失败提示改成能定位的格式：接口 code / 数据有无 / 凭证读到几项"},
