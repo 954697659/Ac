@@ -18,49 +18,74 @@
 #endif
 extern int ptrace(int _request, int _pid, void *_addr, int _data);
 
-/* 手动触点优先：只记"最近一次真实触摸时间"，没有计数器，不会卡死 */
+/* 手动触点优先：只记最近一次真实触摸时间，用观察手势实现，绝不拦截事件 */
 static volatile CFAbsoluteTime gUserTouchStamp = 0.0;
-static IMP gAppSendEventImp = NULL;
+
+static void ACNoteUserTouch(void)
+{
+    gUserTouchStamp = CFAbsoluteTimeGetCurrent();
+}
 
 static BOOL ACUserBusy(void)
 {
-    if (!gAppSendEventImp) return NO;
     if (gUserTouchStamp <= 0.0) return NO;
     return (CFAbsoluteTimeGetCurrent() - gUserTouchStamp < 0.16);
 }
 
-static void ACAppSendEvent(id obj, SEL cmd, UIEvent *ev)
-{
-    @try {
-        NSSet *ts = [ev allTouches];
+@interface ACTouchWatch : UIGestureRecognizer
+@end
 
-        if ([ts isKindOfClass:[NSSet class]] && ts.count > 0) {
-            for (UITouch *t in ts) {
-                if (![t isKindOfClass:[UITouch class]]) continue;
-                gUserTouchStamp = CFAbsoluteTimeGetCurrent();
+@implementation ACTouchWatch
+- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event
+{
+    [super touchesBegan:touches withEvent:event];
+    ACNoteUserTouch();
+}
+- (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event
+{
+    [super touchesMoved:touches withEvent:event];
+    ACNoteUserTouch();
+}
+- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event
+{
+    [super touchesEnded:touches withEvent:event];
+    ACNoteUserTouch();
+}
+- (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event
+{
+    [super touchesCancelled:touches withEvent:event];
+    ACNoteUserTouch();
+}
+@end
+
+static void ACAttachTouchWatchAll(void)
+{
+    UIApplication *app = [UIApplication sharedApplication];
+
+    for (UIWindow *w in app.windows) {
+        BOOL has = NO;
+
+        if (!w) continue;
+        if (w.windowLevel >= 1999.0) continue;
+
+        for (UIGestureRecognizer *g in w.gestureRecognizers) {
+            if ([g isKindOfClass:[ACTouchWatch class]]) {
+                has = YES;
                 break;
             }
         }
-    } @catch (NSException *e) { }
+        if (has) continue;
 
-    if (gAppSendEventImp) ((void (*)(id, SEL, UIEvent *))gAppSendEventImp)(obj, cmd, ev);
-}
+        @try {
+            ACTouchWatch *g = [[ACTouchWatch alloc] initWithTarget:nil action:NULL];
 
-static void ACInstallTouchWatch(void)
-{
-    Method m;
-
-    if (gAppSendEventImp) return;
-
-    @try {
-        m = class_getInstanceMethod([UIApplication class], sel_registerName("sendEvent:"));
-        if (!m) return;
-        gAppSendEventImp = method_setImplementation(m, (IMP)ACAppSendEvent);
-    } @catch (NSException *e) {
-        gAppSendEventImp = NULL;
+            g.cancelsTouchesInView = NO;
+            g.delaysTouchesBegan = NO;
+            g.delaysTouchesEnded = NO;
+            [w addGestureRecognizer:g];
+        } @catch (NSException *e) { }
     }
 }
-
 
 /* 只用到 AVAudioPlayer 的两个读数接口，动态创建的对象按协议取用，避免直接 import */
 @protocol ACMusicPlayable <NSObject>
@@ -194,7 +219,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.3";
+static NSString * const kACVersion     = @"1.3.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -294,7 +319,20 @@ static BOOL ACHasGesture(UIView *v)
     return NO;
 }
 
-static void ACSendTapEventsAsync(UIWindow *win, CGPoint p, void (^done)(BOOL ok))
+static void ACDispatchEvent(UIEvent *ev, UIWindow *win)
+{
+    UIApplication *app = [UIApplication sharedApplication];
+
+    if (app) {
+        @try {
+            [app sendEvent:ev];
+            return;
+        } @catch (NSException *e) { }
+    }
+    if (win) @try { [win sendEvent:ev]; } @catch (NSException *e) { }
+}
+
+static void ACSendTapEventsAsync(UIWindow *win, UIView *hit, CGPoint p, void (^done)(BOOL ok))
 {
     UITouch *t;
     UIEvent *ev;
@@ -311,7 +349,7 @@ static void ACSendTapEventsAsync(UIWindow *win, CGPoint p, void (^done)(BOOL ok)
     loc = [NSValue valueWithCGPoint:p];
     t = [[UITouch alloc] init];
     ACSetKey(t, @"window", win);
-    ACSetKey(t, @"view", win);
+    ACSetKey(t, @"view", (hit ? hit : win));
     ACSetKey(t, @"locationInWindow", loc);
     ACSetKey(t, @"previousLocationInWindow", loc);
     ACSetKey(t, @"tapCount", @(1));
@@ -324,13 +362,13 @@ static void ACSendTapEventsAsync(UIWindow *win, CGPoint p, void (^done)(BOOL ok)
     ACSetKey(ev, @"_touches", set);
     ACSetKey(ev, @"hitTestWindow", win);
 
-    @try { [win sendEvent:ev]; } @catch (NSException *e) { done(NO); return; }
+    @try { ACDispatchEvent(ev, win); } @catch (NSException *e) { done(NO); return; }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
         ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
         ACSetKey(t, @"phase", @(UITouchPhaseEnded));
-        @try { [win sendEvent:ev]; } @catch (NSException *e) { done(NO); return; }
+        @try { ACDispatchEvent(ev, win); } @catch (NSException *e) { done(NO); return; }
         done(YES);
     });
 }
@@ -827,7 +865,7 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
     }
 
     if (ACHasGesture(hit)) {
-        ACSendTapEventsAsync(win, p, ^(BOOL ok) {
+        ACSendTapEventsAsync(win, hit, p, ^(BOOL ok) {
             if (ok) done();
             else ACInjectTouchDownUp(win, hit, p, hold, done);
         });
@@ -1828,7 +1866,6 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)onLyrics;
 - (void)lyricTick;
 - (void)lyricsShowWithLines:(NSArray *)lines;
-- (void)lyricFill:(UILabel *)l p:(double)p;
 - (void)lyricListBuild;
 - (void)lyricListMark:(NSInteger)idx;
 - (void)lyricListMode:(BOOL)on;
@@ -7112,8 +7149,6 @@ static NSMutableArray *gLyricListLabels = nil;
 static NSInteger gLyricListHi = -99;
 static __weak UILabel *gLyricA = nil;
 static __weak UILabel *gLyricB = nil;
-static __weak UILabel *gLyricA2 = nil;
-static __weak UILabel *gLyricB2 = nil;
 static NSInteger gLyricPair = -99;
 static BOOL gLyricOn = NO;
 
@@ -7252,23 +7287,26 @@ static UIColor *ACLyricTint(void)
     return cols[i];
 }
 
-static NSAttributedString *ACNeonText(NSString *s, UIFont *f, UIColor *fill,
-                                     NSTextAlignment align, CGFloat stroke, UIColor *neon)
+static NSAttributedString *ACKaraokeText(NSString *s, UIFont *f, UIColor *fill, UIColor *hl,
+                                         NSTextAlignment align, NSLineBreakMode brk,
+                                         CGFloat stroke, UIColor *neon, double prog)
 {
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
     NSMutableDictionary *a = [NSMutableDictionary dictionary];
+    NSMutableAttributedString *m;
+    NSShadow *sh;
+    NSUInteger n, k;
 
     if (![s isKindOfClass:[NSString class]]) s = @"";
     if (!f) f = [UIFont systemFontOfSize:13.0];
     if (!fill) fill = [UIColor whiteColor];
     if (!neon) neon = ACLyricTint();
-
-    NSShadow *sh = [[NSShadow alloc] init];
+    if (!hl) hl = neon;
 
     ps.alignment = align;
-    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    ps.lineBreakMode = brk;
 
-    /* 深色投影：白底上也能看清，深底上不显眼 */
+    sh = [[NSShadow alloc] init];
     sh.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.55];
     sh.shadowBlurRadius = 1.4;
     sh.shadowOffset = CGSizeMake(0, 0.3);
@@ -7280,7 +7318,17 @@ static NSAttributedString *ACNeonText(NSString *s, UIFont *f, UIColor *fill,
     a[NSParagraphStyleAttributeName] = ps;
     a[NSShadowAttributeName] = sh;
 
-    return [[NSAttributedString alloc] initWithString:s attributes:a];
+    m = [[NSMutableAttributedString alloc] initWithString:s attributes:a];
+
+    n = s.length;
+    if (prog <= 0.0) k = 0;
+    else if (prog >= 1.0) k = n;
+    else k = (NSUInteger)(prog * (double)n);
+
+    if (k > n) k = n;
+    if (k > 0) [m addAttribute:NSForegroundColorAttributeName value:hl range:NSMakeRange(0, k)];
+
+    return m;
 }
 
 static void ACMusicFillRows(UIScrollView *host, id target, SEL action)
@@ -11722,8 +11770,6 @@ static UIImage *ACNELogoImage(void)
     gLyricVisible = NO;
     gLyricPair = -99;
     gLyricFading = NO;
-    gLyricA2 = nil;
-    gLyricB2 = nil;
     gLyricB = nil;
 
     [gLyricTimer invalidate];
@@ -11876,8 +11922,6 @@ static UIImage *ACNELogoImage(void)
     gLyricLines = nil;
     gLyricPair = -99;
     gLyricFading = NO;
-    gLyricA2 = nil;
-    gLyricB2 = nil;
     gLyricB = nil;
 
     [gLyricTimer invalidate];
@@ -11910,32 +11954,12 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     return r;
 }
 
-- (void)lyricFill:(UILabel *)l p:(double)p
-{
-    CALayer *mk;
-    CGFloat w;
-
-    if (!l) return;
-    mk = l.layer.mask;
-    if (!mk) return;
-
-    if (p < 0.0) p = 0.0;
-    if (p > 1.0) p = 1.0;
-    w = l.bounds.size.width * p;
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    mk.frame = CGRectMake(0, 0, w, l.bounds.size.height);
-    [CATransaction commit];
-}
-
 - (void)lyricsShowWithLines:(NSArray *)lines
 {
     UIView *root = self.window.rootViewController.view;
     UIView *box;
-    UILabel *la, *lb, *fa2, *fb2;
-    CALayer *m1, *m2;
-    CGFloat cw, y, half;
+    UILabel *la, *lb;
+    CGFloat cw, y;
 
     if (!root || !lines.count) return;
 
@@ -11943,7 +11967,6 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 
     cw = root.bounds.size.width - 32.0;
     y = root.bounds.size.height * 0.9 - 11.0;
-    half = cw / 2.0;
 
     gLyricLines = lines;
     gLyricHi = -2;
@@ -11966,11 +11989,11 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     [root bringSubviewToFront:box];
     gLyricBar = box;
 
-    la = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, half, 22.0)];
+    la = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, cw / 2.0 - 3.0, 22.0)];
     la.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
     la.font = [UIFont boldSystemFontOfSize:13.0];
-    la.textAlignment = NSTextAlignmentLeft;
-    la.lineBreakMode = NSLineBreakByTruncatingTail;
+    la.textAlignment = NSTextAlignmentRight;
+    la.lineBreakMode = NSLineBreakByTruncatingHead;
     la.numberOfLines = 1;
     la.backgroundColor = [UIColor clearColor];
     la.userInteractionEnabled = NO;
@@ -11982,11 +12005,11 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     [box addSubview:la];
     gLyricA = la;
 
-    lb = [[UILabel alloc] initWithFrame:CGRectMake(cw - half, 0, half, 22.0)];
+    lb = [[UILabel alloc] initWithFrame:CGRectMake(cw / 2.0 + 3.0, 0, cw / 2.0 - 3.0, 22.0)];
     lb.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
     lb.font = [UIFont boldSystemFontOfSize:13.0];
-    lb.textAlignment = NSTextAlignmentRight;
-    lb.lineBreakMode = NSLineBreakByTruncatingHead;
+    lb.textAlignment = NSTextAlignmentLeft;
+    lb.lineBreakMode = NSLineBreakByTruncatingTail;
     lb.numberOfLines = 1;
     lb.backgroundColor = [UIColor clearColor];
     lb.userInteractionEnabled = NO;
@@ -11997,34 +12020,6 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     lb.layer.masksToBounds = NO;
     [box addSubview:lb];
     gLyricB = lb;
-
-    fa2 = [[UILabel alloc] initWithFrame:la.frame];
-    fa2.font = la.font;
-    fa2.textAlignment = NSTextAlignmentLeft;
-    fa2.lineBreakMode = NSLineBreakByTruncatingTail;
-    fa2.numberOfLines = 1;
-    fa2.backgroundColor = [UIColor clearColor];
-    fa2.userInteractionEnabled = NO;
-    m1 = [CALayer layer];
-    m1.backgroundColor = [UIColor blackColor].CGColor;
-    m1.frame = CGRectMake(0, 0, 0, 22.0);
-    fa2.layer.mask = m1;
-    [box addSubview:fa2];
-    gLyricA2 = fa2;
-
-    fb2 = [[UILabel alloc] initWithFrame:lb.frame];
-    fb2.font = lb.font;
-    fb2.textAlignment = NSTextAlignmentRight;
-    fb2.lineBreakMode = NSLineBreakByTruncatingHead;
-    fb2.numberOfLines = 1;
-    fb2.backgroundColor = [UIColor clearColor];
-    fb2.userInteractionEnabled = NO;
-    m2 = [CALayer layer];
-    m2.backgroundColor = [UIColor blackColor].CGColor;
-    m2.frame = CGRectMake(0, 0, 0, 22.0);
-    fb2.layer.mask = m2;
-    [box addSubview:fb2];
-    gLyricB2 = fb2;
 
     [gLyricTimer invalidate];
     gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.09
@@ -12041,10 +12036,11 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     double cur = 0.0, pa = 0.0, pb = 0.0;
     NSInteger i, n, idx = -1, pair;
     UIView *box = gLyricBar;
-    UILabel *la = gLyricA, *lb = gLyricB, *fa2 = gLyricA2, *fb2 = gLyricB2;
-    CGFloat cw, h, y, half;
+    UILabel *la = gLyricA, *lb = gLyricB;
+    CGFloat cw, h, y;
     NSString *sa, *sb;
     UIFont *ft;
+    UIColor *tint;
 
     if (!gLyricOn) {
         [gLyricTimer invalidate];
@@ -12070,7 +12066,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     [self lyricListMark:idx];
 
     if (!box || !gLyricVisible) return;
-    if (!la || !lb || !fa2 || !fb2) return;
+    if (!la || !lb) return;
 
     {
         UIView *rt = box.superview;
@@ -12085,7 +12081,6 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
                 fabs(box.frame.size.width - nw) > 0.5 ||
                 fabs(box.frame.origin.x - 16.0) > 0.5) {
                 box.frame = CGRectMake(16.0, ny, nw, 22.0);
-                gLyricPair = -99;
             }
         }
     }
@@ -12095,69 +12090,44 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
     cw = box.bounds.size.width;
-    half = cw / 2.0;
     ft = [UIFont boldSystemFontOfSize:13.0];
+    tint = ACLyricTint();
 
-    la.frame = CGRectMake(0, y, half, 20.0);
-    lb.frame = CGRectMake(cw - half, y, half, 20.0);
-    fa2.frame = la.frame;
-    fb2.frame = lb.frame;
+    la.frame = CGRectMake(0, y, cw / 2.0 - 3.0, 20.0);
+    lb.frame = CGRectMake(cw / 2.0 + 3.0, y, cw / 2.0 - 3.0, 20.0);
 
     sa = ((pair < n) ? gLyricLines[pair][@"s"] : @"");
     sb = ((pair + 1 < n) ? gLyricLines[pair + 1][@"s"] : @"");
 
-    if (pair != gLyricPair && !gLyricFading) {
-        UIColor *tint = ACLyricTint();
-        NSAttributedString *ta = ACNeonText(sa, ft, [UIColor whiteColor], NSTextAlignmentLeft, -1.4, tint);
-        NSAttributedString *tb = ACNeonText(sb, ft, [UIColor whiteColor], NSTextAlignmentRight, -1.4, tint);
-        NSAttributedString *ta2 = ACNeonText(sa, ft, tint, NSTextAlignmentLeft, -1.4, tint);
-        NSAttributedString *tb2 = ACNeonText(sb, ft, tint, NSTextAlignmentRight, -1.4, tint);
-        BOOL first = (gLyricPair == -99);
-
-        gLyricPair = pair;
-        la.layer.shadowColor = tint.CGColor;
-        lb.layer.shadowColor = tint.CGColor;
-
-        if (first) {
-            la.alpha = 1.0;
-            lb.alpha = 1.0;
-            fa2.alpha = 1.0;
-            fb2.alpha = 1.0;
-            la.attributedText = ta;
-            lb.attributedText = tb;
-            fa2.attributedText = ta2;
-            fb2.attributedText = tb2;
-        } else {
-            gLyricFading = YES;
-            [UIView animateWithDuration:0.12 delay:0.0
-                                options:UIViewAnimationOptionCurveEaseIn
-                             animations:^{
-                la.alpha = 0.0;
-                lb.alpha = 0.0;
-                fa2.alpha = 0.0;
-                fb2.alpha = 0.0;
-            } completion:^(BOOL ok) {
-                la.attributedText = ta;
-                lb.attributedText = tb;
-                fa2.attributedText = ta2;
-                fb2.attributedText = tb2;
-                [UIView animateWithDuration:0.22 delay:0.0
-                                    options:UIViewAnimationOptionCurveEaseOut
-                                 animations:^{
-                    la.alpha = 1.0;
-                    lb.alpha = 1.0;
-                    fa2.alpha = 1.0;
-                    fb2.alpha = 1.0;
-                } completion:^(BOOL ok2) { gLyricFading = NO; }];
-            }];
-        }
-    }
-
     pa = ACLyricProg(gLyricLines, pair, cur);
     pb = ACLyricProg(gLyricLines, pair + 1, cur);
 
-    [self lyricFill:fa2 p:pa];
-    [self lyricFill:fb2 p:pb];
+    la.layer.shadowColor = tint.CGColor;
+    lb.layer.shadowColor = tint.CGColor;
+
+    la.attributedText = ACKaraokeText(sa, ft, [UIColor whiteColor], tint,
+                                      NSTextAlignmentRight, NSLineBreakByTruncatingHead,
+                                      -1.4, tint, pa);
+    lb.attributedText = ACKaraokeText(sb, ft, [UIColor whiteColor], tint,
+                                      NSTextAlignmentLeft, NSLineBreakByTruncatingTail,
+                                      -1.4, tint, pb);
+
+    if (pair != gLyricPair) {
+        if (gLyricPair == -99) {
+            la.alpha = 1.0;
+            lb.alpha = 1.0;
+        } else {
+            la.alpha = 0.0;
+            lb.alpha = 0.0;
+            [UIView animateWithDuration:0.22 delay:0.0
+                                options:UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                la.alpha = 1.0;
+                lb.alpha = 1.0;
+            } completion:nil];
+        }
+        gLyricPair = pair;
+    }
 }
 
 - (void)onMusicClose
@@ -14800,6 +14770,7 @@ completionHandler:^(BOOL ok) {
     }
 
     gRunning = YES;
+    ACAttachTouchWatchAll();
     [self updateRunBtn];
     [self setHUD:@"运行中，循环执行"];
 
@@ -15503,7 +15474,6 @@ static void AutoClickerInit(void)
 {
 
     ptrace(PT_DENY_ATTACH, 0, 0, 0);
-    ACInstallTouchWatch();
 
     {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
