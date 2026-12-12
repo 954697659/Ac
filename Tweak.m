@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.5.6";
+static NSString * const kACVersion     = @"1.5.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1883,6 +1883,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin;
 - (NSMutableArray *)qqFavRowsFromLinks:(NSString *)body uin:(NSString *)uin;
+- (void)qqFavAuthTry:(void (^)(BOOL ok))done;
 - (void)qqFavApiStart:(NSString *)uin;
 - (void)qqFavApiPoll:(NSInteger)step uin:(NSString *)uin;
 - (NSMutableArray *)qqFavRowsFromJson:(NSString *)text;
@@ -7906,8 +7907,11 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     gQQFavNotes = nil;
     [self updateMusicNow:@"正在读登录凭证…"];
     [self qqReadLiveCookies:^(BOOL ok) {
-        /* 读到的直接用；读不到就用登录时存下的那份 */
-        [self qqFavStage:1 uin:uin];
+        /* 先走一条带 authst 的正路，成了就直接收工，不开网页窗 */
+        [self qqFavAuthTry:^(BOOL good) {
+            if (good) return;
+            [self qqFavStage:1 uin:uin];
+        }];
     }];
 }
 - (void)onQQCollect
@@ -8998,7 +9002,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         return;
     }
 
-    if (step <= 6) {
+    if (step <= 10) {
         /* 先走接口：网页自己在用同一个域，带上登录 cookie 一次就能拿全 35 首 */
         if (!gQQFavApiSent) {
             gQQFavApiSent = YES;
@@ -9014,20 +9018,38 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 /* 在网页里发一次 fetch 取「我喜欢」全量，结果放 window.__acFav 里等原生来读 */
 - (void)qqFavApiStart:(NSString *)uin
 {
-    NSString *u = [NSString stringWithFormat:
-        @"https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg"
-        @"?ct=20&cid=205360956&userid=%@&reqtype=3&sin=0&ein=99&format=json&_=", uin];
-    NSString *js = [NSString stringWithFormat:
+    /* 不再瞎猜接口：问页面「你自己刚才请求了哪些地址」，拿这些地址重放一遍，
+       顺便把每页条数（ein/num/size/…）改成 100，一次要把 35 首全拿到 */
+    NSString *js =
         @"(function(){"
         @"if(window.__acFav){return 'skip';}"
         @"window.__acFav='';"
-        @"var u='%@'+Date.now();"
-        @"try{fetch(u,{credentials:'include'})"
+        @"var res=[],e,i,n;"
+        @"try{e=performance.getEntriesByType('resource');}catch(x){e=[];}"
+        @"for(i=0;i<e.length;i++){"
+        @"n=e[i].name||'';"
+        @"if(n.indexOf('fcg')>=0||n.indexOf('musicu')>=0||n.indexOf('/fav/')>=0||n.indexOf('like')>=0){res.push(n);}"
+        @"}"
+        @"if(!res.length){"
+        @"res.push('https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg"
+        @"?ct=20&cid=205360956&userid=UINX&reqtype=3&sin=0&ein=100&format=json');"
+        @"}"
+        @"var list=res.slice(0,4),out=[],k=0;"
+        @"function big(u){return u.replace(/([?&](ein|num|song_num|size|count|n|limit)=)\\d+/g,"
+        @"function(a,b,c){return b+'100';});}"
+        @"function step(){"
+        @"if(k>=list.length){window.__acFav='DONE:'+out.join('@@@');return;}"
+        @"var u=big(list[k]);k++;"
+        @"fetch(u,{credentials:'include'})"
         @".then(function(r){return r.text()})"
-        @".then(function(t){window.__acFav='R:'+t})"
-        @"['catch'](function(e){window.__acFav='E:'+e});"
-        @"return 'go';}catch(e){window.__acFav='E:'+e;return 'go';}"
-        @"})()", u];
+        @".then(function(t){out.push('URL '+u+'\\n'+t.substring(0,1500));step();})"
+        @"['catch'](function(x){out.push('ERR '+u);step();});"
+        @"}"
+        @"step();"
+        @"return 'go';"
+        @"})()";
+
+    js = [js stringByReplacingOccurrencesOfString:@"UINX" withString:uin];
 
     [self qqWebEval:js done:^(id r) {}];
 }
@@ -9040,6 +9062,31 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!gQQFavPanel) return;
+
+            if ([v hasPrefix:@"DONE:"]) {
+                NSArray *blocks = [[v substringFromIndex:5] componentsSeparatedByString:@"@@@"];
+                NSString *b;
+
+                for (b in blocks) {
+                    NSMutableArray *rows = [self qqFavRowsFromJson:b];
+
+                    if (rows.count) {
+                        [self qqFavApplyRows:rows];
+                        [self qqFavPanelClose];
+                        return;
+                    }
+                }
+
+                ACQQFavNote(@"页面调的接口都没给歌，下面是它们各自的原文");
+                for (b in blocks) {
+                    NSString *snip = b;
+
+                    if (snip.length > 240) snip = [snip substringToIndex:240];
+                    ACQQFavNote(snip);
+                }
+                [self qqFavDomRead:11 uin:uin];
+                return;
+            }
 
             if (v.length > 2 && ([v hasPrefix:@"R:"] || [v hasPrefix:@"E:"])) {
                 if ([v hasPrefix:@"E:"]) {
@@ -9076,12 +9123,29 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 - (NSMutableArray *)qqFavRowsFromJson:(NSString *)text
 {
     NSMutableArray *rows = [NSMutableArray array];
+    {
+        NSRange a = [text rangeOfString:@"{"];
+        NSRange b = [text rangeOfString:@"}" options:NSBackwardsSearch];
+
+        if (a.location != NSNotFound && b.location != NSNotFound && b.location > a.location) {
+            text = [text substringWithRange:NSMakeRange(a.location, b.location - a.location + 1)];
+        }
+    }
+
     NSData *d = [text dataUsingEncoding:NSUTF8StringEncoding];
     id root = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
 
     if (![root isKindOfClass:[NSDictionary class]]) return rows;
 
-    id data = ((NSDictionary *)root)[@"data"];
+    NSMutableArray *bags = [NSMutableArray array];
+    id r0 = ((NSDictionary *)root)[@"req_0"];
+    id r1 = ((NSDictionary *)root)[@"req_1"];
+
+    if ([((NSDictionary *)root)[@"data"] isKindOfClass:[NSDictionary class]]) [bags addObject:((NSDictionary *)root)[@"data"]];
+    if ([r0 isKindOfClass:[NSDictionary class]] && [r0[@"data"] isKindOfClass:[NSDictionary class]]) [bags addObject:r0[@"data"]];
+    if ([r1 isKindOfClass:[NSDictionary class]] && [r1[@"data"] isKindOfClass:[NSDictionary class]]) [bags addObject:r1[@"data"]];
+
+    id data = bags.count ? bags[0] : nil;
     id list = nil;
 
     if ([data isKindOfClass:[NSDictionary class]]) {
@@ -9089,6 +9153,19 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
         for (k in @[@"songlist", @"songList", @"list", @"song_list"]) {
             if ([data[k] isKindOfClass:[NSArray class]]) { list = data[k]; break; }
+        }
+    }
+
+    if (![list isKindOfClass:[NSArray class]]) {
+        id bg;
+
+        for (bg in bags) {
+            NSString *k;
+
+            for (k in @[@"songlist", @"songList", @"list", @"song_list"]) {
+                if ([bg[k] isKindOfClass:[NSArray class]]) { list = bg[k]; break; }
+            }
+            if ([list isKindOfClass:[NSArray class]]) break;
         }
     }
 
@@ -9391,6 +9468,50 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     [self reloadMusicRows];
     [self updateMusicNow:ACMusicNowText()];
 }
+
+/* 一次性正路：musicu + authst（qm_keyst）。
+   之前六条接口都只带了 cookie，没在 comm 里带 authst，服务器按匿名处理，
+   于是每条都 code 0 但歌 0 首 —— 这是那个「曲 0」最可能的原因 */
+- (void)qqFavAuthTry:(void (^)(BOOL ok))done
+{
+    NSString *uin = ACQQNumUin();
+    NSString *key = ACQQKey();
+    NSString *body;
+
+    if (!uin.length || !key.length) {
+        if (done) done(NO);
+        return;
+    }
+
+    body = [NSString stringWithFormat:
+            @"{\"comm\":{\"ct\":24,\"cv\":0,\"format\":\"json\",\"uin\":\"o%@\",\"authst\":\"%@\",\"tmeAppID\":\"qqmusic\"},"
+            @"\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\",\"method\":\"CgiGetDiss\","
+            @"\"param\":{\"disstid\":\"%@\",\"dirid\":201,\"tag\":0,\"order\":0,"
+            @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":0,\"uin\":\"o%@\"}}}",
+            uin, key, uin, uin];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(@"https://u.y.qq.com/cgi-bin/musicu.fcg", body)
+                                     completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSString *t = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+        NSMutableArray *rows = t.length ? [self qqFavRowsFromJson:t] : nil;
+
+        if (rows.count) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self qqFavApplyRows:rows];
+                if (done) done(YES);
+            });
+            return;
+        }
+        if (t.length) {
+            NSString *snip = t;
+
+            if (snip.length > 200) snip = [snip substringToIndex:200];
+            ACQQFavNote([NSString stringWithFormat:@"正路：%@", snip]);
+        }
+        if (done) done(NO);
+    }] resume];
+}
+
 
 /* 拉「我喜欢」：一段不行就下一段，三段落空才算失败
    1) musicu CgiGetDiss（dirid 201，网页版就是这么拉的）
@@ -10309,6 +10430,14 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.5.8", @"d": @"2026-12-12",
+          @"log": @"补上一条真正的正路：请求里带上 authst（登录密钥）。\n"
+                  @"之前所有接口只带了 cookie、没在请求体里带 authst，服务器就当匿名处理，所以每条都「成功但 0 首」\n"
+                  @"这条成了就直接填列表，不再弹网页窗"},
+        @{@"v": @"1.5.7", @"d": @"2026-12-12",
+          @"log": @"不再猜接口地址：先问网页「你自己请求了哪些地址」，拿它用过的接口重放一遍\n"
+                  @"重放时把每页条数改成 100，一次要把「我喜欢」全拿全\n"
+                  @"拿不到就把这些接口的原文写进诊断卡，好定位到底卡在哪"},
         @{@"v": @"1.5.6", @"d": @"2026-12-12",
           @"log": @"10 首是网页自己截断的（旧门户只给未登录/非客户端 10 首，下面就是「请下载客户端」）\n"
                   @"所以改成先让网页自己发一次接口请求（同域，带你的登录态），一次拿全「我喜欢」\n"
