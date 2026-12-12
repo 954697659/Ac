@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.6";
+static NSString * const kACVersion     = @"1.6.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -4985,13 +4985,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UILabel *arrow;
         CGFloat indent;
         CGFloat cardW;
-        CGFloat cardH = 44;
+        CGFloat cardH = (depth > 0) ? 36.0 : 44.0;
+        CGFloat bs = (depth > 0) ? 18.0 : 22.0;
+        CGFloat tx = (depth > 0) ? 31.0 : 37.0;
+        CGFloat fs = (depth > 0) ? 18.0 : 22.0;
         CGFloat yAfter;
 
         if (![step isKindOfClass:[NSDictionary class]]) continue;
 
         type = step[@"type"];
-        indent = 10 + depth * 18.0;
+        indent = 10 + depth * 22.0;
         cardW = w - indent - 10;
 
         card = [self glassCard:CGRectMake(indent, y, cardW, cardH) radius:12
@@ -5023,24 +5026,26 @@ static BOOL ACSetSystemVolume(CGFloat v)
             objc_setAssociatedObject(card, "delBtn", del, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
-        dot = [self gradBadge:CGRectMake(8, (cardH - 22) / 2.0, 22, 22)
+        dot = [self gradBadge:CGRectMake((depth > 0) ? 6 : 8, (cardH - bs) / 2.0, bs, bs)
                          text:[self badgeForType:type]
                         color:[self colorForType:type]];
         [card addSubview:dot];
 
         {
-            CGFloat headH = 15.0;
-            CGFloat detH = 12.0;
-            CGFloat textW = cardW - ([type isEqualToString:@"find"] ? 132 : 58);
+            CGFloat headH = (depth > 0) ? 13.0 : 15.0;
+            CGFloat detH = (depth > 0) ? 11.0 : 12.0;
+            CGFloat textW = cardW - ([type isEqualToString:@"find"] ? ((depth > 0) ? 118 : 132) : 58);
             CGFloat top = (cardH - (headH + 1.0 + detH)) / 2.0;
 
-            head = [self label:[self headingForStep:step] size:11.5 color:[UIColor whiteColor] bold:YES];
-            head.frame = CGRectMake(37, top, textW, headH);
+            head = [self label:[self headingForStep:step] size:((depth > 0) ? 10.5 : 11.5)
+                         color:[UIColor whiteColor] bold:YES];
+            head.frame = CGRectMake(tx, top, textW, headH);
             head.userInteractionEnabled = NO;
             [card addSubview:head];
 
-            detail = [self label:[self detailForStep:step] size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-            detail.frame = CGRectMake(37, top + headH + 1.0, textW, detH);
+            detail = [self label:[self detailForStep:step] size:((depth > 0) ? 8.5 : 9)
+                           color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+            detail.frame = CGRectMake(tx, top + headH + 1.0, textW, detH);
             detail.userInteractionEnabled = NO;
             [card addSubview:detail];
         }
@@ -5057,12 +5062,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
             arrow.hidden = YES;
 
             fold.tag = 9401;
-            fold.frame = CGRectMake(cardW - 27, (cardH - 22) / 2.0, 22, 22);
+            fold.frame = CGRectMake(cardW - fs - 5, (cardH - fs) / 2.0, fs, fs);
             fold.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-            fold.layer.cornerRadius = 11;
+            fold.layer.cornerRadius = fs / 2.0;
             fold.layer.borderWidth = 0.8;
             fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-            fold.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
+            fold.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9.5 : 11)
+                                                     weight:UIFontWeightBold];
             [fold setTitle:(folded ? @"▸" : @"▾") forState:UIControlStateNormal];
             [fold setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.78]
                        forState:UIControlStateNormal];
@@ -5078,14 +5084,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 UIColor *fc = fOn ? ACGreen() : [UIColor colorWithWhite:1.0 alpha:0.34];
 
                 fo.tag = 9402;
-                fo.frame = CGRectMake(cardW - 87, (cardH - 22) / 2.0, 54, 22);
+                fo.frame = CGRectMake(cardW - fs - 5 - 6 - ((depth > 0) ? 46 : 54),
+                                      (cardH - fs) / 2.0, (depth > 0) ? 46 : 54, fs);
                 fo.backgroundColor = fOn
                     ? [ACGreen() colorWithAlphaComponent:0.16]
                     : [UIColor colorWithWhite:1.0 alpha:0.07];
-                fo.layer.cornerRadius = 11;
+                fo.layer.cornerRadius = fs / 2.0;
                 fo.layer.borderWidth = 0.8;
                 fo.layer.borderColor = [fc colorWithAlphaComponent:(fOn ? 0.62 : 0.28)].CGColor;
-                fo.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightBold];
+                fo.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9 : 10)
+                                                         weight:UIFontWeightBold];
                 [fo setTitle:(fOn ? @"失败 开" : @"失败 关") forState:UIControlStateNormal];
                 [fo setTitleColor:fc forState:UIControlStateNormal];
                 objc_setAssociatedObject(fo, "step", step, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -5174,15 +5182,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
     UIButton *plus;
     CGFloat indent = 10 + depth * 18.0 + 16.0;
     CGFloat rowW = w - indent - 10;
-    CGFloat rowH = 26;
+    CGFloat rowH = 24;
     BOOL targeted = (gEditTarget && (id)gEditTarget == (id)branch);
 
     row = [[UIView alloc] initWithFrame:CGRectMake(indent, y, rowW, rowH)];
     row.backgroundColor = [UIColor clearColor];
     [_holder addSubview:row];
 
-    head = [self label:name size:12.5 color:[UIColor whiteColor] bold:YES];
-    head.frame = CGRectMake(4, (rowH - 16) / 2.0, rowW - 96, 16);
+    head = [self label:name size:11 color:[UIColor whiteColor] bold:YES];
+    head.frame = CGRectMake(4, (rowH - 15) / 2.0, rowW - 96, 15);
     head.userInteractionEnabled = NO;
     [row addSubview:head];
 
@@ -5290,6 +5298,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (![arr isKindOfClass:[NSMutableArray class]]) return;
     if (![idx isKindOfClass:[NSNumber class]]) return;
+
+    {
+        UIView *hit = [card hitTest:[g locationInView:card] withEvent:nil];
+
+        if (hit && [hit isKindOfClass:[UIControl class]]) return;
+    }
 
     if (_openSwipeCard == card) {
         [self closeSwipe];
@@ -5437,7 +5451,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     {
         UIView *hit = [g.view hitTest:[g locationInView:g.view] withEvent:nil];
 
-        if (hit && hit.tag == 9401) return;
+        if (hit && ([hit isKindOfClass:[UIControl class]] || hit.tag == 9401 || hit.tag == 9402)) return;
     }
 
     if (_openSwipeCard == g.view) {
