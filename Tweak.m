@@ -220,7 +220,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.8";
+static NSString * const kACVersion     = @"1.4.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7508,6 +7508,8 @@ static __weak CALayer *gLyricMaskB = nil;
 static CGFloat gLyricAw = 0.0;
 static CGFloat gLyricBw = 0.0;
 static CGFloat gLyricLW = 0.0;
+static NSString *gLyricSa = nil;
+static NSString *gLyricSb = nil;
 static NSInteger gLyricPair = -99;
 static BOOL gLyricOn = NO;
 
@@ -12125,6 +12127,9 @@ static UIImage *ACNELogoImage(void)
 - (void)lyricClearBar
 {
     gLyricLines = nil;
+    gLyricSa = nil;
+    gLyricSb = nil;
+    ACLyricCacheClear();
     gLyricHi = -1;
     gLyricVisible = NO;
     gLyricPair = -99;
@@ -12243,7 +12248,7 @@ static UIImage *ACNELogoImage(void)
     if (gLyricVisible) {
         gLyricHi = -2;
         [gLyricTimer invalidate];
-        gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.3
+        gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.03
                                                        target:self
                                                      selector:@selector(lyricTick)
                                                      userInfo:nil
@@ -12286,6 +12291,9 @@ static UIImage *ACNELogoImage(void)
     gLyricVisible = NO;
     gLyricHi = -1;
     gLyricLines = nil;
+    gLyricSa = nil;
+    gLyricSb = nil;
+    ACLyricCacheClear();
     gLyricPair = -99;
     gLyricFading = NO;
     gLyricB = nil;
@@ -12308,6 +12316,134 @@ static UIImage *ACNELogoImage(void)
 
     [self glowLyricBtns:NO];
     [self syncLyricColorBtn];
+}
+
+static NSMutableDictionary *gLyricCache = nil;
+
+static double ACVocalWeight(NSString *ch)
+{
+    unichar c;
+
+    if (!ch.length) return 1.0;
+    c = [ch characterAtIndex:0];
+
+    /* 空白：换气，留一点时间但不算唱 */
+    if (c == ' ' || c == '\t' || c == 0x00A0 || c == 0x3000) return 0.45;
+
+    /* 中文标点 / 停顿：整句在这里慢下来 */
+    if ((c >= 0x3000 && c <= 0x303F) || (c >= 0xFF01 && c <= 0xFF0F) ||
+        (c >= 0xFF1A && c <= 0xFF20) || (c >= 0xFF3B && c <= 0xFF40) ||
+        (c >= 0xFF5B && c <= 0xFF65)) return 1.65;
+
+    /* 英文标点：短停 */
+    if (c == ',' || c == '.' || c == '!' || c == '?' || c == ';' ||
+        c == ':' || c == '\'' || c == '"' || c == '-' || c == '~') return 0.85;
+
+    /* 汉字：正拍 */
+    if (c >= 0x4E00 && c <= 0x9FFF) return 1.0;
+
+    /* 假名 / 韩文 */
+    if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0xAC00 && c <= 0xD7AF)) return 1.0;
+
+    /* 英文数字：略快 */
+    if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return 0.72;
+
+    return 0.95;
+}
+
+static void ACLyricCacheClear(void)
+{
+    [gLyricCache removeAllObjects];
+}
+
+/* 逐字宽度 + 逐字节拍权重；只算一次，之后每帧查表 */
+static void ACLyricMetrics(NSString *s, UIFont *f, double *sumW, double *sumV)
+{
+    NSArray *ws, *vs;
+    NSString *key;
+    NSUInteger i, n;
+    double sw = 0.0, sv = 0.0;
+
+    if (sumW) *sumW = 0.0;
+    if (sumV) *sumV = 0.0;
+
+    if (![s isKindOfClass:[NSString class]] || !s.length || !f) return;
+
+    if (!gLyricCache) gLyricCache = [NSMutableDictionary dictionary];
+    key = [NSString stringWithFormat:@"%@|%.1f", s, (double)f.pointSize];
+    ws = gLyricCache[key];
+
+    if (![ws isKindOfClass:[NSArray class]] || ws.count != 2) {
+        NSMutableArray *aw = [NSMutableArray array];
+        NSMutableArray *av = [NSMutableArray array];
+
+        n = s.length;
+        i = 0;
+        while (i < n) {
+            NSRange rg = [s rangeOfComposedCharacterSequenceAtIndex:i];
+            NSString *ch = [s substringWithRange:rg];
+            CGSize sz = [ch sizeWithAttributes:@{NSFontAttributeName: f}];
+
+            [aw addObject:@(sz.width)];
+            [av addObject:@(ACVocalWeight(ch))];
+            i = rg.location + rg.length;
+        }
+        ws = @[aw, av];
+        if (gLyricCache.count > 400) [gLyricCache removeAllObjects];
+        gLyricCache[key] = ws;
+    }
+
+    for (id v in ws[0]) sw += [v doubleValue];
+    for (id v in ws[1]) sv += [v doubleValue];
+
+    if (sumW) *sumW = sw;
+    if (sumV) *sumV = sv;
+}
+
+/* 时间进度 r → 填充像素宽：标点/换气处慢，字密处快，整句仍然准点唱完 */
+static CGFloat ACLyricFillWidth(NSString *s, UIFont *f, double r, CGFloat totalW)
+{
+    NSArray *ws, *vs;
+    NSString *key;
+    double sumW = 0.0, sumV = 0.0, target, accW = 0.0, accV = 0.0;
+    NSUInteger i, n;
+    CGFloat out;
+
+    if (totalW <= 0.0 || ![s isKindOfClass:[NSString class]] || !s.length) return 0.0;
+    if (r <= 0.0) return 0.0;
+    if (r >= 1.0) return totalW;
+
+    ACLyricMetrics(s, f, &sumW, &sumV);
+    if (sumW <= 0.0 || sumV <= 0.0) return totalW * (CGFloat)r;
+
+    key = [NSString stringWithFormat:@"%@|%.1f", s, (double)f.pointSize];
+    ws = gLyricCache[key];
+    if (![ws isKindOfClass:[NSArray class]] || ws.count != 2) return totalW * (CGFloat)r;
+
+    target = r * sumV;
+    n = [ws[0] count];
+
+    out = totalW;
+    for (i = 0; i < n; i++) {
+        double cw = [ws[0][i] doubleValue];
+        double cv = [ws[1][i] doubleValue];
+        double frac;
+
+        if (cv <= 0.0) cv = 0.001;
+        if (accV + cv >= target) {
+            frac = (target - accV) / cv;
+            if (frac < 0.0) frac = 0.0;
+            if (frac > 1.0) frac = 1.0;
+            out = (CGFloat)((accW + frac * cw) * (double)totalW / sumW);
+            break;
+        }
+        accW += cw;
+        accV += cv;
+    }
+
+    if (out < 0.0) out = 0.0;
+    if (out > totalW) out = totalW;
+    return out;
 }
 
 static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
@@ -12511,7 +12647,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
     cw = box.bounds.size.width;
-    gap = 26.0;
+    gap = 32.0;
     maxSide = (cw - gap) / 2.0;
     if (maxSide < 24.0) maxSide = 24.0;
     ft = [UIFont boldSystemFontOfSize:13.0];
@@ -12538,6 +12674,8 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
         tb2 = ACKaraokeText(sb, ft, tint, tint,
                             NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -1.4, tint, 1.0);
 
+        gLyricSa = sa;
+        gLyricSb = sb;
         la.attributedText = ta;
         lb.attributedText = tb;
         fa2.attributedText = ta2;
@@ -12568,8 +12706,8 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    mkA.frame = CGRectMake(0.0, 0.0, wa * pa, 20.0);
-    mkB.frame = CGRectMake(0.0, 0.0, wb * pb, 20.0);
+    mkA.frame = CGRectMake(0.0, 0.0, ACLyricFillWidth(gLyricSa, ft, pa, wa), 20.0);
+    mkB.frame = CGRectMake(0.0, 0.0, ACLyricFillWidth(gLyricSb, ft, pb, wb), 20.0);
     [CATransaction commit];
 
     if (pair != gLyricPair) {
@@ -12664,6 +12802,13 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.0", @"d": @"2026-12-12",
+          @"log": @"歌词填充改为按唱词节拍推进：标点与换气处放慢、字密处加快，整句仍准点收尾\n"
+                  @"修复点开「显示」后刷新率掉到 0.3 秒、填充一顿一顿的问题\n"
+                  @"两句歌词改为整体居中对齐（不再左右各分一半），中间空档 32pt\n"
+                  @"歌词填充改为连续遮罩推进，不再一个字一个字跳变\n"
+                  @"点击改用系统触摸管线投递，修复 TrollStore 注入下识图命中却点不动\n"
+                  @"移除会吞事件的旧钩子，手动触点优先改为观察手势，不再拦截触摸"},
         @{@"v": @"1.3.0", @"d": @"2026-12-12",
           @"log": @"音乐模块歌词全面升级\n"
                   @"悬浮歌词改为左右两句：左句当前、右句下一句，唱完两句同时换下一对\n"
