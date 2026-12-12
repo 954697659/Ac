@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.3.7";
+static NSString * const kACVersion     = @"1.3.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1649,6 +1649,7 @@ static __weak UIView *gQQScrim = nil;        /* 抽屉后面的遮罩 */
 static NSMutableArray *gQQDissList = nil;    /* 我的歌单（含收藏） */
 static NSMutableArray *gQQHistory = nil;     /* 播放历史 */
 static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录键 */
+static id gQQHiddenWV = nil;     /* 藏起来的 WKWebView：借它已登录的 cookie 去请求 */
 
 static NSString *ACQQKey(void)
 {
@@ -1845,6 +1846,10 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqLoadFav;
 - (void)qqFavAltWithUin:(NSString *)uin;
 - (void)qqFavStage:(NSInteger)stage uin:(NSString *)uin;
+- (void)qqWebEval:(NSString *)js done:(void (^)(id r))done;
+- (void)qqFavViaWeb:(NSString *)uin;
+- (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin;
+- (void)qqFavApplyRows:(NSArray *)rows;
 - (void)onQQCollect;
 - (void)onQQPlaylistSquare;
 - (void)qqLoadPlaylistSquare;
@@ -7664,8 +7669,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     gQQScrim = scrim;
 
     panel = [[UIView alloc] initWithFrame:CGRectMake(-dw, 0, dw, card.bounds.size.height)];
-    panel.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.10 alpha:1.0];
-    /* 整块抽屉也按半圆角走，四角跟卡片对齐；裁一下，里面的渐变才不会溢出到框外 */
+    /* 底色跟卡片完全一致：圆角切掉的那四个小三角露出来就是同色，不会看着发灰 */
+    panel.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:1.0];
+    /* 整块抽屉按半圆角走，四角跟卡片对齐；裁一下，里面的绿色头才不溢出到框外 */
     panel.layer.cornerRadius = 22;
     panel.layer.masksToBounds = YES;
     [card addSubview:panel];
@@ -7677,6 +7683,8 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
         head.backgroundColor = [ACQQGreen() colorWithAlphaComponent:0.26];
         head.userInteractionEnabled = NO;
+        head.layer.cornerRadius = 22;
+        head.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         [panel addSubview:head];
     }
 
@@ -7846,9 +7854,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         return;
     }
 
-    [self qqFavStage:1 uin:uin];   /* 直接按网页版那条路拉，不再先探歌单列表 */
+    /* 先借登录网页的 cookie 去请求（跟网页版一条路），不成再走接口三段 */
+    [self qqFavViaWeb:uin];
 }
-
 - (void)onQQCollect
 {
     [self closeQQDrawer];
@@ -8544,6 +8552,165 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 - (void)qqFavAltWithUin:(NSString *)uin
 {
     [self qqFavStage:1 uin:uin];
+}
+
+/* 在隐藏的 WKWebView 里跑 JS 请求：登录 cookie 是现成的，跟网页版一条路 */
+- (void)qqWebEval:(NSString *)js done:(void (^)(id r))done
+{
+    id wv = gQQHiddenWV;
+
+    if (!wv || !js.length) {
+        if (done) done(nil);
+        return;
+    }
+
+    @try {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(wv, sel_registerName("evaluateJavaScript:completionHandler:"),
+            js, ^(id result, NSError *err) {
+            if (done) done(result);
+        });
+    } @catch (NSException *e) {
+        if (done) done(nil);
+    }
+}
+
+/* 建/复用隐藏网页，然后去 y.qq.com 落地（同域才带得上 cookie） */
+- (void)qqFavViaWeb:(NSString *)uin
+{
+    Class wvC = NSClassFromString(@"WKWebView");
+    Class cfC = NSClassFromString(@"WKWebViewConfiguration");
+    UIViewController *root = self.window.rootViewController;
+
+    if (!wvC || !cfC) {
+        dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
+        wvC = NSClassFromString(@"WKWebView");
+        cfC = NSClassFromString(@"WKWebViewConfiguration");
+    }
+    if (!wvC || !cfC || !root) {
+        [self updateMusicNow:@"调不起网页内核，改走接口"];
+        [self qqFavStage:1 uin:uin];
+        return;
+    }
+
+    if (!gQQHiddenWV) {
+        id cfg = ((id (*)(id, SEL))objc_msgSend)((id)cfC, sel_registerName("alloc"));
+        id wv;
+
+        cfg = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("init"));
+        wv = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(
+                ((id (*)(id, SEL))objc_msgSend)((id)wvC, sel_registerName("alloc")),
+                sel_registerName("initWithFrame:configuration:"),
+                CGRectMake(-1200, -1200, 320, 480), cfg);
+        if (!wv) {
+            [self updateMusicNow:@"网页内核没建起来，改走接口"];
+            [self qqFavStage:1 uin:uin];
+            return;
+        }
+        gQQHiddenWV = wv;
+        ((UIView *)wv).alpha = 0.02;         /* 不能是 0，0 的话内核不跑 JS */
+        ((UIView *)wv).userInteractionEnabled = NO;
+        [root.view addSubview:(UIView *)wv];
+        ((void (*)(id, SEL, id))objc_msgSend)(wv, sel_registerName("loadRequest:"),
+            [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/"]]);
+    }
+
+    [self updateMusicNow:@"正在用网页登录态拉「我喜欢」…"];
+    [self qqFavWebPoll:0 uin:uin];
+}
+
+/* step 0~19：等页面落地；20~39：等 JS 把结果塞回来 */
+- (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin
+{
+    if (step >= 40) {
+        [self updateMusicNow:@"网页那条路也没拿到，改走接口"];
+        [self qqFavStage:1 uin:uin];
+        return;
+    }
+
+    if (step < 20) {
+        [self qqWebEval:@"(location.host||'')+'|'+(document.readyState||'')" done:^(id r) {
+            NSString *v = [r isKindOfClass:[NSString class]] ? r : @"";
+
+            if ([v rangeOfString:@"qq.com"].location != NSNotFound &&
+                [v rangeOfString:@"complete"].location != NSNotFound) {
+                [self qqFavWebPoll:20 uin:uin];
+                return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self qqFavWebPoll:step + 1 uin:uin]; });
+        }];
+        return;
+    }
+
+    if (step == 20) {
+        /* 第一次进这一阶段：把请求发出去 */
+        NSInteger tries = step - 20;
+
+        if (tries == 0) {
+            NSString *body = [NSString stringWithFormat:
+                @"{\"comm\":{\"ct\":24,\"cv\":0},\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\","
+                @"\"method\":\"CgiGetDiss\",\"param\":{\"disstid\":%@,\"dirid\":201,\"tag\":0,\"order\":0,"
+                @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":0,\"uin\":\"%@\"}}}",
+                uin, uin];
+            NSString *js = [NSString stringWithFormat:
+                @"window.AC_FAV_RES='';try{fetch('https://u.y.qq.com/cgi-bin/musicu.fcg',"
+                @"{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},"
+                @"body:'%@'}).then(function(r){return r.text()})"
+                @".then(function(t){window.AC_FAV_RES=t})"
+                @".catch(function(e){window.AC_FAV_RES='ERR:'+e});}catch(e){window.AC_FAV_RES='ERR:'+e};1",
+                body];
+
+            [self qqWebEval:js done:^(id r) { (void)r; }];
+        }
+    }
+
+    {
+        NSString *poll = @"(function(){var v=window.AC_FAV_RES||'';if(v){window.AC_FAV_RES='';}return v;})()";
+
+        [self qqWebEval:poll done:^(id r) {
+            NSString *txt = [r isKindOfClass:[NSString class]] ? r : nil;
+
+            if (!txt.length) {
+                if (step + 1 >= 40) {
+                    [self qqFavWebPoll:40 uin:uin];
+                    return;
+                }
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [self qqFavWebPoll:step + 1 uin:uin];
+                });
+                return;
+            }
+
+            if ([txt hasPrefix:@"ERR:"]) {
+                [self qqFavStage:1 uin:uin];
+                return;
+            }
+
+            {
+                NSMutableArray *rows = ACQQSongRows(ACQQSongArray(ACJSONDict(
+                    [txt dataUsingEncoding:NSUTF8StringEncoding])));
+
+                if (rows.count) {
+                    [self qqFavApplyRows:rows];
+                } else {
+                    [self qqFavStage:1 uin:uin];
+                }
+            }
+        }];
+    }
+}
+
+- (void)qqFavApplyRows:(NSArray *)rows
+{
+    if (!rows.count) return;
+
+    gMusicTracks = [rows mutableCopy];
+    gMusicIndex = -1;
+    gMusicMiss = 0;
+    gMusicListName = [NSString stringWithFormat:@"我喜欢 · %ld 首", (long)rows.count];
+    [self reloadMusicRows];
+    [self updateMusicNow:ACMusicNowText()];
 }
 
 /* 拉「我喜欢」：一段不行就下一段，三段落空才算失败
@@ -9387,6 +9554,13 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.3.9", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」改用登录网页的会话去拉：藏一个 WKWebView 停在 y.qq.com，在里面跑同一个请求，等于网页版点开列表那样\n"
+                  @"网页这条路拿不到时才退回原来那三段接口\n"
+                  @"拉到后标题显示「我喜欢 · N 首」"},
+        @{@"v": @"1.3.8", @"d": @"2026-12-12",
+          @"log": @"抽屉四个角那点灰没了：抽屉底色改成跟卡片完全同色，圆角切掉的小三角露出来也是同色\n"
+                  @"顶部绿底自己也切了上圆角，双保险"},
         @{@"v": @"1.3.7", @"d": @"2026-12-12",
           @"log": @"「我喜欢」改成三段接力拉：musicu CgiGetDiss → v8 歌单接口 → qzone cdinfo，一段空就自动换下一段\n"
                   @"顺带把歌曲解析放宽：req_1 / data / cdlist 里几种位置都能认\n"
