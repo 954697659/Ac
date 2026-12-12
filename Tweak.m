@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.4";
+static NSString * const kACVersion     = @"1.4.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -8800,140 +8800,87 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         wv = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(
                 ((id (*)(id, SEL))objc_msgSend)((id)wvC, sel_registerName("alloc")),
                 sel_registerName("initWithFrame:configuration:"),
-                CGRectMake(-1200, -1200, 320, 480), cfg);
+                CGRectMake(-1400, -1400, 360, 640), cfg);
         if (!wv) {
             [self qqFavGiveUp];
             return;
         }
         gQQHiddenWV = wv;
-        ((UIView *)wv).alpha = 0.02;         /* 不能是 0，0 的话内核不跑 JS */
+        ((UIView *)wv).alpha = 0.02;      /* 0 的话内核不跑 */
         ((UIView *)wv).userInteractionEnabled = NO;
         [root.view addSubview:(UIView *)wv];
-        ((void (*)(id, SEL, id))objc_msgSend)(wv, sel_registerName("loadRequest:"),
-            [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/"]]);
     }
 
-    [self updateMusicNow:@"正在用网页登录态拉「我喜欢」…"];
-    [self qqFavWebPoll:0 uin:uin];
+    /* 直接开「我喜欢」那个网页，读它自己渲染出来的列表，不去猜接口 */
+    ((void (*)(id, SEL, id))objc_msgSend)(gQQHiddenWV, sel_registerName("loadRequest:"),
+        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/n/ryqq/profile/like/song"]]);
+    [self updateMusicNow:@"正在用网页打开「我喜欢」…"];
+    [self qqFavDomPoll:0 uin:uin];
 }
 
-/* step 0~19：等页面落地；20~39：等 JS 把结果塞回来 */
-- (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin
+/* 等页面把歌渲染出来，再从 DOM 里抄名字和 mid */
+- (void)qqFavDomPoll:(NSInteger)step uin:(NSString *)uin
 {
-    if (step >= 40) {
+    NSString *countJS = @"(function(){return document.querySelectorAll('.songlist__item').length+'';})()";
+
+    if (step >= 24) {
         [self qqFavGiveUp];
         return;
     }
 
-    if (step < 20) {
-        [self qqWebEval:@"(location.host||'')+'|'+(document.readyState||'')" done:^(id r) {
-            NSString *v = [r isKindOfClass:[NSString class]] ? r : @"";
+    [self qqWebEval:countJS done:^(id r) {
+        NSInteger n = [r respondsToSelector:sel_registerName("integerValue")] ? [r integerValue] : 0;
 
-            if ([v rangeOfString:@"qq.com"].location != NSNotFound &&
-                [v rangeOfString:@"complete"].location != NSNotFound) {
-                [self qqFavWebPoll:20 uin:uin];
-                return;
-            }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ [self qqFavWebPoll:step + 1 uin:uin]; });
-        }];
-        return;
-    }
-
-    if (step == 20) {
-        /* 第一次进这一阶段：把请求发出去 */
-        NSInteger tries = step - 20;
-
-        if (tries == 0) {
-            NSString *body = [NSString stringWithFormat:
-                @"{\"comm\":{\"ct\":24,\"cv\":0},\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\","
-                @"\"method\":\"CgiGetDiss\",\"param\":{\"disstid\":%@,\"dirid\":201,\"tag\":0,\"order\":0,"
-                @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":0,\"uin\":\"%@\"}}}",
-                uin, uin];
-            NSString *js = [NSString stringWithFormat:
-                @"window.AC_FAV_RES='';try{fetch('https://u.y.qq.com/cgi-bin/musicu.fcg',"
-                @"{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},"
-                @"body:'%@'}).then(function(r){return r.text()})"
-                @".then(function(t){window.AC_FAV_RES=t})"
-                @".catch(function(e){window.AC_FAV_RES='ERR:'+e});}catch(e){window.AC_FAV_RES='ERR:'+e};1",
-                body];
-
-            [self qqWebEval:js done:^(id r) { (void)r; }];
+        if (n <= 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self qqFavDomPoll:step + 1 uin:uin]; });
+            return;
         }
-    }
 
-    {
-        NSString *poll = @"(function(){var v=window.AC_FAV_RES||'';if(v){window.AC_FAV_RES='';}return v;})()";
+        {
+            NSString *js =
+                @"(function(){var o=[],it=document.querySelectorAll('.songlist__item'),i,n,a,l,h,m;"
+                @"for(i=0;i<it.length;i++){n=it[i].querySelector('.songlist__songname_txt');"
+                @"a=it[i].querySelector('.songlist__artist');"
+                @"l=it[i].querySelector('a[href*=\"songDetail/\"]');m='';"
+                @"if(l){h=l.getAttribute('href')||'';m=h.split('songDetail/')[1]||'';m=m.split('?')[0];}"
+                @"o.push((n?n.textContent:'').trim()+'|'+(a?a.textContent:'').trim()+'|'+m);}"
+                @"return o.join('\\n');})()";
 
-        [self qqWebEval:poll done:^(id r) {
-            NSString *txt = [r isKindOfClass:[NSString class]] ? r : nil;
+            [self qqWebEval:js done:^(id r2) {
+                NSString *txt = [r2 isKindOfClass:[NSString class]] ? r2 : nil;
+                NSMutableArray *rows = [NSMutableArray array];
 
-            if (!txt.length) {
-                if (step + 1 >= 40) {
-                    [self qqFavWebPoll:40 uin:uin];
-                    return;
+                if (txt.length) {
+                    NSArray *lines = [txt componentsSeparatedByString:@"\n"];
+                    NSString *ln;
+
+                    for (ln in lines) {
+                        NSArray *f = [ln componentsSeparatedByString:@"|"];
+                        NSString *nm = f.count > 0 ? [f[0] stringByTrimmingCharactersInSet:
+                                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+                        NSString *ar = f.count > 1 ? [f[1] stringByTrimmingCharactersInSet:
+                                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+                        NSString *mid = f.count > 2 ? f[2] : @"";
+
+                        if (!nm.length) continue;
+                        if (!mid.length) mid = nm;
+                        if (!ar.length) ar = @"未知歌手";
+                        [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar,
+                                          @"vip": @NO, @"src": @"qq"}];
+                        if (rows.count >= 120) break;
+                    }
                 }
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    [self qqFavWebPoll:step + 1 uin:uin];
-                });
-                return;
-            }
-
-            if ([txt hasPrefix:@"ERR:"]) {
-                [self qqFavGiveUp];
-                return;
-            }
-
-            {
-                NSMutableArray *rows = ACQQSongRows(ACQQSongArray(ACJSONDict(
-                    [txt dataUsingEncoding:NSUTF8StringEncoding])));
 
                 if (rows.count) {
                     [self qqFavApplyRows:rows];
                 } else {
+                    ACQQFavNote([NSString stringWithFormat:@"网页渲染出 %ld 行，但没抄到歌名", (long)n]);
                     [self qqFavGiveUp];
                 }
-            }
-        }];
-    }
-}
-
-- (void)qqFavGiveUp
-{
-    [self updateMusicNow:@"「我喜欢」没拉到，点下面「诊断」看看卡在哪"];
-
-    if (gQQFavNotes.length) [self qqFavDiagSheet];
-}
-
-/* 把每条接口的返回摊在卡片里，用户截一张图就能定位 */
-- (void)qqFavDiagSheet
-{
-    UIView *card;
-    UILabel *t;
-    UIButton *b;
-    CGFloat w, h = 252;
-
-    w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self subSheetCard:@"「我喜欢」诊断" height:h];
-
-    t = [self label:(gQQFavNotes.length ? [gQQFavNotes copy] : @"接口一条都没回")
-               size:9 color:[UIColor colorWithWhite:1.0 alpha:0.82] bold:NO];
-    t.numberOfLines = 0;
-    t.frame = CGRectMake(14, 46, w - 28, h - 46 - 54);
-    [card addSubview:t];
-
-    b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(14, h - 46, w - 28, 34);
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-    b.layer.cornerRadius = 10;
-    b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
-    [b setTitle:@"知道了" forState:UIControlStateNormal];
-    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    [b addTarget:self action:@selector(closeTopSheet) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:b];
+            }];
+        }
+    }];
 }
 
 - (void)qqFavApplyRows:(NSArray *)rows
@@ -9865,6 +9812,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.5", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」最后的办法改了：直接开 y.qq.com 的「我喜欢」页面，等它自己把歌渲染出来，从页面元素里抄歌名和 mid\n"
+                  @"上一版在网页里发请求被跨域挡了，所以一直静默失败；这次不发请求，只读页面"},
         @{@"v": @"1.4.4", @"d": @"2026-12-12",
           @"log": @"「我喜欢」失败时不再只给一句提示，改成弹一张诊断卡：六条接口各自回了什么、曲目几条、data 里有哪些键\n"
                   @"多备两条按账号取收藏歌曲的接口（SongFavRead / PlaylistFavRead）"},
