@@ -33,6 +33,24 @@ static BOOL ACUserBusy(void)
     return (CFAbsoluteTimeGetCurrent() - gUserTouchStamp < 0.16);
 }
 
+/* 最后一次真实触摸的时刻，识图用它判断「这一帧是不是已经过时了」 */
+static CFAbsoluteTime ACUserTouchTime(void)
+{
+    return gUserTouchStamp;
+}
+
+/* 我们自己刚注入过点击的时刻：那一下也会被当成「用户摸过屏幕」，
+   判断过时的时候要把它排掉，不然每点一下就白丢一帧 */
+static CFAbsoluteTime gLastInjectTime = 0.0;
+
+static BOOL ACFrameStale(CFAbsoluteTime tSnap)
+{
+    CFAbsoluteTime gate = tSnap;
+
+    if (gLastInjectTime > gate) gate = gLastInjectTime + 0.06;
+    return (ACUserTouchTime() > gate);
+}
+
 @interface ACTouchWatch : UIGestureRecognizer
 @end
 
@@ -221,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.4.1";
+static NSString * const kACVersion     = @"1.4.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -369,6 +387,17 @@ static CGFloat ACScreenScale(void)
 {
     CGFloat s = [UIScreen mainScreen].scale;
     return s > 0 ? s : 2.0;
+}
+
+/* 找图截图用的出图比例：最多 2x。
+   3x 全屏 drawViewHierarchyInRect 每次要几十毫秒、还在主线程，
+   脚本一跑就一卡一卡；2x 出图快一倍多，模板会同比缩放，精度不受影响 */
+static CGFloat ACShotScale(void)
+{
+    CGFloat s = ACScreenScale();
+
+    if (s > 2.0) s = 2.0;
+    return s;
 }
 
 #pragma mark - 换机自动换算
@@ -526,10 +555,18 @@ static CGFloat ACTemplateScaleForStep(NSDictionary *step)
     CGRect sb = ACScreenBounds();
     CGFloat baseScale = 3.0;
     CGSize base = ACBaseSizeForStep(step, &baseScale);
-    CGFloat nowScale = ACScreenScale();
+    CGFloat nowScale = ACShotScale();
     CGFloat f;
 
     if (base.width < 1.0) return 1.0;
+
+    {
+        /* 模板像素是按「拍它的那次截图比例」存的：新模板 2x，老模板 3x。
+           拿模板自己的比例换算，不能拿屏幕比例顶替 */
+        double tsc = [step[@"tscale"] doubleValue];
+
+        if (tsc > 0.5) baseScale = tsc;
+    }
 
     f = (sb.size.width / base.width) * (nowScale / (baseScale > 0.5 ? baseScale : 2.0));
     if (f < 0.25) f = 0.25;
@@ -570,7 +607,7 @@ static UIImage *ACSnapshot(void)
     r = key.bounds;
     if (r.size.width < 1.0 || r.size.height < 1.0) return nil;
 
-    UIGraphicsBeginImageContextWithOptions(r.size, NO, ACScreenScale());
+    UIGraphicsBeginImageContextWithOptions(r.size, NO, ACShotScale());
     ok = [key drawViewHierarchyInRect:r afterScreenUpdates:NO];
     img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
@@ -581,7 +618,7 @@ static UIImage *ACSnapshotRegion(CGRect want)
 {
     UIWindow *key = ACKeyWindow();
     CGRect bounds;
-    CGFloat s = ACScreenScale();
+    CGFloat s = ACShotScale();
     CGFloat x, y, w, h;
     UIImage *img;
 
@@ -1490,6 +1527,8 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
     if (!done) done = ^{};
     if (hold > 600) hold = 600;
 
+    gLastInjectTime = CFAbsoluteTimeGetCurrent();
+
     /* 只走系统 HID 通道 */
     if (gClickMode == 1 && ACHIDReady() && ACHIDAllowed()) {
         gTapLastInfo = @"点击：系统 HID 通道";
@@ -1579,6 +1618,15 @@ static void ACDoClick(CGPoint p)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         ACInjectTapAsync(p, 30, ^{ });
+    });
+}
+
+/* 识图命中后的点击：不等「用户手有没有离开」，算好坐标立刻点下去，
+   否则这几十毫秒里用户一滑，就点到别的东西上了 */
+static void ACDoClickNow(CGPoint p)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ACInjectTapNow(p, 30, ^{ });
     });
 }
 
@@ -1781,7 +1829,7 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"text"] = @"提示";
         d[@"dur"]  = @(2.0);
     } else if ([type isEqualToString:@"wait"]) {
-        d[@"ms"] = @(50);
+        d[@"ms"] = @(300);
     }
     return d;
 }
@@ -1797,12 +1845,21 @@ static double ACWaitMS(NSDictionary *step)
     } else if ([dur isKindOfClass:[NSNumber class]]) {
         v = [dur doubleValue] * 1000.0;
     } else {
-        v = 50.0;
+        v = 300.0;
     }
 
-    if (v < 25.0) v = 25.0;
+    if (v < 200.0) v = 200.0;
     if (v > 99999.0) v = 99999.0;
     return v;
+}
+
+/* 匹配阈值原样显示：输 0.855 就写 0.855，不做四舍五入凑两位 */
+static NSString *ACThreshText(double v)
+{
+    double x = v * 100.0;
+
+    if (fabs(x - floor(x + 0.5)) < 0.02) return [NSString stringWithFormat:@"%.2f", v];
+    return [NSString stringWithFormat:@"%.3f", v];
 }
 
 static NSString *ACWaitText(double ms)
@@ -2079,6 +2136,7 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
     double retrySec = step[@"retry"] ? [step[@"retry"] doubleValue] : 1.0;
     NSInteger retryCnt = step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0;
     NSInteger attempt = 0;
+    NSInteger staleTries = 0;
     BOOL hitOK = NO;
 
     if (retrySec < 1) retrySec = 1;
@@ -2098,17 +2156,20 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
             int n = 0;
             CGRect regOff = CGRectZero;
             NSArray *tpl = nil;
+            BOOL stale = NO;
+            CFAbsoluteTime tSnap = 0.0;
 
             @autoreleasepool {
             attempt++;
             hitOK = NO;
+            tSnap = CFAbsoluteTimeGetCurrent();
 
             {
                 BOOL hasRegion = NO;
                 CGRect reg = ACStepRegion(step, &hasRegion);
 
                 if (hasRegion) {
-                    CGFloat s2 = ACScreenScale();
+                    CGFloat s2 = ACShotScale();
                     CGFloat ox = floor(reg.origin.x);
                     CGFloat oy = floor(reg.origin.y);
 
@@ -2134,16 +2195,25 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
                 n = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, thresh, hits, 8);
                 hitOK = (n > 0);
                 if (hitOK && clickAfter) {
-                    CGFloat s2 = ACScreenScale();
-                    CGPoint cp = CGPointMake((regOff.origin.x + hits[0].x + tw / 2.0) / s2,
-                                             (regOff.origin.y + hits[0].y + th / 2.0) / s2);
-                    ACDoClick(cp);
-                    ACNotify([NSString stringWithFormat:@"识图命中 %.2f → 点击 (%.0f,%.0f)",
-                              hits[0].score, cp.x, cp.y]);
+                    /* 截图之后用户动过屏幕 → 这一帧已经过时，绝不能照着旧坐标点，
+                       直接丢掉重识别，免得点到已经滑走的那个位置 */
+                    if (ACFrameStale(tSnap)) {
+                        hitOK = NO;
+                        stale = YES;
+                        ACNotify(@"识图：识别期间屏幕被操作，本次不点，重新识别");
+                    } else {
+                        CGFloat s2 = ACShotScale();
+                        CGPoint cp = CGPointMake((regOff.origin.x + hits[0].x + tw / 2.0) / s2,
+                                                 (regOff.origin.y + hits[0].y + th / 2.0) / s2);
+
+                        ACDoClickNow(cp);
+                        ACNotify([NSString stringWithFormat:@"识图命中 %.2f → 点击 (%.0f,%.0f)",
+                                  hits[0].score, cp.x, cp.y]);
+                    }
                 } else if (hitOK) {
                     ACNotify([NSString stringWithFormat:@"识图命中 %.2f", hits[0].score]);
                 } else if (attempt == 1) {
-                    ACNotify([NSString stringWithFormat:@"识图未命中（阈值 %.2f）", thresh]);
+                    ACNotify([NSString stringWithFormat:@"识图未命中（匹配阈值 %@）", ACThreshText(thresh)]);
                 }
             } else {
                 ACNotify(@"识图：截图或模板读取失败");
@@ -2154,6 +2224,16 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
 
             if (hitOK) break;
             if (!gRunning) return NO;
+
+            if (stale) {
+                if (staleTries < 4) {
+                    staleTries++;
+                    if (!ACWait(120)) return NO;
+                    continue;
+                }
+                ACNotify(@"识图：屏幕一直在动，先放弃这一步");
+                break;
+            }
 
             if (attempt > retryCnt) break;
 
@@ -4669,9 +4749,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
         NSString *img = step[@"image"];
         BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
 
-        return [NSString stringWithFormat:@"%@ · 阈值 %.2f · %@ · %@",
+        return [NSString stringWithFormat:@"%@ · 匹配阈值 %@ · %@ · %@",
                 [step[@"regional"] boolValue] ? @"区域" : @"全局",
-                [step[@"thresh"] doubleValue],
+                ACThreshText([step[@"thresh"] doubleValue]),
                 [step[@"click"] boolValue] ? @"命中后点击" : @"只识别",
                 has ? @"已选图" : @"未选图"];
     }
@@ -5244,7 +5324,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     gPickHasLimit = NO;
     [self pickRectThen:^(CGRect rect) {
         UIImage *shot = ACSnapshot();
-        CGFloat s = ACScreenScale();
+        CGFloat s = ACShotScale();
         CGRect px;
         CGImageRef cg;
         UIImage *crop;
@@ -5276,6 +5356,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         step = ACNewStep(@"find");
         step[@"image"] = name;
+        step[@"tscale"] = @(s);      /* 模板是按几倍截图裁下来的，匹配时按这个换算 */
         ACMarkOrigin(step);
 
         [[self addTarget] addObject:step];
@@ -5283,7 +5364,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         gEditTargetName = nil;
         ACSaveScript();
         [self refreshList];
-        [self setHUD:[NSString stringWithFormat:@"已添加识图 · %@", @"阈值 0.80"]];
+        [self setHUD:[NSString stringWithFormat:@"已添加识图 · %@", @"匹配阈值 0.80"]];
     }];
 }
 
@@ -5335,7 +5416,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     gEditTargetName = nil;
     ACSaveScript();
     [self refreshList];
-    [self setHUD:@"已添加等待 50 ms"];
+    [self setHUD:@"已添加等待 300 ms"];
     [self editWait:step];
 }
 
@@ -5374,7 +5455,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:b];
     }
 
-    cap = [self label:@"点上面按钮输入自定义，25 ~ 99999 毫秒"
+    cap = [self label:@"点上面按钮输入自定义，200 ~ 99999 毫秒"
                 size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
     cap.textAlignment = NSTextAlignmentCenter;
     cap.frame = CGRectMake(18, 128, iw, 13);
@@ -5393,9 +5474,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!step) return;
 
     [self askNumber:@"等待时长"
-               hint:@"暂停多少毫秒，25 ~ 99999"
+               hint:@"暂停多少毫秒，200 ~ 99999"
               value:[NSString stringWithFormat:@"%.0f", ACWaitMS(step)]
-            decimal:NO minValue:25 maxValue:99999
+            decimal:NO minValue:200 maxValue:99999
               apply:^(double v) {
         step[@"ms"] = @(v);
         [step removeObjectForKey:@"dur"];
@@ -6095,10 +6176,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
         y += 16;
     }
 
-    b = [self mini:[NSString stringWithFormat:@"阈值 %.2f", thresh]
+    b = [self mini:[NSString stringWithFormat:@"匹配阈值 %@", ACThreshText(thresh)]
            action:@selector(onFindThreshCustom:)];
     b.frame = CGRectMake(18, y, half, 30);
-    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
     [b setTitleColor:ACCyan() forState:UIControlStateNormal];
     b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
     b.layer.borderWidth = 1.0;
@@ -6303,11 +6384,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (!self.window || !step) return;
 
-    al = [UIAlertController alertControllerWithTitle:@"自定义阈值"
-                                             message:@"填 0.50 ~ 1.00，越大越严格"
+    al = [UIAlertController alertControllerWithTitle:@"匹配阈值"
+                                             message:@"填 0.05 ~ 1.00，越大越严格；输多少就是多少"
                                       preferredStyle:UIAlertControllerStyleAlert];
     [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.text = [NSString stringWithFormat:@"%.2f", [step[@"thresh"] doubleValue]];
+        double cur = step[@"thresh"] ? [step[@"thresh"] doubleValue] : kDefaultThreshold;
+
+        tf.text = ACThreshText(cur);
         tf.keyboardType = UIKeyboardTypeDecimalPad;
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
         tf.textAlignment = NSTextAlignmentCenter;
@@ -6329,8 +6412,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         NSString *txt = (field.text ?: @"");
         double v = [txt doubleValue];
 
-        if (v > 1.0) v = v / 100.0;
-        if (v < 0.50) v = 0.50;
+        /* 不做任何隐式换算：填 0.86 就是 0.86 */
+        if (v < 0.05) v = 0.05;
         if (v > 1.00) v = 1.00;
 
         step[@"thresh"] = @(v);
@@ -6421,7 +6504,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         if (!step) return;
         shot = ACSnapshot();
-        s = ACScreenScale();
+        s = ACShotScale();
         [self restoreOverlayAfterPick];
 
         if (!shot || rect.size.width < 8 || rect.size.height < 8) {
@@ -6450,6 +6533,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             step[@"ty"] = @(rect.origin.y);
             step[@"tw"] = @(rect.size.width);
             step[@"th"] = @(rect.size.height);
+            step[@"tscale"] = @(s);
             ACMarkOrigin(step);
             ACSaveScript();
             [self refreshList];
@@ -6496,7 +6580,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         CGRect regOff = CGRectZero;
 
         if (hasRegion) {
-            CGFloat s2 = ACScreenScale();
+            CGFloat s2 = ACShotScale();
             CGFloat ox = floor(reg.origin.x);
             CGFloat oy = floor(reg.origin.y);
 
@@ -6520,7 +6604,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (sbuf && tbuf && tw > 2 && th > 2) {
             n = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, thresh, hits, 8);
             if (n > 0) {
-                CGFloat sc = ACScreenScale();
+                CGFloat sc = ACShotScale();
                 best = hits[0].score;
                 msg = [NSString stringWithFormat:@"命中 ✓ %.2f  (%.0f,%.0f)",
                        best,
@@ -6530,7 +6614,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 MatchHit probe[8];
                 int m = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, 0.0, probe, 8);
                 if (m > 0) best = probe[0].score;
-                msg = [NSString stringWithFormat:@"未命中 ✗ 最高 %.2f / 阈值 %.2f", best, thresh];
+                msg = [NSString stringWithFormat:@"未命中 ✗ 最高 %.2f / 匹配阈值 %@", best, ACThreshText(thresh)];
             }
         } else {
             msg = @"截图或模板读取失败，再试一次";
@@ -12944,7 +13028,7 @@ static UIImage *ACNELogoImage(void)
     /* 关闭悬浮只是一行字消失，计时不能停：卡片里的整首歌词还要继续跟着走 */
     if (!gLyricTimer) {
         [gLyricTimer invalidate];
-        gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.02
+        gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.033
                                                        target:self
                                                      selector:@selector(lyricTick)
                                                      userInfo:nil
@@ -13377,7 +13461,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     gLyricMaskB = mkB;
 
     [gLyricTimer invalidate];
-    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.02
+    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.033
                                                    target:self
                                                  selector:@selector(lyricTick)
                                                  userInfo:nil
@@ -15771,7 +15855,7 @@ completionHandler:^(BOOL ok) {
 - (void)refreshPickPreview
 {
     CGRect sb = ACScreenBounds();
-    CGFloat s = ACScreenScale();
+    CGFloat s = ACShotScale();
     CGRect px;
     CGImageRef cg;
     UIImage *crop;

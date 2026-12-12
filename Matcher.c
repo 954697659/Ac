@@ -317,6 +317,44 @@ static double refine_near(const uint8_t *S, int sw, int sh,
     return best;
 }
 
+/* 像素级复核：NCC 只看整体相关，界面里大量「白底 + 一行字」的卡片
+   互相之间 NCC 也偏高，所以命中后再按块逐像素比一遍，
+   差异过大就判为误命中（返回 0），宁可漏一次也别点错地方 */
+static int verify_patch(const uint8_t *S, int sw, int sh,
+                        const uint8_t *T, int tw, int th, int ox, int oy,
+                        double score)
+{
+    long near = 0;
+    long sum = 0;
+    long n = (long)tw * (long)th;
+    int x, y;
+
+    if (!S || !T || tw <= 0 || th <= 0) return 0;
+    if (ox < 0 || oy < 0) return 0;
+    if (ox + tw > sw || oy + th > sh) return 0;
+    /* 相关性已经高到这个份上，是同一块图，别被主题色/蒙层这种整体偏色卡掉 */
+    if (score >= 0.93) return 1;
+
+    for (y = 0; y < th; y++) {
+        const uint8_t *rs = S + (size_t)(oy + y) * (size_t)sw + (size_t)ox;
+        const uint8_t *rt = T + (size_t)y * (size_t)tw;
+
+        for (x = 0; x < tw; x++) {
+            int d = (int)rs[x] - (int)rt[x];
+
+            if (d < 0) d = -d;
+            sum += d;
+            if (d <= 14) near++;
+        }
+    }
+
+    if (n <= 0) return 0;
+    if (sum / n <= 10) return 1;                       /* 几乎一样，直接过 */
+    if ((double)near / (double)n < 0.85) return 0;     /* 大面积对不上 */
+    if ((double)sum / (double)n > 20.0) return 0;      /* 整体偏差过大 */
+    return 1;
+}
+
 /* 一个尺度上的完整匹配；返回 1 命中，0 未达阈值 */
 static int match_once(const uint8_t *S, int sw, int sh,
                       const uint8_t *T0, int tw0, int th0,
@@ -446,7 +484,7 @@ static int match_once(const uint8_t *S, int sw, int sh,
     *score = best;
     *hx = bx;
     *hy = by;
-    if (best >= threshold) ok = 1;
+    if (best >= threshold && verify_patch(S, sw, sh, T, tw, th, bx, by, best)) ok = 1;
 
 done:
     if (se) free(se);
@@ -463,6 +501,7 @@ int MatchTemplateGray(const uint8_t *screen, int sw, int sh,
 {
     static const double scales[] = {1.0, 0.92, 1.08};
     int i;
+    int found = 0;
     double bestScore = -2.0;
     int bx = 0, by = 0;
 
@@ -476,8 +515,11 @@ int MatchTemplateGray(const uint8_t *screen, int sw, int sh,
     for (i = 0; i < (int)(sizeof(scales) / sizeof(scales[0])); i++) {
         double s = -2.0;
         int x = 0, y = 0;
+        /* 缩放后的匹配天生更松，要求高一点点，避免靠缩放凑出假命中 */
+        double need = (i == 0) ? threshold : (threshold + 0.04);
 
-        if (match_once(screen, sw, sh, tmpl, tw, th, scales[i], threshold, &s, &x, &y)) {
+        if (match_once(screen, sw, sh, tmpl, tw, th, scales[i], need, &s, &x, &y)) {
+            found = 1;
             if (s > bestScore) {
                 bestScore = s;
                 bx = x;
@@ -489,6 +531,7 @@ int MatchTemplateGray(const uint8_t *screen, int sw, int sh,
         if (i == 0 && s < threshold - 0.18) return 0;   /* 差太远，别试了 */
     }
 
+    if (!found) return 0;                               /* 没有一个尺度真正过复核 */
     if (bestScore < threshold) return 0;
 
     hits[0].x = bx;
