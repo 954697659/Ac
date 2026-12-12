@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.5.5";
+static NSString * const kACVersion     = @"1.5.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -4183,7 +4183,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         title = [self label:[NSString stringWithFormat:@"苏桑Lap%@", kACVersion]
                        size:15 color:[UIColor colorWithWhite:1.0 alpha:0.94] bold:NO];
         title.textAlignment = NSTextAlignmentCenter;
-        title.frame = CGRectMake(0, 6, w, 20);
+        title.frame = CGRectMake(0, 4, w, 24);
         title.tag = 9101;
         [_panelHeader addSubview:title];
     }
@@ -4457,7 +4457,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UIView *v5 = [_panelHeader viewWithTag:9105];
         UIView *v6 = [_panelHeader viewWithTag:9106];
 
-        v1.frame = CGRectMake(0, 17, w, 24);
+        /* 标题与顶栏按钮同一水平中线（by 4 + bd 24/2 = 16），并整窗水平居中 */
+        v1.frame = CGRectMake(0, 4, w, 24);
         v3.frame = CGRectMake(w - 44, 14, 30, 30);
         v4.frame = CGRectMake(w - 44, 14, 30, 30);
         if (v5) v5.frame = CGRectMake(56, 9, 37, 37);
