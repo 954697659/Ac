@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.5.2";
+static NSString * const kACVersion     = @"1.5.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1877,7 +1877,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)onFavPanelCloseTap;
 - (void)qqFavPanelClose;
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin;
-- (void)qqFavParseTitle:(NSString *)title;
+- (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin;
+- (NSMutableArray *)qqFavRowsFromLinks:(NSString *)body uin:(NSString *)uin;
 - (NSString *)qqFavScriptSource;
 - (void)qqFavDiagSheet;
 - (void)onQQCollect;
@@ -8084,7 +8085,7 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
                     id us = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(
                         ((id (*)(id, SEL))objc_msgSend)(usC, sel_registerName("alloc")),
                         sel_registerName("initWithSource:injectionTime:forMainFrameOnly:"),
-                        [self qqFavScriptSource], (NSInteger)1, YES);
+                        @"", (NSInteger)1, YES);
 
                     if (us) {
                         ((void (*)(id, SEL, id))objc_msgSend)(ucc, sel_registerName("addUserScript:"), us);
@@ -8976,35 +8977,122 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin
 {
-    id web = gQQFavWeb;
-    id tt = nil;
-
-    if (!web) return;
-    if (step >= 34) {
-        ACQQFavNote(@"网页 20 秒内没写出列表（标题里没有结果）");
+    if (!gQQFavWeb) return;
+    if (step >= 22) {
+        ACQQFavNote(@"22 次都没读到链接");
         [self qqFavGiveUp];
         return;
     }
 
-    @try {
-        tt = ((id (*)(id, SEL))objc_msgSend)(web, sel_registerName("title"));
-    } @catch (NSException *e) {
-        tt = nil;
+    [self qqFavDomRead:step uin:uin];
+}
+
+- (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin
+{
+    NSString *js =
+        @"(function(){"
+        @"var as=document.querySelectorAll('a[href*=\"/song/\"],a[href*=\"songDetail/\"]');"
+        @"if(!as.length){return 'TXT:'+((document.body&&document.body.innerText)?document.body.innerText.substring(0,600):'');}"
+        @"var o=[],i,a,h,r,t;"
+        @"for(i=0;i<as.length&&i<200;i++){"
+        @"a=as[i];h=a.getAttribute('href')||'';"
+        @"r=(a.closest?a.closest('li,tr'):null);"
+        @"t=r?((r.innerText||'').replace(/\\s+/g,' ').trim()):'';"
+        @"o.push((a.textContent||'').replace(/\\s+/g,' ').trim()+'@@'+h+'@@'+t);"
+        @"}"
+        @"return 'LNK:'+o.join('~~');"
+        @"})()";
+
+    [self qqWebEval:js done:^(id r) {
+        NSString *txt = [r isKindOfClass:[NSString class]] ? [(NSString *)r copy] : nil;
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gQQFavPanel) return;
+
+            if ([txt hasPrefix:@"LNK:"]) {
+                NSMutableArray *rows = [self qqFavRowsFromLinks:[txt substringFromIndex:4] uin:uin];
+
+                if (rows.count) {
+                    [self qqFavApplyRows:rows];
+                    [self qqFavPanelClose];
+                    return;
+                }
+            } else if ([txt hasPrefix:@"TXT:"]) {
+                if (step == 6 || step == 14) {
+                    NSString *snip = [txt substringFromIndex:4];
+
+                    if (snip.length > 260) snip = [snip substringToIndex:260];
+                    ACQQFavNote([NSString stringWithFormat:@"页面正文：%@", snip]);
+                }
+            }
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self qqFavTitlePoll:step + 1 uin:uin]; });
+        });
+    }];
+}
+
+/* 链接串 → 行：歌名从链接文字来，mid 从 href 里抠，歌手从整行文字里猜 */
+- (NSMutableArray *)qqFavRowsFromLinks:(NSString *)body uin:(NSString *)uin
+{
+    NSMutableArray *rows = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSArray *items = [body componentsSeparatedByString:@"~~"];
+    NSString *it;
+
+    for (it in items) {
+        NSArray *f = [it componentsSeparatedByString:@"@@"];
+        NSString *nm, *href, *line, *mid = @"", *ar = @"";
+        NSRange rg;
+
+        if (f.count < 2) continue;
+        nm = [f[0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        href = f[1];
+        line = f.count > 2 ? f[2] : @"";
+
+        if (!nm.length || nm.length > 60) continue;
+
+        rg = [href rangeOfString:@"songDetail/"];
+        if (rg.location != NSNotFound) {
+            mid = [href substringFromIndex:NSMaxRange(rg)];
+        } else {
+            rg = [href rangeOfString:@"/song/"];
+            if (rg.location != NSNotFound) mid = [href substringFromIndex:NSMaxRange(rg)];
+        }
+        {
+            NSArray *cuts = [mid componentsSeparatedByCharactersInSet:
+                             [NSCharacterSet characterSetWithCharactersInString:@".?#"]];
+
+            mid = cuts.count ? cuts[0] : mid;
+            cuts = [mid componentsSeparatedByString:@"/"];
+            mid = cuts.count ? cuts[0] : mid;
+        }
+        if (!mid.length || mid.length > 40) mid = nm;
+
+        /* 整行去掉歌名、去掉开头的序号、去掉结尾的时长，剩下的第一段当歌手 */
+        {
+            NSString *rest = line;
+
+            if ([rest hasPrefix:nm]) rest = [rest substringFromIndex:nm.length];
+            rest = [rest stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+
+            if (!rest.length) {
+                NSArray *w = [line componentsSeparatedByString:@" "];
+
+                if (w.count > 1) rest = w[1];
+            }
+            if (rest.length > 24) rest = [rest substringToIndex:24];
+            ar = rest;
+        }
+        if (!ar.length) ar = @"未知歌手";
+
+        if ([seen containsObject:mid]) continue;
+        [seen addObject:mid];
+        [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar, @"vip": @NO, @"src": @"qq"}];
+        if (rows.count >= 150) break;
     }
 
-    if ([tt isKindOfClass:[NSString class]] && [(NSString *)tt hasPrefix:@"ACFAV:"]) {
-        [self qqFavParseTitle:(NSString *)tt];
-        return;
-    }
-
-    if ([tt isKindOfClass:[NSString class]] && [(NSString *)tt hasPrefix:@"ACDIAG:"]) {
-        ACQQFavNote([NSString stringWithFormat:@"接口原话：%@", [(NSString *)tt substringFromIndex:7]]);
-        [self qqFavGiveUp];
-        return;
-    }
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ [self qqFavTitlePoll:step + 1 uin:uin]; });
+    return rows;
 }
 
 - (void)qqFavParseTitle:(NSString *)title
@@ -10010,6 +10098,10 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.5.3", @"d": @"2026-12-12",
+          @"log": @"注入脚本那次没起作用（标题被页面自己改回去了），改成直接读页面的链接元素\n"
+                  @"读不到链接就把页面正文前 600 字带回诊断卡，能看清页面到底是哪种结构\n"
+                  @"歌名、歌曲ID 从链接直接拿，歌手从整行文字里猜"},
         @{@"v": @"1.5.2", @"d": @"2026-12-12",
           @"log": @"轻页面那条走不通：u.y.qq.com 根目录是 404 纯文本，页面里根本没跑脚本\n"
                   @"改回「我喜欢」页面抄列表，并且会自动点「下一页」把 35 首翻完（老版门户一页 10 首）\n"
