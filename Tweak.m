@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.4";
+static NSString * const kACVersion     = @"1.6.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -3486,6 +3486,10 @@ static void ACGlassify(UIView *v, CGFloat r)
         ? YES
         : [[(NSDictionary *)step objectForKey:@"failOn"] boolValue];
     [(NSMutableDictionary *)step setObject:@(!cur) forKey:@"failOn"];
+    if (!cur && gEditTarget && (id)gEditTarget == (id)[(NSDictionary *)step objectForKey:@"fail"]) {
+        gEditTarget = nil;
+        gEditTargetName = nil;
+    }
     ACSaveScript();
     [self refreshList];
     [self setHUD:(cur ? @"识图失败：失败分支已关" : @"识图失败：失败分支已开")];
@@ -5140,12 +5144,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
             line.userInteractionEnabled = NO;
             [_holder addSubview:line];
 
-            y = [self renderBranch:step[@"ok"] name:@"如果识图成功" subName:@"成功分支"
+            y = [self renderBranch:step[@"ok"] name:@"成功" subName:@"成功分支"
                              glyph:@"如果" color:[UIColor colorWithRed:0.22 green:0.60 blue:0.98 alpha:1.0]
                                  y:y width:w depth:depth branchKey:@"ok"];
-            y = [self renderBranch:step[@"fail"] name:@"否则 · 识图失败" subName:@"失败分支"
-                             glyph:@"否则" color:[UIColor colorWithRed:0.58 green:0.40 blue:0.96 alpha:1.0]
-                                 y:y width:w depth:depth branchKey:@"fail"];
+            if (!step[@"failOn"] || [step[@"failOn"] boolValue]) {
+                y = [self renderBranch:step[@"fail"] name:@"失败" subName:@"失败分支"
+                                 glyph:@"否则" color:[UIColor colorWithRed:0.58 green:0.40 blue:0.96 alpha:1.0]
+                                     y:y width:w depth:depth branchKey:@"fail"];
+            }
 
             line.frame = CGRectMake(indent + 8, top, 2, MAX(0.0, y - top - 8));
         }
@@ -5162,44 +5168,34 @@ static BOOL ACSetSystemVolume(CGFloat v)
                       y:(CGFloat)y width:(CGFloat)w depth:(int)depth branchKey:(NSString *)key
 {
     UIView *row;
-    UIView *strip;
     UIView *dot;
     UILabel *head;
     UILabel *cnt;
     UIButton *plus;
     CGFloat indent = 10 + depth * 18.0 + 16.0;
     CGFloat rowW = w - indent - 10;
-    CGFloat rowH = 34;
+    CGFloat rowH = 26;
     BOOL targeted = (gEditTarget && (id)gEditTarget == (id)branch);
 
-    row = [self glassCard:CGRectMake(indent, y, rowW, rowH) radius:12
-                     tint:[color colorWithAlphaComponent:targeted ? 0.45 : 0.18]];
-    if (targeted) {
-        row.layer.borderColor = [color colorWithAlphaComponent:0.75].CGColor;
-    }
+    row = [[UIView alloc] initWithFrame:CGRectMake(indent, y, rowW, rowH)];
+    row.backgroundColor = [UIColor clearColor];
     [_holder addSubview:row];
 
-    strip = [[UIView alloc] initWithFrame:CGRectMake(0, 7, 3, rowH - 14)];
-    strip.backgroundColor = color;
-    strip.layer.cornerRadius = 1.5;
-    strip.userInteractionEnabled = NO;
-    [row addSubview:strip];
-
-    dot = [[UIView alloc] initWithFrame:CGRectMake(12, (rowH - 5) / 2.0, 5, 5)];
-    dot.backgroundColor = color;
-    dot.layer.cornerRadius = 2.5;
-    dot.userInteractionEnabled = NO;
-    [row addSubview:dot];
-
-    head = [self label:name size:12 color:[UIColor whiteColor] bold:YES];
-    head.frame = CGRectMake(24, 9, rowW - 96, 15);
+    head = [self label:name size:12.5 color:[UIColor whiteColor] bold:YES];
+    head.frame = CGRectMake(4, (rowH - 16) / 2.0, rowW - 96, 16);
     head.userInteractionEnabled = NO;
     [row addSubview:head];
 
-    cnt = [self label:(branch.count ? [NSString stringWithFormat:@"%lu 步", (unsigned long)branch.count] : @"空")
+    dot = [[UIView alloc] initWithFrame:CGRectMake(-2, (rowH - 5) / 2.0, 3, 5)];
+    dot.backgroundColor = color;
+    dot.layer.cornerRadius = 1.5;
+    dot.userInteractionEnabled = NO;
+    [row addSubview:dot];
+
+    cnt = [self label:(branch.count ? [NSString stringWithFormat:@"%lu 步", (unsigned long)branch.count] : @"")
                 size:10 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
     cnt.textAlignment = NSTextAlignmentRight;
-    cnt.frame = CGRectMake(rowW - 82, 10, 44, 13);
+    cnt.frame = CGRectMake(rowW - 82, (rowH - 13) / 2.0, 44, 13);
     cnt.userInteractionEnabled = NO;
     [row addSubview:cnt];
 
@@ -5213,21 +5209,36 @@ static BOOL ACSetSystemVolume(CGFloat v)
     plus.layer.borderWidth = 1.0;
     plus.layer.borderColor = (targeted ? [UIColor colorWithWhite:1.0 alpha:0.35].CGColor
                                        : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor);
-    plus.frame = CGRectMake(rowW - 28, (rowH - 20) / 2.0, 20, 20);
-    plus.userInteractionEnabled = NO;
+    plus.frame = CGRectMake(rowW - 26, (rowH - 18) / 2.0, 18, 18);
+    plus.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     [row addSubview:plus];
 
+    /* 分支名只是标题，不可点、不可拖；只有右侧 ＋ 和空槽能选分支 */
     {
         UITapGestureRecognizer *bt = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                                             action:@selector(onBranchTap:)];
         bt.cancelsTouchesInView = NO;
-        [row addGestureRecognizer:bt];
+        [plus addGestureRecognizer:bt];
 
-        objc_setAssociatedObject(row, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
-        objc_setAssociatedObject(row, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(plus, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(plus, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    y += rowH + 4;
+    y += rowH + 2;
+
+    if (branch.count == 0) {
+        UILabel *empty = [self label:@"空，拖步骤到这里" size:11
+                               color:[UIColor colorWithWhite:1.0 alpha:0.32] bold:NO];
+
+        empty.frame = CGRectMake(indent + 6, y, rowW - 12, 30);
+        empty.userInteractionEnabled = YES;
+        [empty addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(onBranchTap:)]];
+        objc_setAssociatedObject(empty, "branch", branch, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(empty, "branchName", name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [_holder addSubview:empty];
+        y += 32;
+    }
 
     (void)key;
     (void)glyph;
