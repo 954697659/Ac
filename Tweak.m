@@ -221,7 +221,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.2";
+static NSString * const kACVersion     = @"1.3.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2200,6 +2200,12 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)glowLyricBtns:(BOOL)on;
 - (void)onLyricShowToggle;
 - (void)onLyricColor;
+- (void)onLyricSpeedLongPress:(UILongPressGestureRecognizer *)g;
+- (void)lyricOffsetStep:(double)d;
+- (void)onLyricLater;
+- (void)onLyricReset;
+- (void)onLyricEarlier;
+- (UIView *)lyricSheetCard;
 - (void)syncLyricColorBtn;
 - (void)lyricFetch:(BOOL)quiet;
 - (void)lyricClearBar;
@@ -7530,6 +7536,55 @@ static __weak UIScrollView *gLyricScroll = nil;
 static NSTimer *gLyricTimer = nil;
 static NSInteger gLyricHi = -1;
 static __weak UIButton *gLyricBtn = nil;
+static double gLyricOffset = 0.0;
+static BOOL gLyricOffsetLoaded = NO;
+static UIView *gLyricSpeedCard = nil;
+
+static void ACLyricOffsetEnsure(void)
+{
+    double v;
+
+    if (gLyricOffsetLoaded) return;
+    gLyricOffsetLoaded = YES;
+    v = [[NSUserDefaults standardUserDefaults] doubleForKey:@"AC_lyric_offset"];
+    if (v < -3.0 || v > 3.0) v = 0.0;
+    gLyricOffset = v;
+}
+
+static double ACLyricOffsetVal(void)
+{
+    ACLyricOffsetEnsure();
+    return gLyricOffset;
+}
+
+static void ACLyricOffsetSet(double v)
+{
+    if (v < -3.0) v = -3.0;
+    if (v > 3.0) v = 3.0;
+    gLyricOffsetLoaded = YES;
+    gLyricOffset = v;
+    [[NSUserDefaults standardUserDefaults] setDouble:v forKey:@"AC_lyric_offset"];
+}
+
+static NSString *ACLyricOffsetTitle(void)
+{
+    double v = ACLyricOffsetVal();
+
+    if (fabs(v) < 0.05) return @"歌词进度 正常";
+    if (v > 0.0) return [NSString stringWithFormat:@"歌词进度 提前 %.1f 秒", v];
+    return [NSString stringWithFormat:@"歌词进度 延后 %.1f 秒", -v];
+}
+
+static UILabel *ACSheetTitleLabel(UIView *card)
+{
+    if (!card) return nil;
+    for (UIView *v in card.subviews) {
+        if ([v isKindOfClass:[UILabel class]] && fabs(v.frame.size.height - 49.5) < 1.0) {
+            return (UILabel *)v;
+        }
+    }
+    return nil;
+}
 static __weak UIView *gLyricBar = nil;
 static __weak UIButton *gLyricShowBtn = nil;
 static BOOL gLyricVisible = NO;
@@ -11335,6 +11390,14 @@ static UIImage *ACNELogoImage(void)
         lb.layer.borderWidth = 1.0;
         lb.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
         [lb addTarget:self action:@selector(onLyrics) forControlEvents:UIControlEventTouchUpInside];
+        {
+            UILongPressGestureRecognizer *lp =
+                [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                              action:@selector(onLyricSpeedLongPress:)];
+            lp.minimumPressDuration = 1.0;
+            lp.allowableMovement = 20.0;
+            [lb addGestureRecognizer:lp];
+        }
         [card addSubview:lb];
         gLyricBtn = lb;
 
@@ -12387,6 +12450,108 @@ static UIImage *ACNELogoImage(void)
     [self lyricTick];
 }
 
+- (UIView *)lyricSheetCard
+{
+    if (gLyricSpeedCard && gLyricSpeedCard.window) return gLyricSpeedCard;
+    return nil;
+}
+
+- (void)lyricOffsetStep:(double)d
+{
+    UIView *card = [self lyricSheetCard];
+    UILabel *t;
+
+    ACLyricOffsetSet(ACLyricOffsetVal() + d);
+
+    t = ACSheetTitleLabel(card);
+    if (t) t.text = ACLyricOffsetTitle();
+
+    if (gLyricOn && gLyricBar) [self lyricTick];
+}
+
+- (void)onLyricLater
+{
+    [self lyricOffsetStep:-0.1];
+}
+
+- (void)onLyricReset
+{
+    ACLyricOffsetSet(0.0);
+
+    {
+        UILabel *t = ACSheetTitleLabel([self lyricSheetCard]);
+
+        if (t) t.text = ACLyricOffsetTitle();
+    }
+    if (gLyricOn && gLyricBar) [self lyricTick];
+}
+
+- (void)onLyricEarlier
+{
+    [self lyricOffsetStep:0.1];
+}
+
+- (void)onLyricSpeedLongPress:(UILongPressGestureRecognizer *)g
+{
+    UIView *card;
+    UIView *line;
+    UIButton *done;
+    CGFloat w, iw;
+    NSInteger i;
+    NSArray *caps = @[@"延后0.1秒", @"重置", @"提前0.1秒"];
+    NSArray *glyphs = @[@"◁|", @"↺", @"|▷"];
+
+    if (!g || g.state != UIGestureRecognizerStateBegan) return;
+
+    card = [self subSheetCard:ACLyricOffsetTitle() height:200];
+    if (!card) return;
+    gLyricSpeedCard = card;
+
+    w = card.bounds.size.width;
+    iw = w / 3.0;
+
+    for (i = 0; i < 3; i++) {
+        UILabel *gl = [self label:glyphs[(NSUInteger)i]
+                             size:27 color:[UIColor whiteColor] bold:NO];
+        UILabel *cp = [self label:caps[(NSUInteger)i]
+                             size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+
+        gl.frame = CGRectMake(iw * (CGFloat)i, 62, iw, 36);
+        gl.textAlignment = NSTextAlignmentCenter;
+        [card addSubview:gl];
+
+        cp.frame = CGRectMake(iw * (CGFloat)i, 100, iw, 15);
+        cp.textAlignment = NSTextAlignmentCenter;
+        [card addSubview:cp];
+
+        b.frame = CGRectMake(iw * (CGFloat)i, 56, iw, 66);
+        b.backgroundColor = [UIColor clearColor];
+        if (i == 0) {
+            [b addTarget:self action:@selector(onLyricLater) forControlEvents:UIControlEventTouchUpInside];
+        } else if (i == 1) {
+            [b addTarget:self action:@selector(onLyricReset) forControlEvents:UIControlEventTouchUpInside];
+        } else {
+            [b addTarget:self action:@selector(onLyricEarlier) forControlEvents:UIControlEventTouchUpInside];
+        }
+        [card addSubview:b];
+    }
+
+    line = [[UIView alloc] initWithFrame:CGRectMake(0, 133, w, 0.5)];
+    line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+    line.userInteractionEnabled = NO;
+    [card addSubview:line];
+
+    done = [UIButton buttonWithType:UIButtonTypeCustom];
+    done.frame = CGRectMake(0, 133.5, w, 66);
+    [done setTitle:@"完成" forState:UIControlStateNormal];
+    [done setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    done.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightMedium];
+    done.backgroundColor = [UIColor clearColor];
+    [done addTarget:self action:@selector(closeTopSheet) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:done];
+}
+
 - (void)syncLyricColorBtn
 {
     if (!gLyricColorBtn) return;
@@ -12578,6 +12743,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     if (t1 <= t0) t0 = t1 - 0.001;
 
     r = (cur - t0) / (t1 - t0);
+
     if (r < 0.0) r = 0.0;
     if (r > 1.0) r = 1.0;
     return r;
@@ -12729,6 +12895,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 
     if (p) {
         cur = ACPlayerNum(p, @"currentTime");
+        cur += ACLyricOffsetVal();
     }
 
     for (i = 0; i < n; i++) {
