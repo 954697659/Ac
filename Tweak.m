@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.2.0";
+static NSString * const kACVersion     = @"1.2.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7029,7 +7029,6 @@ static __weak UIButton *gLyricShowBtn = nil;
 static BOOL gLyricVisible = NO;
 static BOOL gLyricWant = NO;
 static __weak UILabel *gLyricA = nil;
-static __weak UILabel *gLyricB = nil;
 static BOOL gLyricOn = NO;
 
 static Class ACMusicPlayerClass(void)
@@ -7159,14 +7158,22 @@ static NSAttributedString *ACNeonText(NSString *s, UIFont *f, UIColor *fill,
     if (!f) f = [UIFont systemFontOfSize:13.0];
     if (!fill) fill = [UIColor whiteColor];
 
+    NSShadow *sh = [[NSShadow alloc] init];
+
     ps.alignment = align;
     ps.lineBreakMode = NSLineBreakByTruncatingTail;
+
+    /* 深色投影：白底上也能看清，深底上不显眼 */
+    sh.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.92];
+    sh.shadowBlurRadius = 4.0;
+    sh.shadowOffset = CGSizeMake(0, 0.5);
 
     a[NSFontAttributeName] = f;
     a[NSForegroundColorAttributeName] = fill;
     a[NSStrokeColorAttributeName] = neon;
     a[NSStrokeWidthAttributeName] = @(stroke);
     a[NSParagraphStyleAttributeName] = ps;
+    a[NSShadowAttributeName] = sh;
 
     return [[NSAttributedString alloc] initWithString:s attributes:a];
 }
@@ -11620,7 +11627,7 @@ static UIImage *ACNELogoImage(void)
 {
     UIView *root = self.window.rootViewController.view;
     UIView *box;
-    UILabel *la, *lb;
+    UILabel *la;
     CGFloat cw, y;
 
     if (!root || !lines.count) return;
@@ -11660,21 +11667,6 @@ static UIImage *ACNELogoImage(void)
     [box addSubview:la];
     gLyricA = la;
 
-    lb = [[UILabel alloc] initWithFrame:CGRectMake(cw / 2.0, 0, cw / 2.0, 22.0)];
-    lb.textColor = [UIColor colorWithWhite:1.0 alpha:0.45];
-    lb.font = [UIFont systemFontOfSize:13.0];
-    lb.textAlignment = NSTextAlignmentLeft;
-    lb.numberOfLines = 1;
-    lb.backgroundColor = [UIColor clearColor];
-    lb.userInteractionEnabled = NO;
-    lb.layer.shadowColor = [UIColor colorWithRed:0.30 green:1.0 blue:0.55 alpha:1.0].CGColor;
-    lb.layer.shadowRadius = 5.0;
-    lb.layer.shadowOpacity = 0.65;
-    lb.layer.shadowOffset = CGSizeZero;
-    lb.layer.masksToBounds = NO;
-    [box addSubview:lb];
-    gLyricB = lb;
-
     [gLyricTimer invalidate];
     gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.3
                                                    target:self
@@ -11690,11 +11682,10 @@ static UIImage *ACNELogoImage(void)
     double cur = 0.0;
     NSInteger i, n, idx = -1;
     UIView *box = gLyricBar;
-    UILabel *la = gLyricA, *lb = gLyricB;
-    CGFloat cw, h, half, y, wa, wb;
-    NSString *sa, *sb;
-    UIFont *fa, *fb;
-    BOOL two;
+    UILabel *la = gLyricA;
+    CGFloat cw, h, y;
+    NSString *sa;
+    UIFont *fa;
 
     if (!box || !gLyricOn || !gLyricVisible) {
         [gLyricTimer invalidate];
@@ -11720,34 +11711,17 @@ static UIImage *ACNELogoImage(void)
     if (idx == gLyricHi) return;
     gLyricHi = idx;
 
-    if (!la || !lb) return;
+    if (!la) return;
 
     cw = box.bounds.size.width;
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
-    half = (cw - 12.0) / 2.0;
 
     sa = ((idx >= 0 && idx < n) ? gLyricLines[idx][@"s"] : @"");
-    sb = ((idx + 1 >= 0 && idx + 1 < n) ? gLyricLines[idx + 1][@"s"] : @"");
-
     fa = [UIFont boldSystemFontOfSize:13.5];
-    fb = [UIFont systemFontOfSize:13.0];
-    wa = sa.length ? [sa sizeWithAttributes:@{NSFontAttributeName: fa}].width : 0.0;
-    wb = sb.length ? [sb sizeWithAttributes:@{NSFontAttributeName: fb}].width : 0.0;
-    two = (sb.length > 0 && wa <= half && wb <= half);
 
-    if (two) {
-        la.frame = CGRectMake(0, y, half, 20.0);
-        lb.hidden = NO;
-        lb.frame = CGRectMake(cw - half, y, half, 20.0);
-        la.attributedText = ACNeonText(sa, fa, [UIColor whiteColor], NSTextAlignmentRight, -2.8, 1.0);
-        lb.attributedText = ACNeonText(sb, fb, [UIColor colorWithWhite:1.0 alpha:0.82], NSTextAlignmentLeft, -1.9, 0.7);
-    } else {
-        la.frame = CGRectMake(0, y, cw, 20.0);
-        la.attributedText = ACNeonText(sa, fa, [UIColor whiteColor], NSTextAlignmentCenter, -2.8, 1.0);
-        lb.hidden = YES;
-        lb.attributedText = nil;
-    }
+    la.frame = CGRectMake(0, y, cw, 20.0);
+    la.attributedText = ACNeonText(sa, fa, [UIColor whiteColor], NSTextAlignmentCenter, -2.8, 1.0);
 }
 
 - (void)onMusicClose
