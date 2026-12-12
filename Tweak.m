@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.5.5";
+static NSString * const kACVersion     = @"1.5.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1655,6 +1655,7 @@ static BOOL gQQFavReading = NO;   /* 正在抄列表，别重入 */
 static NSMutableArray *gQQFavAccum = nil;   /* 翻页累积下来的歌 */
 static NSInteger gQQFavPage = 0;
 static BOOL gQQFavScrolled = NO;
+static BOOL gQQFavApiSent = NO;
 static id gQQHiddenWV = nil;
 static BOOL gQQFavWebTried = NO;
 static NSInteger gQQCookieCount = 0;
@@ -1882,6 +1883,9 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin;
 - (NSMutableArray *)qqFavRowsFromLinks:(NSString *)body uin:(NSString *)uin;
+- (void)qqFavApiStart:(NSString *)uin;
+- (void)qqFavApiPoll:(NSInteger)step uin:(NSString *)uin;
+- (NSMutableArray *)qqFavRowsFromJson:(NSString *)text;
 - (void)qqFavNextPage:(NSInteger)page uin:(NSString *)uin;
 - (void)qqFavFinish;
 - (NSString *)qqFavScriptSource;
@@ -8851,6 +8855,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     gQQFavAccum = nil;
     gQQFavPage = 0;
     gQQFavScrolled = NO;
+    gQQFavApiSent = NO;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
@@ -8993,7 +8998,133 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         return;
     }
 
+    if (step <= 6) {
+        /* 先走接口：网页自己在用同一个域，带上登录 cookie 一次就能拿全 35 首 */
+        if (!gQQFavApiSent) {
+            gQQFavApiSent = YES;
+            [self qqFavApiStart:uin];
+        }
+        [self qqFavApiPoll:step uin:uin];
+        return;
+    }
+
     [self qqFavDomRead:step uin:uin];
+}
+
+/* 在网页里发一次 fetch 取「我喜欢」全量，结果放 window.__acFav 里等原生来读 */
+- (void)qqFavApiStart:(NSString *)uin
+{
+    NSString *u = [NSString stringWithFormat:
+        @"https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg"
+        @"?ct=20&cid=205360956&userid=%@&reqtype=3&sin=0&ein=99&format=json&_=", uin];
+    NSString *js = [NSString stringWithFormat:
+        @"(function(){"
+        @"if(window.__acFav){return 'skip';}"
+        @"window.__acFav='';"
+        @"var u='%@'+Date.now();"
+        @"try{fetch(u,{credentials:'include'})"
+        @".then(function(r){return r.text()})"
+        @".then(function(t){window.__acFav='R:'+t})"
+        @"['catch'](function(e){window.__acFav='E:'+e});"
+        @"return 'go';}catch(e){window.__acFav='E:'+e;return 'go';}"
+        @"})()", u];
+
+    [self qqWebEval:js done:^(id r) {}];
+}
+
+- (void)qqFavApiPoll:(NSInteger)step uin:(NSString *)uin
+{
+    [self qqWebEval:@"(function(){try{return window.__acFav||'';}catch(e){return '';}})()"
+               done:^(id r) {
+        NSString *v = [r isKindOfClass:[NSString class]] ? [(NSString *)r copy] : nil;
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gQQFavPanel) return;
+
+            if (v.length > 2 && ([v hasPrefix:@"R:"] || [v hasPrefix:@"E:"])) {
+                if ([v hasPrefix:@"E:"]) {
+                    ACQQFavNote(@"接口没发出去");
+                    [self qqFavDomRead:7 uin:uin];
+                    return;
+                }
+
+                NSMutableArray *rows = [self qqFavRowsFromJson:[v substringFromIndex:2]];
+
+                if (rows.count) {
+                    [self qqFavApplyRows:rows];
+                    [self qqFavPanelClose];
+                    return;
+                }
+
+                ACQQFavNote(@"接口没给歌（见下一行原文）");
+                {
+                    NSString *snip = [v substringFromIndex:2];
+                    if (snip.length > 260) snip = [snip substringToIndex:260];
+                    ACQQFavNote([NSString stringWithFormat:@"接口原文：%@", snip]);
+                }
+                [self qqFavDomRead:7 uin:uin];
+                return;
+            }
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self qqFavTitlePoll:step + 1 uin:uin]; });
+        });
+    }];
+}
+
+/* 接口 JSON → 行 */
+- (NSMutableArray *)qqFavRowsFromJson:(NSString *)text
+{
+    NSMutableArray *rows = [NSMutableArray array];
+    NSData *d = [text dataUsingEncoding:NSUTF8StringEncoding];
+    id root = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
+
+    if (![root isKindOfClass:[NSDictionary class]]) return rows;
+
+    id data = ((NSDictionary *)root)[@"data"];
+    id list = nil;
+
+    if ([data isKindOfClass:[NSDictionary class]]) {
+        NSString *k;
+
+        for (k in @[@"songlist", @"songList", @"list", @"song_list"]) {
+            if ([data[k] isKindOfClass:[NSArray class]]) { list = data[k]; break; }
+        }
+    }
+
+    if ([list isKindOfClass:[NSArray class]]) {
+        id it;
+
+        for (it in (NSArray *)list) {
+            if (![it isKindOfClass:[NSDictionary class]]) continue;
+
+            NSDictionary *o = it;
+            NSString *mid = o[@"songmid"];
+            NSString *name = o[@"songname"] ?: o[@"name"];
+            NSString *ar = o[@"singername"];
+
+            if (![mid isKindOfClass:[NSString class]]) mid = o[@"mid"];
+            if (![mid isKindOfClass:[NSString class]] || !mid.length) continue;
+            if (![name isKindOfClass:[NSString class]]) name = @"未知歌曲";
+            if (![ar isKindOfClass:[NSString class]] || !ar.length) {
+                id sg = o[@"singer"];
+
+                if ([sg isKindOfClass:[NSArray class]] && [(NSArray *)sg count]) {
+                    id s0 = [(NSArray *)sg firstObject];
+
+                    if ([s0 isKindOfClass:[NSDictionary class]] && [s0[@"name"] isKindOfClass:[NSString class]]) ar = s0[@"name"];
+                }
+            }
+            if (![ar isKindOfClass:[NSString class]] || !ar.length) ar = @"未知歌手";
+
+            if (name.length > 60) name = [name substringToIndex:60];
+            if (ar.length > 24) ar = [ar substringToIndex:24];
+            [rows addObject:@{@"id": mid, @"name": name, @"artist": ar, @"vip": @NO, @"src": @"qq"}];
+            if (rows.count >= 200) break;
+        }
+    }
+
+    return rows;
 }
 
 - (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin
@@ -10178,6 +10309,10 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.5.6", @"d": @"2026-12-12",
+          @"log": @"10 首是网页自己截断的（旧门户只给未登录/非客户端 10 首，下面就是「请下载客户端」）\n"
+                  @"所以改成先让网页自己发一次接口请求（同域，带你的登录态），一次拿全「我喜欢」\n"
+                  @"接口要是也不给，才退回抄页面那 10 首"},
         @{@"v": @"1.5.5", @"d": @"2026-12-12",
           @"log": @"补一个保底：没有「下一页」按钮时，先滚到页面底部等 1.4 秒再读一次，防止列表是懒加载的"},
         @{@"v": @"1.5.4", @"d": @"2026-12-12",
