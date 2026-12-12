@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.1";
+static NSString * const kACVersion     = @"1.6.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1538,7 +1538,7 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
 
     hit = ACHitViewAt(p, &win);
     if (!win || !hit) {
-        gTapLastHit = @"没命中视图";
+        gTapLastHit = @"未匹配到视图";
         if (ACHIDReady() && ACHIDAllowed()) {
             gTapLastInfo = @"点击：系统 HID 通道";
             ACHIDTap(p, hold, done);
@@ -1811,6 +1811,7 @@ static NSMutableDictionary *ACNewStep(NSString *type)
         d[@"rh"] = @0;
         d[@"retry"]  = @(1);
         d[@"retryCnt"] = @(0);
+        d[@"failOn"] = @YES;
     } else if ([type isEqualToString:@"swipe"]) {
         d[@"x1"] = @0;
         d[@"y1"] = @0;
@@ -2135,6 +2136,7 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
     BOOL clickAfter = step[@"click"] ? [step[@"click"] boolValue] : YES;
     double retrySec = step[@"retry"] ? [step[@"retry"] doubleValue] : 1.0;
     NSInteger retryCnt = step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0;
+    BOOL failOn = step[@"failOn"] ? [step[@"failOn"] boolValue] : YES;
     NSInteger attempt = 0;
     NSInteger staleTries = 0;
     BOOL hitOK = NO;
@@ -2207,13 +2209,13 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
                                                  (regOff.origin.y + hits[0].y + th / 2.0) / s2);
 
                         ACDoClickNow(cp);
-                        ACNotify([NSString stringWithFormat:@"识图命中 %.2f → 点击 (%.0f,%.0f)",
+                        ACNotify([NSString stringWithFormat:@"识图匹配 %.2f → 点击 (%.0f,%.0f)",
                                   hits[0].score, cp.x, cp.y]);
                     }
                 } else if (hitOK) {
-                    ACNotify([NSString stringWithFormat:@"识图命中 %.2f", hits[0].score]);
+                    ACNotify([NSString stringWithFormat:@"识图匹配 %.2f", hits[0].score]);
                 } else if (attempt == 1) {
-                    ACNotify([NSString stringWithFormat:@"识图未命中（匹配阈值 %@）", ACThreshText(thresh)]);
+                    ACNotify([NSString stringWithFormat:@"识图未匹配（阈值 %@）", ACThreshText(thresh)]);
                 }
             } else {
                 ACNotify(@"识图：截图或模板读取失败");
@@ -2235,9 +2237,9 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
                 break;
             }
 
-            if (attempt > retryCnt) break;
+            if (!failOn || attempt > retryCnt) break;
 
-            ACNotify([NSString stringWithFormat:@"识图未命中 → %@后重试（第 %ld 次）",
+            ACNotify([NSString stringWithFormat:@"识图未匹配 → %@后重试（第 %ld 次）",
                       ACDurText(retrySec), (long)attempt]);
             if (!ACWait((int)(retrySec * 1000.0))) return NO;
         }
@@ -2247,6 +2249,10 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
 
     if (hitOK) {
         return ACExecSteps(step[@"ok"], depth + 1);
+    }
+    if (!failOn) {
+        ACNotify(@"识图失败：失败分支已关，跳过");
+        return gRunning;
     }
     return ACExecSteps(step[@"fail"], depth + 1);
 }
@@ -2590,6 +2596,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)applyOrientationLayout;
 - (void)keepBallOnScreen;
 - (void)snapBallToEdge:(BOOL)animated;
+- (void)onToggleFail:(UIButton *)b;
 - (void)onToggleFold:(UIButton *)b;
 - (void)hideBallByPress;
 - (void)showBallAgain;
@@ -3468,6 +3475,22 @@ static void ACGlassify(UIView *v, CGFloat r)
     [root addSubview:_ball];
 }
 
+- (void)onToggleFail:(UIButton *)b
+{
+    id step = objc_getAssociatedObject(b, "step");
+    BOOL cur;
+
+    if (![step isKindOfClass:[NSDictionary class]]) return;
+
+    cur = ([(NSDictionary *)step objectForKey:@"failOn"] == nil)
+        ? YES
+        : [[(NSDictionary *)step objectForKey:@"failOn"] boolValue];
+    [(NSMutableDictionary *)step setObject:@(!cur) forKey:@"failOn"];
+    ACSaveScript();
+    [self refreshList];
+    [self setHUD:(cur ? @"识图失败：失败分支已关" : @"识图失败：失败分支已开")];
+}
+
 - (void)onToggleFold:(UIButton *)b
 {
     id step = objc_getAssociatedObject(b, "step");
@@ -3544,6 +3567,66 @@ static void ACGlassify(UIView *v, CGFloat r)
     } else {
         _ball.frame = f;
         [self layoutPanel];
+    }
+}
+
+/* 悬浮球永远压在面板之上；面板盖到球时，把球挪到面板外最近的一侧 */
+- (void)keepBallClearOfPanel:(BOOL)animated
+{
+    CGRect vis, pf, bf, r, aim;
+    CGFloat gap = 10.0;
+    CGPoint c[4];
+    NSInteger i, pick = -1;
+
+    if (!_ball || !_ball.superview) return;
+
+    [_ball.superview bringSubviewToFront:_ball];
+
+    if (gBallHidden || !_panel || _panel.hidden || !_panel.superview) return;
+
+    vis = ACOverlayVisibleRect(self.window);
+    pf = _panel.frame;
+    bf = _ball.frame;
+
+    if (!CGRectIntersectsRect(CGRectInset(bf, -8.0, -8.0), pf)) return;
+
+    c[0] = CGPointMake(CGRectGetMaxX(pf) + gap, bf.origin.y);
+    c[1] = CGPointMake(CGRectGetMinX(pf) - gap - bf.size.width, bf.origin.y);
+    c[2] = CGPointMake(bf.origin.x, CGRectGetMinY(pf) - gap - bf.size.height);
+    c[3] = CGPointMake(bf.origin.x, CGRectGetMaxY(pf) + gap);
+
+    for (i = 0; i < 4; i++) {
+        r = CGRectMake(c[i].x, c[i].y, bf.size.width, bf.size.height);
+        if (r.origin.x < vis.origin.x + 4.0) continue;
+        if (CGRectGetMaxX(r) > CGRectGetMaxX(vis) - 4.0) continue;
+        if (r.origin.y < vis.origin.y + 26.0) continue;
+        if (CGRectGetMaxY(r) > CGRectGetMaxY(vis) - 26.0) continue;
+        if (CGRectIntersectsRect(r, pf)) continue;
+        pick = i;
+        break;
+    }
+
+    if (pick < 0) {
+        aim = bf;
+        aim.origin.x = MIN(CGRectGetMaxX(pf) + gap, CGRectGetMaxX(vis) - bf.size.width - 4.0);
+        aim.origin.y = MAX(vis.origin.y + 26.0, CGRectGetMinY(pf) + 8.0);
+        if (aim.origin.x < vis.origin.x + 4.0) aim.origin.x = vis.origin.x + 4.0;
+    } else {
+        aim = CGRectMake(c[pick].x, c[pick].y, bf.size.width, bf.size.height);
+    }
+
+    if (CGRectEqualToRect(aim, bf)) return;
+
+    if (animated) {
+        [UIView animateWithDuration:0.20
+                              delay:0
+                            options:UIViewAnimationOptionCurveEaseOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            self->_ball.frame = aim;
+        } completion:nil];
+    } else {
+        _ball.frame = aim;
     }
 }
 
@@ -4560,6 +4643,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
     _panel.center = [self clampPanelCenter:center];
+    [self keepBallClearOfPanel:NO];
 }
 
 - (void)savePanelGeometry
@@ -4673,6 +4757,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [[NSUserDefaults standardUserDefaults] setBool:_panelOpen forKey:@"AC_panel_open"];
     if (_panelOpen) {
         [self refreshList];
+        [self keepBallClearOfPanel:YES];
     } else {
         _deleteMode = NO;
         [self refreshDeleteButton];
@@ -4812,7 +4897,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         return [NSString stringWithFormat:@"%@ · 匹配阈值 %@ · %@ · %@",
                 [step[@"regional"] boolValue] ? @"区域" : @"全局",
                 ACThreshText([step[@"thresh"] doubleValue]),
-                [step[@"click"] boolValue] ? @"命中后点击" : @"只识别",
+                [step[@"click"] boolValue] ? @"匹配后点击" : @"只识别",
                 has ? @"已选图" : @"未选图"];
     }
     if ([type isEqualToString:@"tap"]) {
@@ -4942,7 +5027,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         {
             CGFloat headH = 15.0;
             CGFloat detH = 12.0;
-            CGFloat textW = cardW - ([type isEqualToString:@"find"] ? 86 : 58);
+            CGFloat textW = cardW - ([type isEqualToString:@"find"] ? 132 : 58);
             CGFloat top = (cardH - (headH + 1.0 + detH)) / 2.0;
 
             head = [self label:[self headingForStep:step] size:11.5 color:[UIColor whiteColor] bold:YES];
@@ -4982,6 +5067,28 @@ static BOOL ACSetSystemVolume(CGFloat v)
             [fold addTarget:self action:@selector(onToggleFold:)
                    forControlEvents:UIControlEventTouchUpInside];
             [card addSubview:fold];
+
+            {
+                BOOL fOn = step[@"failOn"] ? [step[@"failOn"] boolValue] : YES;
+                UIButton *fo = [UIButton buttonWithType:UIButtonTypeCustom];
+                UIColor *fc = fOn ? ACGreen() : [UIColor colorWithWhite:1.0 alpha:0.34];
+
+                fo.tag = 9402;
+                fo.frame = CGRectMake(cardW - 87, (cardH - 22) / 2.0, 54, 22);
+                fo.backgroundColor = fOn
+                    ? [ACGreen() colorWithAlphaComponent:0.16]
+                    : [UIColor colorWithWhite:1.0 alpha:0.07];
+                fo.layer.cornerRadius = 11;
+                fo.layer.borderWidth = 0.8;
+                fo.layer.borderColor = [fc colorWithAlphaComponent:(fOn ? 0.62 : 0.28)].CGColor;
+                fo.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightBold];
+                [fo setTitle:(fOn ? @"失败 开" : @"失败 关") forState:UIControlStateNormal];
+                [fo setTitleColor:fc forState:UIControlStateNormal];
+                objc_setAssociatedObject(fo, "step", step, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [fo addTarget:self action:@selector(onToggleFail:)
+                     forControlEvents:UIControlEventTouchUpInside];
+                [card addSubview:fo];
+            }
 
             if (folded) {
                 detail.text = [detail.text stringByAppendingString:@" · 已收起"];
@@ -6243,7 +6350,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
     [card addSubview:b];
 
-    b = [self mini:([step[@"click"] boolValue] ? @"命中后点击" : @"命中后不点")
+    b = [self mini:([step[@"click"] boolValue] ? @"匹配后点击" : @"匹配后不点")
            action:@selector(onFindToggleClick:)];
     b.frame = CGRectMake(26 + half, y, half, 30);
     b.tag = 102;
@@ -6511,7 +6618,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     BOOL on = ![_editingStep[@"click"] boolValue];
     _editingStep[@"click"] = @(on);
-    [sender setTitle:(on ? @"命中后点击" : @"命中后不点")
+    [sender setTitle:(on ? @"匹配后点击" : @"匹配后不点")
             forState:UIControlStateNormal];
     ACSaveScript();
     [self refreshList];
@@ -6664,7 +6771,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             if (n > 0) {
                 CGFloat sc = ACShotScale();
                 best = hits[0].score;
-                msg = [NSString stringWithFormat:@"命中 ✓ %.2f  (%.0f,%.0f)",
+                msg = [NSString stringWithFormat:@"匹配 ✓ %.2f  (%.0f,%.0f)",
                        best,
                        (regOff.origin.x + hits[0].x + tw / 2.0) / sc,
                        (regOff.origin.y + hits[0].y + th / 2.0) / sc];
@@ -6672,7 +6779,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 MatchHit probe[8];
                 int m = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, 0.0, probe, 8);
                 if (m > 0) best = probe[0].score;
-                msg = [NSString stringWithFormat:@"未命中 ✗ 最高 %.2f / 匹配阈值 %@", best, ACThreshText(thresh)];
+                msg = [NSString stringWithFormat:@"未匹配 ✗ 最高 %.2f / 阈值 %@", best, ACThreshText(thresh)];
             }
         } else {
             msg = @"截图或模板读取失败，再试一次";
@@ -7901,7 +8008,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     if (tag == 406) {
         gTapDebug = sw.on;
         [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_tap_debug"];
-        [self setHUD:(sw.on ? @"点击调试开：每次点击会报命中哪一层" : @"点击调试已关")];
+        [self setHUD:(sw.on ? @"点击调试开：每次点击会报匹配到哪一层" : @"点击调试已关")];
         return;
     }
 
@@ -7926,7 +8033,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     lines = @[
         [NSString stringWithFormat:@"注入坐标 %.0f, %.0f", p.x, p.y],
         [NSString stringWithFormat:@"HID 通道：%@", ACHIDReady() ? @"可用" : @"不可用"],
-        [NSString stringWithFormat:@"命中视图：%@", gTapLastHit ? gTapLastHit : @"（没跑到）"],
+        [NSString stringWithFormat:@"匹配视图：%@", gTapLastHit ? gTapLastHit : @"（没跑到）"],
         [NSString stringWithFormat:@"实际通道：%@", gTapLastInfo ? gTapLastInfo : @"（没有回执）"]
     ];
 
@@ -14121,12 +14228,13 @@ completionHandler:^(BOOL ok) {
     CGFloat w;
     NSString *txt =
     @"1  「+」加动作：识图 / 点击 / 提示 / 等待 / 滑动\n"
-    @"2  识图＝截屏框住目标，命中就点它\n"
-    @"3  「如果 / 否则」＝命中、未命中各走一条\n"
+    @"2  识图＝截屏框住目标，匹配就点它\n"
+    @"3  「如果 / 否则」＝匹配、未匹配各走一条\n"
     @"4  「▶」循环跑，「−」进删除模式\n"
     @"5  音量+ 开始、音量− 停止\n"
     @"6  「•••」导出 / 导入加密配置\n"
-    @"7  面板可拖动、双指缩放，长按卡片排序";
+    @"7  面板可拖动、双指缩放，长按卡片排序\n"
+    @"8  识图卡「失败 开/关」＝关掉就不走失败分支";
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
 
