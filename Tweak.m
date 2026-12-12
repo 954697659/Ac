@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.7.3";
+static NSString * const kACVersion     = @"1.7.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -5470,6 +5470,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self pickRectThen:^(CGRect rect) {
         UIImage *shot = ACSnapshot();
         CGFloat s = ACShotScale();
+
+        [self restoreOverlayAfterPick];
         CGRect px;
         CGImageRef cg;
         UIImage *crop;
@@ -15345,6 +15347,7 @@ completionHandler:^(BOOL ok) {
     _swPreview = NO;
     _swDrag = 0;
     [self removeMask];
+    [self restoreOverlayAfterPick];
 
     if (done) done(a, b);
 }
@@ -15608,6 +15611,7 @@ completionHandler:^(BOOL ok) {
 {
     [self removeMask];
     _tapDone = nil;
+    [self restoreOverlayAfterPick];
     [self setHUD:@"已取消，坐标没变"];
 }
 
@@ -15618,6 +15622,7 @@ completionHandler:^(BOOL ok) {
 
     [self removeMask];
     _tapDone = nil;
+    [self restoreOverlayAfterPick];
 
     if (done) done(p);
 }
@@ -16080,6 +16085,7 @@ completionHandler:^(BOOL ok) {
     [self removeMask];
     _pickingRect = NO;
     gPickHasLimit = NO;
+    [self restoreOverlayAfterPick];
 
     if (done) done(r);
 }
