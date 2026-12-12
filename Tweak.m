@@ -220,7 +220,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.4.0";
+static NSString * const kACVersion     = @"1.4.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -12245,18 +12245,16 @@ static UIImage *ACNELogoImage(void)
     [self glowBtn:gLyricShowBtn on:gLyricVisible];
     [self syncLyricColorBtn];
 
-    if (gLyricVisible) {
-        gLyricHi = -2;
+    /* 关闭悬浮只是一行字消失，计时不能停：卡片里的整首歌词还要继续跟着走 */
+    if (!gLyricTimer) {
         [gLyricTimer invalidate];
-        gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.03
+        gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.02
                                                        target:self
                                                      selector:@selector(lyricTick)
                                                      userInfo:nil
                                                       repeats:YES];
-    } else {
-        [gLyricTimer invalidate];
-        gLyricTimer = nil;
     }
+    [self lyricTick];
 }
 
 - (void)onLyricColor
@@ -12457,6 +12455,10 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     t1 = (i + 1 < n) ? [lines[(NSUInteger)(i + 1)][@"t"] doubleValue] : (t0 + 4.0);
     if (t1 <= t0) t1 = t0 + 0.001;
 
+    /* 人声一般比时间戳稍晚起口：留 0.08 秒起填，再把剩余时间均分，收尾仍准点 */
+    t0 += 0.08;
+    if (t1 <= t0) t0 = t1 - 0.001;
+
     r = (cur - t0) / (t1 - t0);
     if (r < 0.0) r = 0.0;
     if (r > 1.0) r = 1.0;
@@ -12576,7 +12578,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     gLyricMaskB = mkB;
 
     [gLyricTimer invalidate];
-    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.03
+    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.02
                                                    target:self
                                                  selector:@selector(lyricTick)
                                                  userInfo:nil
