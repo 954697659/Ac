@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.5";
+static NSString * const kACVersion     = @"1.4.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1649,6 +1649,8 @@ static __weak UIView *gQQScrim = nil;        /* 抽屉后面的遮罩 */
 static NSMutableArray *gQQDissList = nil;    /* 我的歌单（含收藏） */
 static NSMutableArray *gQQHistory = nil;     /* 播放历史 */
 static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录键 */
+static UIView *gQQFavPanel = nil;   /* 读「我喜欢」的网页窗 */
+static id gQQFavWeb = nil;
 static id gQQHiddenWV = nil;
 static BOOL gQQFavWebTried = NO;
 static NSInteger gQQCookieCount = 0;
@@ -1871,6 +1873,11 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavApplyRows:(NSArray *)rows;
 - (void)qqFavGiveUp;
+- (void)onFavReadPage;
+- (void)onFavPanelCloseTap;
+- (void)qqFavPanelClose;
+- (void)qqFavPanelPoll:(NSInteger)step uin:(NSString *)uin;
+- (void)qqFavReadDom:(NSString *)uin;
 - (void)qqFavDiagSheet;
 - (void)onQQCollect;
 - (void)onQQPlaylistSquare;
@@ -8776,110 +8783,186 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 }
 
 /* 建/复用隐藏网页，然后去 y.qq.com 落地（同域才带得上 cookie） */
+/* 用一个看得见的网页窗去开「我喜欢」：跟登录页同一套写法（那套在真机上是好的），
+   页面上写了什么，用户自己也看得见，出问题不用猜 */
 - (void)qqFavViaWeb:(NSString *)uin
 {
     Class wvC = NSClassFromString(@"WKWebView");
     Class cfC = NSClassFromString(@"WKWebViewConfiguration");
-    UIViewController *root = self.window.rootViewController;
+    CGRect sb = ACScreenBounds();
+    UIView *mask, *card, *top;
+    id web;
+    CGFloat cw, ch;
+    UILabel *tt;
+
+    if (gQQFavPanel) {
+        [self qqFavPanelClose];
+        return;
+    }
 
     if (!wvC || !cfC) {
         dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
         wvC = NSClassFromString(@"WKWebView");
         cfC = NSClassFromString(@"WKWebViewConfiguration");
     }
-    if (!wvC || !cfC || !root) {
+    if (!wvC || !cfC || !self.window) {
         [self qqFavGiveUp];
         return;
     }
 
-    if (!gQQHiddenWV) {
+    cw = MIN(sb.size.width - 24, 430);
+    ch = MIN(sb.size.height - 120, 600);
+
+    mask = [[UIView alloc] initWithFrame:sb];
+    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78];
+    mask.tag = 9992;
+    [self.window.rootViewController.view addSubview:mask];
+    gQQFavPanel = mask;
+
+    card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
+                                                    (sb.size.height - ch) / 2.0, cw, ch)];
+    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:1.0];
+    card.layer.cornerRadius = 22;
+    card.layer.masksToBounds = YES;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [mask addSubview:card];
+
+    top = [[UIView alloc] initWithFrame:CGRectMake(0, 0, cw, 42)];
+    top.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    [card addSubview:top];
+
+    tt = [self label:@"从网页读「我喜欢」" size:13 color:[UIColor whiteColor] bold:YES];
+    tt.frame = CGRectMake(14, 12, cw - 28, 18);
+    [top addSubview:tt];
+
+    {
         id cfg = ((id (*)(id, SEL))objc_msgSend)((id)cfC, sel_registerName("alloc"));
-        id wv;
+        id wvAlloc;
 
         cfg = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("init"));
-        wv = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(
-                ((id (*)(id, SEL))objc_msgSend)((id)wvC, sel_registerName("alloc")),
-                sel_registerName("initWithFrame:configuration:"),
-                CGRectMake(-1400, -1400, 360, 640), cfg);
-        if (!wv) {
-            [self qqFavGiveUp];
-            return;
-        }
-        gQQHiddenWV = wv;
-        ((UIView *)wv).alpha = 0.02;      /* 0 的话内核不跑 */
-        ((UIView *)wv).userInteractionEnabled = NO;
-        [root.view addSubview:(UIView *)wv];
+        wvAlloc = ((id (*)(id, SEL))objc_msgSend)((id)wvC, sel_registerName("alloc"));
+        web = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(wvAlloc,
+                   sel_registerName("initWithFrame:configuration:"),
+                   CGRectMake(0, 42, cw, ch - 88), cfg);
+    }
+    if (!web) {
+        [self qqFavPanelClose];
+        [self qqFavGiveUp];
+        return;
     }
 
-    /* 直接开「我喜欢」那个网页，读它自己渲染出来的列表，不去猜接口 */
-    ((void (*)(id, SEL, id))objc_msgSend)(gQQHiddenWV, sel_registerName("loadRequest:"),
+    /* 桌面版 UA：手机页会弹"打开 QQ"，桌面页才给完整列表 */
+    @try {
+        [(id)web setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                          @"(KHTML, like Gecko) Version/16.0 Safari/605.1.15"
+                   forKey:@"customUserAgent"];
+    } @catch (NSException *e) { }
+
+    ((UIView *)web).backgroundColor = [UIColor whiteColor];
+    [card addSubview:(UIView *)web];
+    gQQFavWeb = web;
+
+    ((void (*)(id, SEL, id))objc_msgSend)(web, sel_registerName("loadRequest:"),
         [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/n/ryqq/profile/like/song"]]);
-    [self updateMusicNow:@"正在用网页打开「我喜欢」…"];
-    [self qqFavDomPoll:0 uin:uin];
+
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(12, ch - 40, (cw - 36) / 2.0, 32),
+                                    @"读这一页", self, @selector(onFavReadPage))];
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(cw / 2.0 + 6, ch - 40, (cw - 36) / 2.0, 32),
+                                    @"关掉", self, @selector(onFavPanelCloseTap))];
+
+    [self updateMusicNow:@"网页打开中，等它显示列表…"];
+    [self qqFavPanelPoll:0 uin:uin];
 }
 
-/* 等页面把歌渲染出来，再从 DOM 里抄名字和 mid */
-- (void)qqFavDomPoll:(NSInteger)step uin:(NSString *)uin
+- (void)onFavReadPage
+{
+    [self qqFavPanelPoll:0 uin:ACQQNumUin()];
+}
+
+- (void)onFavPanelCloseTap
+{
+    [self qqFavPanelClose];
+    [self updateMusicNow:@"网页窗已关掉"];
+}
+
+- (void)qqFavPanelClose
+{
+    UIView *p = gQQFavPanel;
+
+    gQQFavPanel = nil;
+    gQQFavWeb = nil;
+    [(UIView *)p removeFromSuperview];
+}
+
+- (void)qqFavPanelPoll:(NSInteger)step uin:(NSString *)uin
 {
     NSString *countJS = @"(function(){return document.querySelectorAll('.songlist__item').length+'';})()";
 
-    if (step >= 24) {
+    if (!gQQFavWeb) return;
+    if (step >= 22) {
+        ACQQFavNote(@"网页 14 秒内没渲染出列表行");
         [self qqFavGiveUp];
         return;
     }
 
     [self qqWebEval:countJS done:^(id r) {
-        NSInteger n = [r respondsToSelector:sel_registerName("integerValue")] ? [r integerValue] : 0;
+        NSInteger n = [r isKindOfClass:[NSString class]] ? [(NSString *)r integerValue] : 0;
 
         if (n <= 0) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ [self qqFavDomPoll:step + 1 uin:uin]; });
+                           dispatch_get_main_queue(), ^{ [self qqFavPanelPoll:step + 1 uin:uin]; });
             return;
         }
 
-        {
-            NSString *js =
-                @"(function(){var o=[],it=document.querySelectorAll('.songlist__item'),i,n,a,l,h,m;"
-                @"for(i=0;i<it.length;i++){n=it[i].querySelector('.songlist__songname_txt');"
-                @"a=it[i].querySelector('.songlist__artist');"
-                @"l=it[i].querySelector('a[href*=\"songDetail/\"]');m='';"
-                @"if(l){h=l.getAttribute('href')||'';m=h.split('songDetail/')[1]||'';m=m.split('?')[0];}"
-                @"o.push((n?n.textContent:'').trim()+'|'+(a?a.textContent:'').trim()+'|'+m);}"
-                @"return o.join('\\n');})()";
+        [self qqFavReadDom:uin];
+    }];
+}
 
-            [self qqWebEval:js done:^(id r2) {
-                NSString *txt = [r2 isKindOfClass:[NSString class]] ? r2 : nil;
-                NSMutableArray *rows = [NSMutableArray array];
+- (void)qqFavReadDom:(NSString *)uin
+{
+    NSString *js =
+        @"(function(){var o=[],it=document.querySelectorAll('.songlist__item'),i,n,a,l,h,m;"
+        @"for(i=0;i<it.length;i++){n=it[i].querySelector('.songlist__songname_txt');"
+        @"a=it[i].querySelector('.songlist__artist');"
+        @"l=it[i].querySelector('a[href*=\"songDetail/\"]');m='';"
+        @"if(l){h=l.getAttribute('href')||'';m=h.split('songDetail/')[1]||'';m=m.split('?')[0];}"
+        @"o.push((n?n.textContent:'').trim()+'|'+(a?a.textContent:'').trim()+'|'+m);}"
+        @"return o.join('\\n');})()";
 
-                if (txt.length) {
-                    NSArray *lines = [txt componentsSeparatedByString:@"\n"];
-                    NSString *ln;
+    [self qqWebEval:js done:^(id r) {
+        NSString *txt = [r isKindOfClass:[NSString class]] ? r : nil;
+        NSMutableArray *rows = [NSMutableArray array];
 
-                    for (ln in lines) {
-                        NSArray *f = [ln componentsSeparatedByString:@"|"];
-                        NSString *nm = f.count > 0 ? [f[0] stringByTrimmingCharactersInSet:
-                                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-                        NSString *ar = f.count > 1 ? [f[1] stringByTrimmingCharactersInSet:
-                                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-                        NSString *mid = f.count > 2 ? f[2] : @"";
+        if (txt.length) {
+            NSArray *lines = [txt componentsSeparatedByString:@"\n"];
+            NSString *ln;
 
-                        if (!nm.length) continue;
-                        if (!mid.length) mid = nm;
-                        if (!ar.length) ar = @"未知歌手";
-                        [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar,
-                                          @"vip": @NO, @"src": @"qq"}];
-                        if (rows.count >= 120) break;
-                    }
-                }
+            for (ln in lines) {
+                NSArray *f = [ln componentsSeparatedByString:@"|"];
+                NSString *nm = f.count > 0 ? [f[0] stringByTrimmingCharactersInSet:
+                                [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+                NSString *ar = f.count > 1 ? [f[1] stringByTrimmingCharactersInSet:
+                                [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+                NSString *mid = f.count > 2 ? f[2] : @"";
 
-                if (rows.count) {
-                    [self qqFavApplyRows:rows];
-                } else {
-                    ACQQFavNote([NSString stringWithFormat:@"网页渲染出 %ld 行，但没抄到歌名", (long)n]);
-                    [self qqFavGiveUp];
-                }
-            }];
+                if (!nm.length) continue;
+                if (!mid.length) mid = nm;
+                if (!ar.length) ar = @"未知歌手";
+                [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar,
+                                  @"vip": @NO, @"src": @"qq"}];
+                if (rows.count >= 120) break;
+            }
         }
+
+        if (!rows.count) {
+            ACQQFavNote(@"网页有列表行，但没抄到歌名");
+            [self qqFavGiveUp];
+            return;
+        }
+
+        [self qqFavPanelClose];
+        [self qqFavApplyRows:rows];
     }];
 }
 
@@ -9812,6 +9895,10 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.6", @"d": @"2026-12-12",
+          @"log": @"1.4.5 那个后台网页一点就闪退，撤掉，改成看得见的网页窗：跟登录页同一套写法\n"
+                  @"窗里直接就是「我喜欢」页，列表一出来自动抄下来并关窗；没出来可以点「读这一页」再试\n"
+                  @"抄到就填进播放列表，标题「我喜欢 · N 首」"},
         @{@"v": @"1.4.5", @"d": @"2026-12-12",
           @"log": @"「我喜欢」最后的办法改了：直接开 y.qq.com 的「我喜欢」页面，等它自己把歌渲染出来，从页面元素里抄歌名和 mid\n"
                   @"上一版在网页里发请求被跨域挡了，所以一直静默失败；这次不发请求，只读页面"},
