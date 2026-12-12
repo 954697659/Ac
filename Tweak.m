@@ -221,7 +221,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.8";
+static NSString * const kACVersion     = @"1.3.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2392,6 +2392,8 @@ static NSString *ACQQAvatarURL(void)
 - (BOOL)installSystemVolumeObserver;
 - (void)removeSystemVolumeObserver;
 - (void)onSystemVolumeChanged:(NSNotification *)n;
+- (void)volPoll;
+- (void)rearmVolumeAudio;
 - (void)onAppBackground:(NSNotification *)n;
 - (void)endBackgroundTaskIfNeeded;
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i;
@@ -2606,6 +2608,8 @@ static BOOL ACQQPayVip(NSDictionary *o);
     NSInteger      _pickCorner;
     BOOL           _panelOpen;
     id              _volSession;
+    NSTimer        *_volTimer;
+    NSInteger       _volArmTick;
     CGFloat         _volLast;
     id              _volView;
     id              _volPlayer;
@@ -7586,13 +7590,13 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
             sw.on = NO;
             gClickMode = 0;
             [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:@"AC_click_mode"];
-            [self setHUD:@"这台机器用不了 HID，已留在 UIKit"];
+            [self setHUD:@"这台机器用不了系统点击，已保持关闭"];
             return;
         }
         gClickMode = sw.on ? 1 : 0;
         [[NSUserDefaults standardUserDefaults] setInteger:gClickMode forKey:@"AC_click_mode"];
         [[NSUserDefaults standardUserDefaults] synchronize];
-        [self setHUD:(gClickMode == 1 ? @"点击引擎：只用系统 HID" : @"点击引擎：自动（管线不通自动换 HID）")];
+        [self setHUD:(gClickMode == 1 ? @"系统点击模式：开（仅越狱有效）" : @"系统点击模式：关（自动回落）")];
         return;
     }
 
@@ -7824,20 +7828,10 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                      on:gBlockBrowserJump rowTag:401];
 
     y = [self switchRowC:card y:y width:w
-                  title:@"HID 点击引擎"
-                    sub:@"关＝自动回落 · 开＝只用系统 HID"
+                  title:@"系统点击模式"
+                    sub:@"仅限越狱有效（可防检测封号）"
                      on:(gClickMode == 1) rowTag:405];
 
-    y = [self switchRowC:card y:y width:w
-                  title:@"点击调试"
-                    sub:@"每次点击在顶部报走了哪条通道"
-                     on:gTapDebug rowTag:406];
-
-    y = [self subSheetRow:card y:y width:w
-                    title:@"测试点击"
-                      sub:@"点一下要测的位置，再注入并报结果"
-                    color:[UIColor colorWithWhite:1.0 alpha:0.10]
-                    block:^{ [self onClickTest]; }];
 
     y = [self subSheetRow:card y:y + 4 width:w
                     title:@"关闭" sub:nil
@@ -15825,6 +15819,55 @@ completionHandler:^(BOOL ok) {
     }
 }
 
+- (void)volPoll
+{
+    CGFloat v;
+
+    if (!_volSession) return;
+
+    @try { v = [[_volSession valueForKey:@"outputVolume"] floatValue]; }
+    @catch (NSException *e) { return; }
+
+    if (_volSelfSet) {
+        _volLast = v;
+        return;
+    }
+
+    /* 兜底轮询：有些机器 KVO / 通知收不到（宿主 App 抢了音频会话），靠这条也能抓到 */
+    if (v > _volLast + 0.02) {
+        _volLast = v;
+        [self onVolumeKey:YES];
+        [self normalizeSystemVolume:v];
+    } else if (v < _volLast - 0.02) {
+        _volLast = v;
+        [self onVolumeKey:NO];
+        [self normalizeSystemVolume:v];
+    }
+
+    _volArmTick++;
+    if (_volArmTick % 40 == 0) [self rearmVolumeAudio];
+}
+
+- (void)rearmVolumeAudio
+{
+    NSError *err = nil;
+    id<ACVolPlayerProto> p = (id<ACVolPlayerProto>)_volPlayer;
+
+    if (!_volSession) return;
+
+    @try {
+        ((BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend)(_volSession,
+            sel_registerName("setActive:error:"), YES, &err);
+    } @catch (NSException *e) { }
+
+    if (p) {
+        BOOL playing = NO;
+
+        @try { playing = [p isPlaying]; } @catch (NSException *e) { playing = NO; }
+        if (!playing) ACPlayerVoid(p, @"play");
+    }
+}
+
 - (BOOL)volKeysOn
 {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_vol_keys"];
@@ -15836,7 +15879,19 @@ completionHandler:^(BOOL ok) {
     Class cls;
 
     if (on) {
-        if (_volSession) return;
+        if (_volSession) {
+            /* 已经开着但定时器没了（比如中途被系统回收），补上再重新激活音频会话 */
+            if (!_volTimer) {
+                _volArmTick = 0;
+                _volTimer = [NSTimer scheduledTimerWithTimeInterval:0.12
+                                                              target:self
+                                                            selector:@selector(volPoll)
+                                                            userInfo:nil
+                                                             repeats:YES];
+            }
+            [self rearmVolumeAudio];
+            return;
+        }
 
         cls = NSClassFromString(@"AVAudioSession");
         if (!cls) {
@@ -15860,6 +15915,17 @@ completionHandler:^(BOOL ok) {
 
         [self installSystemVolumeObserver];
 
+        if (_volTimer) {
+            [_volTimer invalidate];
+            _volTimer = nil;
+        }
+        _volArmTick = 0;
+        _volTimer = [NSTimer scheduledTimerWithTimeInterval:0.12
+                                                      target:self
+                                                    selector:@selector(volPoll)
+                                                    userInfo:nil
+                                                     repeats:YES];
+
         if (_volLast >= 0.985 || _volLast <= 0.015) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
@@ -15869,6 +15935,10 @@ completionHandler:^(BOOL ok) {
 
         NSLog(@"[AutoClicker] 音量键快捷键已开启");
     } else if (_volSession) {
+        if (_volTimer) {
+            [_volTimer invalidate];
+            _volTimer = nil;
+        }
         [self removeSystemVolumeObserver];
         [self teardownVolumeAudio];
         @try {
@@ -15963,14 +16033,21 @@ completionHandler:^(BOOL ok) {
 - (void)onVolumeKey:(BOOL)up
 {
     if (![self volKeysOn]) return;
-    if (_pickingRect || _mask) return;
-    {
 
-        UIView *root = self.window.rootViewController.view;
-        for (UIView *sv in root.subviews) {
-            if (sv.tag == 7777 || sv.tag == 8888) {
-                [self setHUD:@"先关掉当前编辑窗口"];
-                return;
+    /* 只有「开始」需要面板/编辑器让路，停止随时都能用，否则脚本会停不下来 */
+    if (up) {
+        if (_pickingRect || _mask) {
+            [self setHUD:@"先关掉当前编辑窗口"];
+            return;
+        }
+        {
+            UIView *root = self.window.rootViewController.view;
+
+            for (UIView *sv in root.subviews) {
+                if (sv.tag == 7777 || sv.tag == 8888) {
+                    [self setHUD:@"先关掉当前编辑窗口"];
+                    return;
+                }
             }
         }
     }
