@@ -137,7 +137,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.7.7";
+static NSString * const kACVersion     = @"1.8.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1780,6 +1780,12 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (void)onQQVipRawCopy;
 - (void)onGuessLike;
 - (void)qqVipEnrichAll;
+- (void)onMusicSrcPick:(UIButton *)b;
+- (void)kgLoadHot;
+- (void)kgLoadPage:(NSInteger)page title:(NSString *)title;
+- (void)kgSearch:(NSString *)kw;
+- (void)kgRecommend;
+- (void)kgFetchURLFor:(NSString *)hash at:(NSInteger)i;
 - (void)qqGuessLike;
 - (void)qqGuessRadio:(NSArray *)ids at:(NSInteger)idx;
 - (void)neGuessLike;
@@ -7448,7 +7454,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     }
 
     {
-        NSString *nick = (gMusicSrc == 1) ? gNENick : ACQQNick();
+        NSString *nick = (gMusicSrc == 1) ? gNENick : ((gMusicSrc == 2) ? @"酷狗音乐" : ACQQNick());
         UILabel *t = [self label:(nick.length ? nick : @"我的音乐")
                             size:14 color:[UIColor whiteColor] bold:YES];
         UILabel *sub;
@@ -7482,6 +7488,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
         if (gMusicSrc == 1) {
             sub = [self label:(ACNELogged() ? @"网易云音乐 · 已登录" : @"网易云音乐 · 未登录") size:9
+                        color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+        } else if (gMusicSrc == 2) {
+            sub = [self label:@"酷狗音乐 · 免登录（只做搜索和播放）" size:9
                         color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
         } else {
             sub = [self label:[NSString stringWithFormat:@"QQ %@ · 已登录", ACQQNumUin()] size:9
@@ -7594,6 +7603,11 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 {
     [self closeQQDrawer];
     if (gMusicSrc == 1) { [self neLoadFav]; return; }
+    if (gMusicSrc == 2) {
+        [self setHUD:@"酷狗这边只接了搜索和播放，没有「我喜欢」"];
+        [self kgLoadHot];
+        return;
+    }
     [self qqLoadFav];
 }
 
@@ -7628,6 +7642,10 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 {
     [self closeQQDrawer];
     if (gMusicSrc == 1) { [self neLoadPlaylists]; return; }
+    if (gMusicSrc == 2) {
+        [self setHUD:@"酷狗这边只接了搜索和播放，没有歌单"];
+        return;
+    }
     [self qqLoadPlaylistSquare];
 }
 
@@ -8343,6 +8361,10 @@ static NSMutableArray *ACQQRadioRows(NSDictionary *j)
 {
     if (gMusicSrc == 1) {
         [self neGuessLike];
+        return;
+    }
+    if (gMusicSrc == 2) {
+        [self kgRecommend];
         return;
     }
     [self qqGuessLike];
@@ -9976,6 +9998,33 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     }
 }
 
+- (void)onMusicSrcPick:(UIButton *)b
+{
+    NSInteger src = b.tag;
+
+    if (src < 0 || src > 2 || src == gMusicSrc) return;
+
+    gMusicSrc = src;
+    {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+        [ud setInteger:gMusicSrc forKey:@"AC_music_src"];
+        [ud synchronize];
+    }
+
+    [self setHUD:(src == 1 ? @"已切到网易云音乐" : (src == 2 ? @"已切到酷狗音乐" : @"已切回 QQ音乐"))];
+    [self closeTopSheet];
+    [self onMusicPlayer];
+
+    if (src == 1) {
+        if (ACNELogged()) [self neLoadFav];
+    } else if (src == 2) {
+        [self kgLoadHot];
+    } else if (ACQQLogged()) {
+        [self qqLoadFav];
+    }
+}
+
 - (void)closeNEPanel
 {
     if (gNEPanel) {
@@ -10357,6 +10406,276 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     [self onMusicPlayer];
 }
 
+static const char kQQLogoB64[] = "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";
+
+static const char kNEIconB64[] = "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";
+
+static const char kKGIconB64[] = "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";
+
+static UIImage *ACKGLogoImage(void)
+{
+    static UIImage *img = nil;
+
+    if (img) return img;
+
+    {
+        NSString *b64 = [[NSString alloc] initWithBytes:kKGIconB64
+                                                 length:sizeof(kKGIconB64) - 1
+                                               encoding:NSUTF8StringEncoding];
+        NSData *d = b64.length
+            ? [[NSData alloc] initWithBase64EncodedString:b64
+                                                  options:NSDataBase64DecodingIgnoreUnknownCharacters]
+            : nil;
+
+        if (d.length) img = [UIImage imageWithData:d scale:6.0];
+    }
+    return img;
+}
+
+static UIImage *ACNELogoImage(void)
+{
+    static UIImage *img = nil;
+
+    if (img) return img;
+
+    {
+        NSString *b64 = [[NSString alloc] initWithBytes:kNEIconB64
+                                                 length:sizeof(kNEIconB64) - 1
+                                               encoding:NSUTF8StringEncoding];
+        NSData *d = b64.length
+            ? [[NSData alloc] initWithBase64EncodedString:b64
+                                                  options:NSDataBase64DecodingIgnoreUnknownCharacters]
+            : nil;
+
+        if (d.length) img = [UIImage imageWithData:d scale:6.0];
+    }
+    return img;
+}
+
+static UIImage *ACQQLogoImage(void)
+{
+    static UIImage *img = nil;
+
+    if (img) return img;
+
+    {
+        NSString *b64 = [[NSString alloc] initWithBytes:kQQLogoB64
+                                                 length:sizeof(kQQLogoB64) - 1
+                                               encoding:NSUTF8StringEncoding];
+        NSData *d = b64.length
+            ? [[NSData alloc] initWithBase64EncodedString:b64
+                                                  options:NSDataBase64DecodingIgnoreUnknownCharacters]
+            : nil;
+
+        if (d.length) img = [UIImage imageWithData:d scale:6.0];
+    }
+    return img;
+}
+
+static NSString *ACKGPlain(NSString *t)
+{
+    if (![t isKindOfClass:[NSString class]]) return @"";
+
+    t = [t stringByReplacingOccurrencesOfString:@"<em>" withString:@""];
+    t = [t stringByReplacingOccurrencesOfString:@"</em>" withString:@""];
+    t = [t stringByReplacingOccurrencesOfString:@"<\\/em>" withString:@""];
+    t = [t stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"];
+    t = [t stringByReplacingOccurrencesOfString:@"&quot;" withString:@"\""];
+    return [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+static NSMutableArray *ACKGRows(NSDictionary *j)
+{
+    NSMutableArray *out = [NSMutableArray array];
+    id data = j[@"data"];
+    id lists = nil;
+
+    if ([data isKindOfClass:[NSDictionary class]]) lists = ((NSDictionary *)data)[@"lists"];
+    if (![lists isKindOfClass:[NSArray class]]) return out;
+
+    for (id it in (NSArray *)lists) {
+        NSString *hash, *name, *ar;
+        BOOL vip = NO;
+        id priv, pay;
+
+        if (![it isKindOfClass:[NSDictionary class]]) continue;
+        hash = it[@"FileHash"];
+        if (![hash isKindOfClass:[NSString class]] || !hash.length) hash = it[@"EMixSongID"];
+        if (![hash isKindOfClass:[NSString class]] || !hash.length) continue;
+
+        name = ACKGPlain(it[@"SongName"]);
+        if (!name.length) name = ACKGPlain(it[@"FileName"]);
+        if (!name.length) name = @"未知歌曲";
+
+        ar = ACKGPlain(it[@"SingerName"]);
+        if (!ar.length) ar = @"未知歌手";
+
+        priv = it[@"Privilege"];
+        pay = it[@"PayType"];
+        if ([priv isKindOfClass:[NSNumber class]] && [priv integerValue] >= 10) vip = YES;
+        if ([priv isKindOfClass:[NSString class]] && [priv integerValue] >= 10) vip = YES;
+        if ([pay isKindOfClass:[NSNumber class]] && [pay integerValue] > 0) vip = YES;
+        if ([pay isKindOfClass:[NSString class]] && [pay integerValue] > 0) vip = YES;
+
+        if (name.length > 60) name = [name substringToIndex:60];
+        if (ar.length > 24) ar = [ar substringToIndex:24];
+        [out addObject:@{@"id": hash, @"name": name, @"artist": ar,
+                         @"vip": @(vip), @"src": @"kg"}];
+        if (out.count >= 60) break;
+    }
+    return out;
+}
+
+- (void)kgLoadPage:(NSInteger)page title:(NSString *)title
+{
+    NSString *enc, *url;
+    NSMutableCharacterSet *allow = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+
+    [allow removeCharactersInString:@"&=?+#%"];
+    enc = [@"热歌" stringByAddingPercentEncodingWithAllowedCharacters:allow];
+    url = [NSString stringWithFormat:
+           @"https://songsearch.kugou.com/song_search_v2?keyword=%@&page=%ld&pagesize=30"
+           @"&platform=WebFilter&userid=0&clientver=&tag=em", enc ?: @"", (long)page];
+
+    [self updateMusicNow:@"正在连酷狗…"];
+
+    {
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+
+        [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
+    forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"https://www.kugou.com/" forHTTPHeaderField:@"Referer"];
+
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req
+            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSDictionary *j = ACJSONDict(d);
+            NSMutableArray *rows = ACKGRows(j);
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!rows.count) {
+                    [self updateMusicNow:@"酷狗这次没返回歌，等下再点一次"];
+                    return;
+                }
+                gMusicTracks = rows;
+                gMusicIndex = -1;
+                gMusicMiss = 0;
+                gMusicListName = [NSString stringWithFormat:@"%@ · %ld 首", title ?: @"酷狗", (long)rows.count];
+                [self reloadMusicRows];
+                [self updateMusicNow:ACMusicNowText()];
+            });
+        }] resume];
+    }
+}
+
+- (void)kgLoadHot
+{
+    [self kgLoadPage:1 title:@"酷狗 · 热歌"];
+}
+
+- (void)kgRecommend
+{
+    static NSArray *pool = nil;
+
+    if (!pool) pool = @[@"热歌", @"流行", @"轻音乐", @"钢琴", @"民谣", @"纯音乐"];
+
+    {
+        NSString *kw = pool[(NSUInteger)(arc4random_uniform((uint32_t)pool.count))];
+        [self kgSearch:kw];
+    }
+}
+
+- (void)kgSearch:(NSString *)kw
+{
+    NSString *enc, *url;
+    NSMutableCharacterSet *allow = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+
+    if (!kw.length) return;
+    [allow removeCharactersInString:@"&=?+#%"];
+    enc = [kw stringByAddingPercentEncodingWithAllowedCharacters:allow];
+    url = [NSString stringWithFormat:
+           @"https://songsearch.kugou.com/song_search_v2?keyword=%@&page=1&pagesize=30"
+           @"&platform=WebFilter&userid=0&clientver=&tag=em", enc ?: @""];
+
+    [self updateMusicNow:[NSString stringWithFormat:@"正在酷狗搜「%@」…", kw]];
+
+    {
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+
+        [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
+    forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"https://www.kugou.com/" forHTTPHeaderField:@"Referer"];
+
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req
+            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSDictionary *j = ACJSONDict(d);
+            NSMutableArray *rows = ACKGRows(j);
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!rows.count) {
+                    [self updateMusicNow:@"酷狗没搜到，换个词试试"];
+                    return;
+                }
+                gMusicTracks = rows;
+                gMusicIndex = -1;
+                gMusicMiss = 0;
+                gMusicListName = [NSString stringWithFormat:@"酷狗：%@ · %ld 首", kw, (long)rows.count];
+                [self reloadMusicRows];
+                [self updateMusicNow:ACMusicNowText()];
+            });
+        }] resume];
+    }
+}
+
+- (void)kgFetchURLFor:(NSString *)hash at:(NSInteger)i
+{
+    NSString *url;
+
+    if (!hash.length) return;
+
+    url = [NSString stringWithFormat:
+           @"https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=%@", hash];
+
+    {
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+
+        [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
+    forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"https://m.kugou.com/" forHTTPHeaderField:@"Referer"];
+
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req
+            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSDictionary *j = ACJSONDict(d);
+            NSString *u = [j[@"url"] isKindOfClass:[NSString class]] ? j[@"url"] : nil;
+
+            if (!u.length) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (i >= 0 && i < (NSInteger)gMusicTracks.count) {
+                        NSMutableDictionary *mt = [gMusicTracks[i] mutableCopy];
+
+                        mt[@"vip"] = @(YES);
+                        gMusicTracks[i] = mt;
+                        [self reloadMusicRows];
+                    }
+                    [self musicSkip:i why:@"酷狗这首要会员，先跳过"];
+                });
+                return;
+            }
+            if ([u hasPrefix:@"http://"]) {
+                u = [@"https://" stringByAppendingString:[u substringFromIndex:7]];
+            }
+
+            [[[NSURLSession sharedSession] dataTaskWithRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:u]]
+                completionHandler:^(NSData *ad, NSURLResponse *ar, NSError *ae) {
+                if (!ad.length) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self musicSkip:i why:nil]; });
+                    return;
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{ [self musicStartData:ad at:i]; });
+            }] resume];
+        }] resume];
+    }
+}
+
 - (void)onMusicPlayer
 {
     UIView *card;
@@ -10373,7 +10692,9 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self subSheetCard:((gMusicSrc == 1)
                                 ? (ACNELogged() ? @"网易云音乐" : @"音乐播放器")
-                                : (ACQQLogged() ? @"QQ音乐" : @"音乐播放器"))
+                                : ((gMusicSrc == 2)
+                                   ? @"酷狗音乐"
+                                   : (ACQQLogged() ? @"QQ音乐" : @"音乐播放器")))
                         height:392];
     cw = w - 24;
     gMusicCard = card;
@@ -10425,7 +10746,8 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 
         [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 300, sw2, 32),
                                         ((gMusicSrc == 1) ? @"搜索 网易云"
-                                         : (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲")),
+                                         : ((gMusicSrc == 2) ? @"搜索 酷狗"
+                                            : (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲"))),
                                         self, @selector(askMusicSearch))];
         [card addSubview:ACMusicCtrlBtn(CGRectMake(12 + sw2 + 8, 300, 74, 32),
                                         @"猜你喜欢", self, @selector(onGuessLike))];
@@ -10439,9 +10761,34 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 
     {
         BOOL ne = (gMusicSrc == 1);
-        BOOL on = ne ? ACNELogged() : ACQQLogged();
-        UIColor *tint = ne ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACQQGreen();
-        if (on) {
+        BOOL kg = (gMusicSrc == 2);
+        BOOL on = ne ? ACNELogged() : (kg ? YES : ACQQLogged());
+        UIColor *tint = ne
+            ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0]
+            : (kg ? [UIColor colorWithRed:0.13 green:0.55 blue:0.95 alpha:1.0] : ACQQGreen());
+        if (kg) {
+            UIButton *kb = [UIButton buttonWithType:UIButtonTypeCustom];
+
+            UIImage *lgK = ACKGLogoImage();
+
+            kb.frame = CGRectMake(12, 11, 28, 28);
+            kb.layer.cornerRadius = (lgK ? 5 : 14);
+            kb.layer.masksToBounds = YES;
+            if (lgK) {
+                [kb setImage:lgK forState:UIControlStateNormal];
+                kb.imageView.contentMode = UIViewContentModeScaleAspectFit;
+            } else {
+                kb.backgroundColor = [UIColor colorWithRed:0.13 green:0.55 blue:0.95 alpha:0.95];
+                kb.layer.borderWidth = 1.2;
+                kb.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+                [kb setTitle:@"酷" forState:UIControlStateNormal];
+                [kb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+                kb.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+            }
+            [kb addTarget:self action:@selector(onQQAvatarTap) forControlEvents:UIControlEventTouchUpInside];
+            [card addSubview:kb];
+            gQQLoginBtn = nil;
+        } else if (on) {
             UIButton *ab = [UIButton buttonWithType:UIButtonTypeCustom];
             UIImageView *av;
             UIView *dot;
@@ -10497,7 +10844,14 @@ static NSDictionary *ACNETrack(NSDictionary *s)
             [ib addTarget:self action:(ne ? @selector(onNELogin) : @selector(onQQLogin))
                 forControlEvents:UIControlEventTouchUpInside];
             if (ne) {
-                if (ic) {
+                UIImage *lg = ACNELogoImage();
+
+                if (lg) {
+                    [ib setImage:lg forState:UIControlStateNormal];
+                    ib.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                    ib.backgroundColor = [UIColor clearColor];
+                    ib.layer.cornerRadius = 5;
+                } else if (ic) {
                     [ib setImage:ic forState:UIControlStateNormal];
                     ib.tintColor = [UIColor whiteColor];
                 } else {
@@ -10506,44 +10860,102 @@ static NSDictionary *ACNETrack(NSDictionary *s)
                     ib.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
                 }
             } else {
-                [ib setTitle:@"QQ" forState:UIControlStateNormal];
-                [ib setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-                ib.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+                UIImage *lg = ACQQLogoImage();
+
+                if (lg) {
+                    [ib setImage:lg forState:UIControlStateNormal];
+                    ib.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                    ib.backgroundColor = [UIColor clearColor];
+                } else {
+                    [ib setTitle:@"QQ" forState:UIControlStateNormal];
+                    [ib setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+                    ib.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+                }
             }
             [card addSubview:ib];
             gQQLoginBtn = nil;
         }
 
         {
-            BOOL otherNE = !ne;
-            UIButton *ob = [UIButton buttonWithType:UIButtonTypeCustom];
-            UIImage *ic2 = [UIImage systemImageNamed:@"music.note"];
+            NSInteger slotX = 46;
+            NSInteger src;
 
-            ob.frame = CGRectMake(46, 11, 28, 28);
-            ob.layer.cornerRadius = 14;
-            ob.layer.masksToBounds = YES;
-            ob.alpha = 0.62;
-            ob.backgroundColor = otherNE
-                ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:0.95]
-                : ACQQGreen();
-            ob.layer.borderWidth = 1.0;
-            ob.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
-            [ob addTarget:self action:@selector(onMusicSrcToggle) forControlEvents:UIControlEventTouchUpInside];
-            if (otherNE) {
-                if (ic2) {
-                    [ob setImage:ic2 forState:UIControlStateNormal];
-                    ob.tintColor = [UIColor whiteColor];
+            for (src = 0; src <= 2; src++) {
+                UIButton *ob;
+                UIColor *bg;
+                UIImage *ic2;
+
+                if (src == gMusicSrc) continue;
+
+                ob = [UIButton buttonWithType:UIButtonTypeCustom];
+                ob.frame = CGRectMake(slotX, 13, 24, 24);
+                ob.tag = src;
+                ob.layer.cornerRadius = 12;
+                ob.layer.masksToBounds = YES;
+                ob.alpha = 0.62;
+                ob.layer.borderWidth = 1.0;
+                ob.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+                ob.titleLabel.font = [UIFont systemFontOfSize:9 weight:UIFontWeightBold];
+                [ob addTarget:self action:@selector(onMusicSrcPick:) forControlEvents:UIControlEventTouchUpInside];
+
+                if (src == 1) {
+                    bg = [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:0.95];
+                } else if (src == 2) {
+                    bg = [UIColor colorWithRed:0.13 green:0.55 blue:0.95 alpha:0.95];
                 } else {
-                    [ob setTitle:@"♪" forState:UIControlStateNormal];
-                    [ob setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-                    ob.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+                    bg = ACQQGreen();
                 }
-            } else {
-                [ob setTitle:@"QQ" forState:UIControlStateNormal];
-                [ob setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-                ob.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+                ob.backgroundColor = bg;
+
+                if (src == 1) {
+                    UIImage *lgN = ACNELogoImage();
+
+                    ic2 = [UIImage systemImageNamed:@"music.note"];
+                    if (lgN) {
+                        [ob setImage:lgN forState:UIControlStateNormal];
+                        ob.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                        ob.backgroundColor = [UIColor clearColor];
+                        ob.layer.cornerRadius = 5;
+                        ob.layer.borderWidth = 0;
+                    } else if (ic2) {
+                        [ob setImage:ic2 forState:UIControlStateNormal];
+                        ob.tintColor = [UIColor whiteColor];
+                    } else {
+                        [ob setTitle:@"♪" forState:UIControlStateNormal];
+                        [ob setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+                        ob.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+                    }
+                } else if (src == 2) {
+                    UIImage *lgK2 = ACKGLogoImage();
+
+                    if (lgK2) {
+                        [ob setImage:lgK2 forState:UIControlStateNormal];
+                        ob.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                        ob.backgroundColor = [UIColor clearColor];
+                        ob.layer.cornerRadius = 5;
+                        ob.layer.borderWidth = 0;
+                    } else {
+                        [ob setTitle:@"酷" forState:UIControlStateNormal];
+                        [ob setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+                        ob.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightBold];
+                    }
+                } else {
+                    UIImage *lg = ACQQLogoImage();
+
+                    if (lg) {
+                        [ob setImage:lg forState:UIControlStateNormal];
+                        ob.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                        ob.backgroundColor = [UIColor clearColor];
+                        ob.layer.borderWidth = 0;
+                    } else {
+                        [ob setTitle:@"QQ" forState:UIControlStateNormal];
+                        [ob setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+                        ob.titleLabel.font = [UIFont systemFontOfSize:8.5 weight:UIFontWeightBold];
+                    }
+                }
+                [card addSubview:ob];
+                slotX += 28;
             }
-            [card addSubview:ob];
         }
     }
 
@@ -10551,6 +10963,8 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 
     if (gMusicTracks.count) {
         [self updateMusicNow:ACMusicNowText()];
+    } else if (gMusicSrc == 2) {
+        [self kgLoadHot];
     } else if (ACQQLogged()) {
         [self qqLoadChart];
     } else {
@@ -10677,6 +11091,10 @@ static NSDictionary *ACNETrack(NSDictionary *s)
         [self neSearch:kw];
         return;
     }
+    if (gMusicSrc == 2) {
+        [self kgSearch:kw];
+        return;
+    }
 
     if (ACQQLogged()) {
         [self qqSearch:kw];
@@ -10762,6 +11180,10 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 
     if ([t[@"src"] isEqualToString:@"qq"]) {
         [self qqFetchURLFor:t[@"id"] at:i];
+        return;
+    }
+    if ([t[@"src"] isEqualToString:@"kg"]) {
+        [self kgFetchURLFor:t[@"id"] at:i];
         return;
     }
 
@@ -11051,6 +11473,23 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.8.2", @"d": @"2026-12-12",
+          @"log": @"三个图标视觉大小统一：圆形的 QQ 满格，方形的网易云/酷狗缩到 90% 居中\n"
+                  @"（方形和圆形一样宽时，方形看着更大，所以缩一点才齐）"},
+        @{@"v": @"1.8.1", @"d": @"2026-12-12",
+          @"log": @"酷狗也换成官方图标（蓝圆角方块 + 白色 K，透明底，内嵌不联网）\n"
+                  @"这下三个源的图标都是真图标了：QQ黄圆音符 / 网易云红方块音符 / 酷狗蓝方块K"},
+        @{@"v": @"1.8.0", @"d": @"2026-12-12",
+          @"log": @"网易云也换成官方图标（红圆角方块 + 白色音符，透明底，内嵌不联网）\n"
+                  @"网易云那个槽位在未登录、以及「另一个源」图标上都用这个了"},
+        @{@"v": @"1.7.9", @"d": @"2026-12-12",
+          @"log": @"QQ音乐换成官方黄圆绿音符图标（透明底，内嵌不联网）\n"
+                  @"切换栏里 QQ 那个绿底「QQ」字样整体换成这个图标"},
+        @{@"v": @"1.7.8", @"d": @"2026-12-12",
+          @"log": @"加了第三个播放源：酷狗音乐（蓝底「酷」图标）\n"
+                  @"顶上现在是「当前源 + 另外两个源的图标」，点哪个就切哪个，切完自己记住\n"
+                  @"酷狗这边：搜索能搜、能播；会员歌会标（会员）并自动跳下一首（没登录拿不到音源）\n"
+                  @"酷狗暂时没接「我喜欢 / 歌单」，点那两项会提示你"},
         @{@"v": @"1.7.7", @"d": @"2026-12-12",
           @"log": @"「切换」两个字换成图标了：左边是你现在用的源（登过就是头像，点它开菜单），右边那个图标就是另一个源，点一下直接跳过去\n"
                   @"所以在网易云界面能看见 QQ 音乐图标，点它就回 QQ；在 QQ 界面能看见网易云的红音符"},
