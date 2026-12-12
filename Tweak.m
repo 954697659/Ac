@@ -194,7 +194,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.1";
+static NSString * const kACVersion     = @"1.3.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -11895,8 +11895,7 @@ static UIImage *ACNELogoImage(void)
 
 static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 {
-    double t0, t1, gc, dur, len, r;
-    NSString *txt;
+    double t0, t1, r;
     NSInteger n = (NSInteger)lines.count;
 
     if (i < 0 || i >= n) return 0.0;
@@ -11904,16 +11903,8 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     t0 = [lines[(NSUInteger)i][@"t"] doubleValue];
     t1 = (i + 1 < n) ? [lines[(NSUInteger)(i + 1)][@"t"] doubleValue] : (t0 + 4.0);
     if (t1 <= t0) t1 = t0 + 0.001;
-    gc = t1 - t0;
 
-    /* 用字数估这句实际唱多久：间奏再长也不会把填充速度拖慢 */
-    txt = lines[(NSUInteger)i][@"s"];
-    len = [txt isKindOfClass:[NSString class]] ? (double)txt.length : 6.0;
-    dur = len * 0.24 + 0.25;
-    if (dur > gc) dur = gc;
-    if (dur < 0.55) dur = 0.55;
-
-    r = (cur - t0) / dur;
+    r = (cur - t0) / (t1 - t0);
     if (r < 0.0) r = 0.0;
     if (r > 1.0) r = 1.0;
     return r;
@@ -11952,7 +11943,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 
     cw = root.bounds.size.width - 32.0;
     y = root.bounds.size.height * 0.9 - 11.0;
-    half = (cw - 8.0) / 2.0;
+    half = (cw - 3.0) / 2.0;
 
     gLyricLines = lines;
     gLyricHi = -2;
@@ -12104,7 +12095,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
     cw = box.bounds.size.width;
-    half = (cw - 8.0) / 2.0;
+    half = (cw - 3.0) / 2.0;
     ft = [UIFont boldSystemFontOfSize:13.0];
 
     la.frame = CGRectMake(0, y, half, 20.0);
