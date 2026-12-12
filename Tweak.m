@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.5.4";
+static NSString * const kACVersion     = @"1.5.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -4138,17 +4138,23 @@ static BOOL ACSetSystemVolume(CGFloat v)
             }
             [_panelHeader addSubview:b];
         }
+        /* 右上三键：绿 / 黄 / 红 玻璃态（半透明同色底 + 同色描边 + 白图标） */
+        NSArray *rc = @[[UIColor colorWithRed:0.22 green:0.80 blue:0.40 alpha:1.0],
+                        [UIColor colorWithRed:0.98 green:0.75 blue:0.24 alpha:1.0],
+                        [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0]];
+
         for (k = 0; k < 3; k++) {
+            UIColor *cc = rc[(NSUInteger)k];
             UIButton *b = [self roundButton:rfb[(NSUInteger)k]
-                                      color:ACCyan()
+                                      color:[UIColor colorWithWhite:1.0 alpha:0.96]
                                      action:rs[k]];
             UIImage *ic = ACSymW(rsym[(NSUInteger)k], 15.5, UIImageSymbolWeightSemibold);
 
             b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.10];
-            b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.72].CGColor;
-            b.layer.borderWidth = 1.2;
+            b.backgroundColor = [cc colorWithAlphaComponent:0.34];
+            b.layer.borderColor = [cc colorWithAlphaComponent:0.66].CGColor;
+            b.layer.borderWidth = 1.0;
             b.titleLabel.font = [UIFont systemFontOfSize:13.6 weight:UIFontWeightHeavy];
             b.tag = 9120 + k;
             if (ic) {
@@ -4158,7 +4164,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 [b setTitle:@"" forState:UIControlStateNormal];
                 iv.frame = CGRectMake((bd - gi) / 2.0, (bd - gi) / 2.0, gi, gi);
                 iv.contentMode = UIViewContentModeScaleAspectFit;
-                iv.tintColor = ACCyan();
+                iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
                 iv.userInteractionEnabled = NO;
                 iv.tag = 9150 + k;
                 [b addSubview:iv];
