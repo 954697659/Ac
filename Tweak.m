@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.3.5";
+static NSString * const kACVersion     = @"1.3.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1844,6 +1844,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)onQQFav;
 - (void)qqLoadFav;
 - (void)qqFavAltWithUin:(NSString *)uin;
+- (void)qqFavStage:(NSInteger)stage uin:(NSString *)uin;
 - (void)onQQCollect;
 - (void)onQQPlaylistSquare;
 - (void)qqLoadPlaylistSquare;
@@ -3104,7 +3105,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     CGRect sb = ACScreenBounds();
     CGFloat w, h;
     UIButton *setBtn;
-    UIView *grid, *shade, *closeRing;
+    UIView *shade, *closeRing;
     UILabel *title, *sub;
     UIVisualEffectView *blur;
     int i;
@@ -3194,8 +3195,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     {
         UIImage *ic = nil;
-        NSArray *names = @[@"circle.grid.2x2.fill", @"square.grid.2x2.fill",
-                           @"line.3.horizontal", @"square.grid.3x3.fill"];
+        /* 齿轮优先，老系统没有 gearshape 就退到 gear / 滑块 */
+        NSArray *names = @[@"gearshape.fill", @"gear", @"slider.horizontal.3"];
 
         for (NSString *nm in names) {
             if (@available(iOS 13.0, *)) {
@@ -3214,17 +3215,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
             iv.frame = CGRectMake(9.5, 9.5, 18, 18);
             [setBtn addSubview:iv];
         } else {
-            /* 没有 SF Symbols 时退回手绘四宫格 */
-            grid = [[UIView alloc] initWithFrame:CGRectMake(10, 10, 17, 17)];
-            grid.userInteractionEnabled = NO;
-            [setBtn addSubview:grid];
-            for (i = 0; i < 4; i++) {
-                UIView *sq = [[UIView alloc] initWithFrame:
-                              CGRectMake((i % 2) * 9.5, (i / 2) * 9.5, 7.5, 7.5)];
-                sq.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-                sq.layer.cornerRadius = 2.2;
-                [grid addSubview:sq];
-            }
+            /* 连 SF Symbols 都没有的老系统：直接摆一个齿轮字符，别再用四宫格 */
+            UILabel *gearLabel = [self label:@"\u2699" size:17
+                                       color:[UIColor colorWithWhite:1.0 alpha:0.95] bold:NO];
+
+            gearLabel.textAlignment = NSTextAlignmentCenter;
+            gearLabel.frame = CGRectMake(0, 0, 37, 37);
+            [setBtn addSubview:gearLabel];
         }
     }
 
@@ -7849,7 +7846,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         return;
     }
 
-    [self qqLoadDiss:uin title:@"我喜欢"];
+    [self qqFavStage:1 uin:uin];   /* 直接按网页版那条路拉，不再先探歌单列表 */
 }
 
 - (void)onQQCollect
@@ -8466,73 +8463,148 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 }
 
 /* 「我喜欢」备选拉法：musicu.fcg 的 CgiGetDiss（dirid 201） */
+/* QQ 的歌曲数组在不同接口里位置不一样，这里把常见几种都挖一遍 */
+static NSArray *ACQQSongArray(NSDictionary *j)
+{
+    id v;
+
+    if (![j isKindOfClass:[NSDictionary class]]) return nil;
+
+    {
+        NSArray *paths = @[@"req_1.data.dirinfo.songlist", @"req_1.data.songlist",
+                           @"data.dirinfo.songlist", @"data.songlist", @"data.list",
+                           @"songlist", @"data.dissinfo.songlist"];
+
+        for (NSString *p in paths) {
+            NSArray *ks = [p componentsSeparatedByString:@"."];
+            v = j;
+
+            for (NSString *k in ks) {
+                if (![v isKindOfClass:[NSDictionary class]]) { v = nil; break; }
+                v = v[k];
+            }
+            if ([v isKindOfClass:[NSArray class]] && [v count]) return v;
+        }
+    }
+
+    v = j[@"cdlist"];
+    if ([v isKindOfClass:[NSArray class]] && [v count]) {
+        id one = v[0];
+
+        if ([one isKindOfClass:[NSDictionary class]] &&
+            [one[@"songlist"] isKindOfClass:[NSArray class]] &&
+            [one[@"songlist"] count]) {
+            return one[@"songlist"];
+        }
+    }
+
+    return nil;
+}
+
+/* 歌曲数组 → 我们自己的行（id 用 mid） */
+static NSMutableArray *ACQQSongRows(NSArray *songs)
+{
+    NSMutableArray *out = [NSMutableArray array];
+
+    for (NSDictionary *o in songs) {
+        NSString *mid = nil, *nm = nil;
+        NSMutableArray *names = [NSMutableArray array];
+
+        if (![o isKindOfClass:[NSDictionary class]]) continue;
+
+        mid = [o[@"mid"] isKindOfClass:[NSString class]] ? o[@"mid"] : nil;
+        if (!mid.length) mid = [o[@"songmid"] isKindOfClass:[NSString class]] ? o[@"songmid"] : nil;
+
+        nm = [o[@"name"] isKindOfClass:[NSString class]] ? o[@"name"] : nil;
+        if (!nm.length) nm = [o[@"title"] isKindOfClass:[NSString class]] ? o[@"title"] : nil;
+        if (!nm.length) nm = [o[@"songname"] isKindOfClass:[NSString class]] ? o[@"songname"] : nil;
+
+        if ([o[@"singer"] isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *a in o[@"singer"]) {
+                if ([a isKindOfClass:[NSDictionary class]] &&
+                    [a[@"name"] isKindOfClass:[NSString class]]) {
+                    [names addObject:a[@"name"]];
+                }
+            }
+        }
+        if (!names.count && [o[@"singer"] isKindOfClass:[NSString class]]) {
+            if ([o[@"singer"] length]) [names addObject:o[@"singer"]];
+        }
+        if (!mid.length || !nm.length) continue;
+
+        [out addObject:@{@"id": mid, @"name": nm,
+                         @"artist": names.count ? [names componentsJoinedByString:@"/"] : @"未知歌手",
+                         @"vip": @NO, @"src": @"qq"}];
+        if (out.count >= 100) break;
+    }
+
+    return out;
+}
+
 - (void)qqFavAltWithUin:(NSString *)uin
 {
-    NSString *body;
+    [self qqFavStage:1 uin:uin];
+}
+
+/* 拉「我喜欢」：一段不行就下一段，三段落空才算失败
+   1) musicu CgiGetDiss（dirid 201，网页版就是这么拉的）
+   2) v8 歌单接口，id 直接用 QQ 号
+   3) qzone 的 cdinfo，onlysong=1 再试一次 */
+- (void)qqFavStage:(NSInteger)stage uin:(NSString *)uin
+{
+    NSString *url = nil, *body = nil;
 
     if (!uin.length) {
-        [self updateMusicNow:@"没拉到「我喜欢」"];
+        [self updateMusicNow:@"没拿到 QQ 号，「我喜欢」拉不了"];
+        return;
+    }
+    if (ACQQKey().length == 0) {
+        [self updateMusicNow:@"登录状态没读到，点右上角刷新登录"];
         return;
     }
 
-    body = [NSString stringWithFormat:
-            @"{\"comm\":{\"ct\":24,\"cv\":0,\"uin\":\"%@\"},"
-            @"\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\",\"method\":\"CgiGetDiss\","
-            @"\"param\":{\"disstid\":%@,\"dirid\":201,\"tag\":0,\"order\":0,"
-            @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":0,\"uin\":\"%@\"}}}",
-            uin, uin, uin];
+    if (stage == 1) {
+        body = [NSString stringWithFormat:
+                @"{\"comm\":{\"ct\":24,\"cv\":0,\"uin\":\"%@\"},"
+                @"\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\",\"method\":\"CgiGetDiss\","
+                @"\"param\":{\"disstid\":%@,\"dirid\":201,\"tag\":0,\"order\":0,"
+                @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":0,\"uin\":\"%@\"}}}",
+                uin, uin, uin];
+        url = @"https://u.y.qq.com/cgi-bin/musicu.fcg";
+        [self updateMusicNow:@"正在拉「我喜欢」…"];
+    } else if (stage == 2) {
+        url = [NSString stringWithFormat:
+            @"https://c.y.qq.com/v8/fcg-bin/fcg_v8_playlist_cp.fcg?id=%@&format=json&newsong=1"
+            @"&platform=yqq&song_begin=0&song_num=100&g_tk=%ld&loginUin=%@&hostUin=0",
+            uin, (long)ACQQGTK(), ACQQNumUin()];
+        [self updateMusicNow:@"换第二条路拉「我喜欢」…"];
+    } else if (stage == 3) {
+        url = [NSString stringWithFormat:
+            @"https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1"
+            @"&onlysong=1&song_begin=0&song_num=100&new_format=1&disstid=%@&format=json&g_tk=%ld"
+            @"&loginUin=%@&hostUin=0&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0",
+            uin, (long)ACQQGTK(), ACQQNumUin()];
+        [self updateMusicNow:@"再试最后一条路…"];
+    } else {
+        [self updateMusicNow:@"「我喜欢」没拉到：多半是登录 key 过期，点右上角刷新登录再点一次"];
+        return;
+    }
 
-    [self updateMusicNow:@"正在换条路拉「我喜欢」…"];
-
-    [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(@"https://u.y.qq.com/cgi-bin/musicu.fcg", body)
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(url, body)
                                     completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSDictionary *j = ACJSONDict(d);
-        NSDictionary *r1 = [j[@"req_1"] isKindOfClass:[NSDictionary class]] ? j[@"req_1"] : nil;
-        NSDictionary *data = [r1[@"data"] isKindOfClass:[NSDictionary class]] ? r1[@"data"] : nil;
-        NSDictionary *dir = [data[@"dirinfo"] isKindOfClass:[NSDictionary class]] ? data[@"dirinfo"] : nil;
-        NSArray *songs = [dir[@"songlist"] isKindOfClass:[NSArray class]] ? dir[@"songlist"] : nil;
-
-        if (!songs.count) songs = [data[@"songlist"] isKindOfClass:[NSArray class]] ? data[@"songlist"] : nil;
-
-        NSMutableArray *out = [NSMutableArray array];
-
-        for (NSDictionary *s in songs) {
-            NSString *mid = nil, *nm = nil;
-            NSMutableArray *names = [NSMutableArray array];
-
-            if (![s isKindOfClass:[NSDictionary class]]) continue;
-
-            mid = [s[@"mid"] isKindOfClass:[NSString class]] ? s[@"mid"] : nil;
-            if (!mid.length) mid = [s[@"songmid"] isKindOfClass:[NSString class]] ? s[@"songmid"] : nil;
-            nm = [s[@"name"] isKindOfClass:[NSString class]] ? s[@"name"] : nil;
-            if (!nm.length) nm = [s[@"title"] isKindOfClass:[NSString class]] ? s[@"title"] : nil;
-
-            if ([s[@"singer"] isKindOfClass:[NSArray class]]) {
-                for (NSDictionary *a in s[@"singer"]) {
-                    if ([a isKindOfClass:[NSDictionary class]] &&
-                        [a[@"name"] isKindOfClass:[NSString class]]) {
-                        [names addObject:a[@"name"]];
-                    }
-                }
-            }
-            if (!mid.length || !nm.length) continue;
-
-            [out addObject:@{@"id": mid, @"name": nm,
-                             @"artist": names.count ? [names componentsJoinedByString:@"/"] : @"未知歌手",
-                             @"vip": @NO, @"src": @"qq"}];
-            if (out.count >= 100) break;
-        }
+        NSMutableArray *rows = ACQQSongRows(ACQQSongArray(j));
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!out.count) {
-                [self updateMusicNow:@"「我喜欢」没拉到，点右上角刷新登录再试"];
+            if (!rows.count) {
+                [self qqFavStage:stage + 1 uin:uin];
                 return;
             }
 
-            gMusicTracks = out;
+            gMusicTracks = rows;
             gMusicIndex = -1;
             gMusicMiss = 0;
-            gMusicListName = [NSString stringWithFormat:@"我喜欢 · %ld 首", (long)out.count];
+            gMusicListName = [NSString stringWithFormat:@"我喜欢 · %ld 首", (long)rows.count];
             [self reloadMusicRows];
             [self updateMusicNow:ACMusicNowText()];
         });
@@ -9315,6 +9387,13 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.3.7", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」改成三段接力拉：musicu CgiGetDiss → v8 歌单接口 → qzone cdinfo，一段空就自动换下一段\n"
+                  @"顺带把歌曲解析放宽：req_1 / data / cdlist 里几种位置都能认\n"
+                  @"三段落空时不再只说“登录过期”，会提示去点右上角刷新登录"},
+        @{@"v": @"1.3.6", @"d": @"2026-12-12",
+          @"log": @"主面板左上角那个四宫格图标换成齿轮（设置）图标\n"
+                  @"图标位置、尺寸、青色圆底描边都没动，只是换了图形"},
         @{@"v": @"1.3.5", @"d": @"2026-12-12",
           @"log": @"QQ音乐抽屉整块改成半圆角（半径 22），四角跟卡片对齐\n"
                   @"顶部那块绿色改成平涂，不再上深下浅的渐隐\n"
