@@ -137,7 +137,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.6";
+static NSString * const kACVersion     = @"1.7.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1531,6 +1531,15 @@ static NSInteger gQQVip = -1;
 static NSTimeInterval gQQVipAt = 0;
 static UILabel *gQQVipPill = nil;
 static NSString *gQQVipName = nil;
+static NSString *gQQVipRaw = nil;
+static NSInteger gMusicSrc = 0;              /* 0 = QQ音乐, 1 = 网易云 */
+static NSString *gNECookie = nil;
+static NSString *gNEUid = nil;
+static NSString *gNENick = nil;
+static NSString *gNEAvatar = nil;
+static NSString *gNEFavId = nil;
+static id gNEPanel = nil;
+static NSMutableArray *gNEDiss = nil;
 static id gQQHiddenWV = nil;
 static BOOL gQQFavWebTried = NO;
 static NSInteger gQQCookieCount = 0;
@@ -1714,6 +1723,19 @@ static NSString *ACQQAvatarURL(void)
 - (void)onSwipeCancelBtn:(id)sender;
 - (void)reopenEditorFor:(NSMutableDictionary *)step;
 - (void)onPluginFeatures;
+static void ACNESync(void);
+static BOOL ACNELogged(void);
+static NSDictionary *ACNETrack(NSDictionary *s);
+- (void)onMusicSrcToggle;
+- (void)onNELogin;
+- (void)neReadCookie;
+- (void)closeNEPanel;
+- (void)neFetchAccount:(BOOL)openFav;
+- (void)neLoadFav;
+- (void)neLoadPlaylists;
+- (void)neLoadDiss:(NSString *)pid title:(NSString *)title;
+- (void)neSearch:(NSString *)kw;
+- (void)neLogout;
 - (void)onMusicPlayer;
 - (void)onMusicLongPress:(UILongPressGestureRecognizer *)g;
 - (void)onQQLogin;
@@ -1752,6 +1774,7 @@ static NSString *ACQQAvatarURL(void)
 static NSInteger ACQQVipGuess(id o);
 - (void)qqVipProbePlay;
 - (void)qqFetchVip;
+- (void)onQQVipRawCopy;
 - (void)qqLayoutVipPill;
 - (void)qqFavAuthTry:(void (^)(BOOL ok))done;
 - (void)qqFavApiStart:(NSString *)uin;
@@ -6981,6 +7004,8 @@ static NSMutableURLRequest *ACMusicReq(NSString *url, NSString *body)
     [req setValue:@"https://music.163.com/" forHTTPHeaderField:@"Referer"];
     [req setTimeoutInterval:12];
 
+    if (gNECookie.length) [req setValue:gNECookie forHTTPHeaderField:@"Cookie"];
+
     if (body) {
         [req setHTTPMethod:@"POST"];
         [req setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
@@ -7294,7 +7319,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     {
         UIView *head = [[UIView alloc] initWithFrame:CGRectMake(0, 0, dw, 96)];
 
-        head.backgroundColor = [ACQQGreen() colorWithAlphaComponent:0.26];
+        head.backgroundColor = ((gMusicSrc == 1)
+            ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:0.26]
+            : [ACQQGreen() colorWithAlphaComponent:0.26]);
         head.userInteractionEnabled = NO;
         head.layer.cornerRadius = 22;
         head.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
@@ -7310,11 +7337,12 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         av.layer.borderWidth = 1.5;
         av.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.88].CGColor;
         av.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-        av.image = gQQAvatar.image;
+        if (gMusicSrc != 1) av.image = gQQAvatar.image;
         [panel addSubview:av];
 
         if (!av.image) {
-            NSURL *u = [NSURL URLWithString:ACQQAvatarURL()];
+            NSString *us = (gMusicSrc == 1) ? (gNEAvatar ?: @"") : ACQQAvatarURL();
+            NSURL *u = us.length ? [NSURL URLWithString:us] : nil;
 
             if (u) {
                 [[[NSURLSession sharedSession] dataTaskWithURL:u
@@ -7329,7 +7357,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     }
 
     {
-        NSString *nick = ACQQNick();
+        NSString *nick = (gMusicSrc == 1) ? gNENick : ACQQNick();
         UILabel *t = [self label:(nick.length ? nick : @"我的音乐")
                             size:14 color:[UIColor whiteColor] bold:YES];
         UILabel *sub;
@@ -7337,6 +7365,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         t.frame = CGRectMake(60, 19, dw - 104, 18);
         t.lineBreakMode = NSLineBreakByTruncatingTail;
         t.tag = 9131;
+        t.userInteractionEnabled = YES;
+        [t addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                             action:@selector(onQQVipRawCopy)]];
         [panel addSubview:t];
         gQQNickLabel = t;
 
@@ -7354,12 +7385,17 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
             [self qqLayoutVipPill];
         }
 
-        if (ACQQLogged() && !nick.length) [self qqFetchNick];
+        if (ACQQLogged() && gMusicSrc != 1 && !nick.length) [self qqFetchNick];
         if (ACQQLogged() && (gQQVip < 0 ||
             [[NSDate date] timeIntervalSince1970] - gQQVipAt > 600)) [self qqFetchVip];
 
-        sub = [self label:[NSString stringWithFormat:@"QQ %@ · 已登录", ACQQNumUin()] size:9
-                    color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+        if (gMusicSrc == 1) {
+            sub = [self label:(ACNELogged() ? @"网易云音乐 · 已登录" : @"网易云音乐 · 未登录") size:9
+                        color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+        } else {
+            sub = [self label:[NSString stringWithFormat:@"QQ %@ · 已登录", ACQQNumUin()] size:9
+                        color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+        }
         sub.frame = CGRectMake(60, 38, dw - 104, 14);
         [panel addSubview:sub];
     }
@@ -7466,6 +7502,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 - (void)onQQFav
 {
     [self closeQQDrawer];
+    if (gMusicSrc == 1) { [self neLoadFav]; return; }
     [self qqLoadFav];
 }
 
@@ -7499,6 +7536,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 - (void)onQQPlaylistSquare
 {
     [self closeQQDrawer];
+    if (gMusicSrc == 1) { [self neLoadPlaylists]; return; }
     [self qqLoadPlaylistSquare];
 }
 
@@ -7730,6 +7768,11 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 - (void)refreshQQBtn
 {
     if (!gQQLoginBtn) return;
+
+    if (gMusicSrc == 1) {
+        [gQQLoginBtn setTitle:(ACNELogged() ? @"网易云已登录" : @"网易云登录") forState:UIControlStateNormal];
+        return;
+    }
     [gQQLoginBtn setTitle:(ACQQLogged() ? @"QQ已登录" : @"QQ登录") forState:UIControlStateNormal];
 }
 
@@ -9189,6 +9232,7 @@ static NSInteger ACQQVipGuess(id o)
 
         NSString *nm = nil;
 
+        if (t.length) gQQVipRaw = t;
         if (t.length) {
             id root = [NSJSONSerialization JSONObjectWithData:[t dataUsingEncoding:NSUTF8StringEncoding]
                                                       options:0 error:NULL];
@@ -9214,40 +9258,57 @@ static NSInteger ACQQVipGuess(id o)
 
 - (void)qqVipProbePlay
 {
-    NSString *mid = nil;
     NSString *uin = ACQQNumUin();
     NSString *key = ACQQKey();
     NSString *body;
+    NSMutableArray *mids = [NSMutableArray array];
+    NSMutableString *arr = [NSMutableString string];
 
+    if (!uin.length || !key.length) return;
+
+    /* 先拿列表里已知的会员曲，再补两首固定会员曲，保证有东西可问 */
     for (NSDictionary *t in gMusicTracks) {
-        if ([t[@"vip"] boolValue] && [t[@"id"] isKindOfClass:[NSString class]] && [t[@"id"] length]) {
-            mid = t[@"id"];
-            break;
+        if ([t[@"vip"] boolValue] && [t[@"id"] isKindOfClass:[NSString class]]
+            && [t[@"id"] length] && mids.count < 3 && ![mids containsObject:t[@"id"]]) {
+            [mids addObject:t[@"id"]];
         }
     }
-    if (!mid.length || !uin.length || !key.length) return;
+    for (NSString *m in @[@"0039MnYb0qxYhV", @"003OUlho2HcRHC", @"001OyHbk2MSIi4"]) {
+        if (mids.count >= 3) break;
+        if (![mids containsObject:m]) [mids addObject:m];
+    }
+    if (!mids.count) return;
+
+    for (NSString *m in mids) {
+        if (arr.length) [arr appendString:@","];
+        [arr appendFormat:@"\"%@\"", m];
+    }
 
     body = [NSString stringWithFormat:
             @"{\"req_0\":{\"module\":\"vkey.GetVkeyServer\",\"method\":\"CgiGetVkey\","
-            @"\"param\":{\"guid\":\"888888888\",\"songmid\":[\"%@\"],\"songtype\":[0],"
+            @"\"param\":{\"guid\":\"888888888\",\"songmid\":[%@],\"songtype\":[0],"
             @"\"uin\":\"%@\",\"loginflag\":1,\"platform\":\"20\"}},"
             @"\"comm\":{\"uin\":\"o%@\",\"format\":\"json\",\"ct\":24,\"cv\":0,\"authst\":\"%@\"}}",
-            mid, uin, uin, key];
+            arr, uin, uin, key];
 
     [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(@"https://u.y.qq.com/cgi-bin/musicu.fcg", body)
         completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSString *t = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
         id root = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
-        NSString *purl = nil;
         NSInteger v = -1;
+
+        if (t.length && !gQQVipRaw.length) gQQVipRaw = t;
 
         if ([root isKindOfClass:[NSDictionary class]]) {
             id info = root[@"req_0"][@"data"][@"midurlinfo"];
 
             if ([info isKindOfClass:[NSArray class]] && [info count]) {
-                id p = info[0][@"purl"];
+                v = 0;
+                for (id one in info) {
+                    id p = [one isKindOfClass:[NSDictionary class]] ? one[@"purl"] : nil;
 
-                purl = [p isKindOfClass:[NSString class]] ? p : @"";
-                v = purl.length ? 1 : 0;
+                    if ([p isKindOfClass:[NSString class]] && [p length]) { v = 1; break; }
+                }
             }
         }
 
@@ -9259,6 +9320,14 @@ static NSInteger ACQQVipGuess(id o)
             [self qqLayoutVipPill];
         });
     }] resume];
+}
+
+- (void)onQQVipRawCopy
+{
+    NSString *t = gQQVipRaw.length ? gQQVipRaw : @"空";
+
+    [UIPasteboard generalPasteboard].string = t;
+    [self setHUD:[NSString stringWithFormat:@"会员数据已复制（%lu 字）", (unsigned long)t.length]];
 }
 
 - (void)qqFavAuthTry:(void (^)(BOOL ok))done
@@ -9542,6 +9611,8 @@ static NSInteger ACQQVipGuess(id o)
 {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
 
+    if (gMusicSrc == 1) { [self neLogout]; return; }
+
     [ud removeObjectForKey:@"AC_qq_key"];
     [ud removeObjectForKey:@"AC_qq_uin"];
     [ud removeObjectForKey:@"AC_qq_nick"];
@@ -9568,6 +9639,458 @@ static NSInteger ACQQVipGuess(id o)
     [self setHUD:@"音乐已停止"];
 }
 
+static void ACNESync(void)
+{
+    if (gNECookie.length) return;
+
+    {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+        gNECookie = [ud stringForKey:@"AC_ne_cookie"];
+        gNEUid = [ud stringForKey:@"AC_ne_uid"];
+        gNENick = [ud stringForKey:@"AC_ne_nick"];
+        gNEAvatar = [ud stringForKey:@"AC_ne_avatar"];
+    }
+}
+
+static BOOL ACNELogged(void)
+{
+    ACNESync();
+    return (gNECookie.length > 0);
+}
+
+static NSDictionary *ACNETrack(NSDictionary *s)
+{
+    NSString *sid, *name, *artist = @"未知歌手";
+    NSArray *ars;
+    NSMutableArray *names = [NSMutableArray array];
+
+    if (![s isKindOfClass:[NSDictionary class]]) return nil;
+
+    sid = s[@"id"] ? [s[@"id"] description] : nil;
+    name = [s[@"name"] isKindOfClass:[NSString class]] ? s[@"name"] : nil;
+    if (!sid.length || !name.length) return nil;
+
+    ars = s[@"ar"];
+    if (![ars isKindOfClass:[NSArray class]]) ars = s[@"artists"];
+
+    for (NSDictionary *a in ars) {
+        if ([a isKindOfClass:[NSDictionary class]] && [a[@"name"] isKindOfClass:[NSString class]]) {
+            [names addObject:a[@"name"]];
+        }
+    }
+    if (names.count) artist = [names componentsJoinedByString:@"/"];
+
+    {
+        NSInteger fee = [s[@"fee"] integerValue];
+        BOOL vip = (fee == 1 || fee == 4);
+
+        return @{@"id": sid, @"name": name, @"artist": artist, @"vip": @(vip), @"src": @"ne"};
+    }
+}
+
+- (void)onMusicSrcToggle
+{
+    gMusicSrc = (gMusicSrc == 1) ? 0 : 1;
+    {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+        [ud setInteger:gMusicSrc forKey:@"AC_music_src"];
+        [ud synchronize];
+    }
+    [self setHUD:(gMusicSrc == 1 ? @"已切到网易云音乐" : @"已切回 QQ音乐")];
+    [self closeTopSheet];
+    [self onMusicPlayer];
+
+    if (gMusicSrc == 1) {
+        if (ACNELogged()) [self neLoadFav];
+        else [self setHUD:@"还没登网易云，点「网易云登录」"];
+    } else if (ACQQLogged()) {
+        [self qqLoadFav];
+    }
+}
+
+- (void)closeNEPanel
+{
+    if (gNEPanel) {
+        [(UIView *)gNEPanel removeFromSuperview];
+        gNEPanel = nil;
+    }
+}
+
+- (void)onNELogin
+{
+    Class wvC = NSClassFromString(@"WKWebView");
+    Class cfC = NSClassFromString(@"WKWebViewConfiguration");
+    CGRect sb = ACScreenBounds();
+    UIView *mask, *card;
+    id web;
+    CGFloat cw, ch;
+
+    if (gNEPanel) {
+        [self closeNEPanel];
+        return;
+    }
+
+    if (!wvC || !cfC) {
+        dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
+        wvC = NSClassFromString(@"WKWebView");
+        cfC = NSClassFromString(@"WKWebViewConfiguration");
+    }
+    if (!wvC || !cfC || !self.window) {
+        [self setHUD:@"这台设备打不开登录页"];
+        return;
+    }
+
+    cw = MIN(sb.size.width - 24, 430);
+    ch = MIN(sb.size.height - 120, 600);
+
+    mask = [[UIView alloc] initWithFrame:sb];
+    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78];
+    mask.tag = 9993;
+    [self.window.rootViewController.view addSubview:mask];
+    gNEPanel = mask;
+
+    card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
+                                                    (sb.size.height - ch) / 2.0, cw, ch)];
+    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:1.0];
+    card.layer.cornerRadius = 22;
+    card.layer.masksToBounds = YES;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [mask addSubview:card];
+
+    {
+        UILabel *t = [self label:@"登录网易云音乐" size:13 color:[UIColor whiteColor] bold:YES];
+
+        t.textAlignment = NSTextAlignmentCenter;
+        t.frame = CGRectMake(14, 12, cw - 28, 18);
+        [card addSubview:t];
+    }
+
+    {
+        id cfg = ((id (*)(id, SEL))objc_msgSend)((id)cfC, sel_registerName("alloc"));
+        id wvAlloc;
+
+        cfg = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("init"));
+        wvAlloc = ((id (*)(id, SEL))objc_msgSend)((id)wvC, sel_registerName("alloc"));
+        web = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(wvAlloc,
+                   sel_registerName("initWithFrame:configuration:"),
+                   CGRectMake(0, 42, cw, ch - 88), cfg);
+    }
+    if (!web) {
+        [self closeNEPanel];
+        [self setHUD:@"打不开登录页"];
+        return;
+    }
+
+    @try {
+        [(id)web setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                          @"(KHTML, like Gecko) Version/16.0 Safari/605.1.15"
+                   forKey:@"customUserAgent"];
+    } @catch (NSException *e) { }
+
+    ((UIView *)web).backgroundColor = [UIColor whiteColor];
+    [card addSubview:(UIView *)web];
+    ((void (*)(id, SEL, id))objc_msgSend)(web, sel_registerName("loadRequest:"),
+        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://music.163.com/#/login"]]);
+
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(12, ch - 40, (cw - 36) / 2.0, 32),
+                                    @"读取登录状态", self, @selector(neReadCookie))];
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(cw / 2.0 + 6, ch - 40, (cw - 36) / 2.0, 32),
+                                    @"关闭", self, @selector(closeNEPanel))];
+
+    [self setHUD:@"在里面登网易云，登完点「读取登录状态」"];
+}
+
+- (void)neReadCookie
+{
+    Class dsC = NSClassFromString(@"WKWebsiteDataStore");
+    id store, cs;
+
+    if (!dsC) {
+        [self setHUD:@"读不到 cookie"];
+        return;
+    }
+    store = ((id (*)(id, SEL))objc_msgSend)((id)dsC, sel_registerName("defaultDataStore"));
+    cs = store ? ((id (*)(id, SEL))objc_msgSend)(store, sel_registerName("httpCookieStore")) : nil;
+    if (!cs) {
+        [self setHUD:@"读不到 cookie"];
+        return;
+    }
+
+    {
+        void (^cb)(NSArray *) = ^(NSArray *arr) {
+            NSMutableArray *pairs = [NSMutableArray array];
+            NSString *m = nil;
+
+            for (id o in arr) {
+                NSHTTPCookie *c;
+
+                if (![o isKindOfClass:[NSHTTPCookie class]]) continue;
+                c = o;
+                if ([[c.domain lowercaseString] rangeOfString:@"163.com"].location == NSNotFound) continue;
+                if (!c.name.length) continue;
+                [pairs addObject:[NSString stringWithFormat:@"%@=%@", c.name, c.value ?: @""]];
+                if ([c.name isEqualToString:@"MUSIC_U"]) m = c.value;
+            }
+
+            if (!m.length) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self setHUD:@"还没登上，先在页面里登录"];
+                });
+                return;
+            }
+
+            gNECookie = [pairs componentsJoinedByString:@"; "];
+            {
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+                [ud setObject:gNECookie forKey:@"AC_ne_cookie"];
+                [ud synchronize];
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self closeNEPanel];
+                [self neFetchAccount:YES];
+            });
+        };
+
+        ((void (*)(id, SEL, id))objc_msgSend)(cs, sel_registerName("getAllCookies:"), cb);
+    }
+}
+
+- (void)neFetchAccount:(BOOL)openFav
+{
+    [self updateMusicNow:@"正在读网易云账号…"];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACMusicReq(@"https://music.163.com/api/nuser/account/get", nil)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSDictionary *acc = [j[@"account"] isKindOfClass:[NSDictionary class]] ? j[@"account"] : nil;
+        NSDictionary *pf = [j[@"profile"] isKindOfClass:[NSDictionary class]] ? j[@"profile"] : nil;
+        NSString *uid = acc[@"id"] ? [acc[@"id"] description] : nil;
+        NSString *nick = [pf[@"nickname"] isKindOfClass:[NSString class]] ? pf[@"nickname"] : nil;
+        NSString *av = [pf[@"avatarUrl"] isKindOfClass:[NSString class]] ? pf[@"avatarUrl"] : nil;
+
+        if (!uid.length) uid = pf[@"userId"] ? [pf[@"userId"] description] : nil;
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!uid.length) {
+                [self updateMusicNow:@"网易云登录没读到，再点一次「读取登录状态」"];
+                return;
+            }
+            gNEUid = uid;
+            gNENick = nick;
+            gNEAvatar = av;
+            {
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+                [ud setObject:uid forKey:@"AC_ne_uid"];
+                if (nick.length) [ud setObject:nick forKey:@"AC_ne_nick"];
+                if (av.length) [ud setObject:av forKey:@"AC_ne_avatar"];
+                [ud synchronize];
+            }
+            [self closeQQDrawer];
+            if (openFav) [self neLoadFav];
+        });
+    }] resume];
+}
+
+- (void)neLoadPlaylists
+{
+    NSString *url;
+
+    if (!ACNELogged()) {
+        [self onNELogin];
+        return;
+    }
+
+    [self updateMusicNow:@"正在拉网易云歌单…"];
+    url = [NSString stringWithFormat:
+           @"https://music.163.com/api/user/playlist?offset=0&limit=100&uid=%@", gNEUid ?: @""];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACMusicReq(url, nil)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSArray *pl = [j[@"playlist"] isKindOfClass:[NSArray class]] ? j[@"playlist"] : nil;
+        NSMutableArray *rows = [NSMutableArray array];
+
+        gNEDiss = [NSMutableArray array];
+        for (NSDictionary *o in pl) {
+            NSString *pid, *nm;
+            NSInteger cnt;
+
+            if (![o isKindOfClass:[NSDictionary class]]) continue;
+            pid = o[@"id"] ? [o[@"id"] description] : nil;
+            nm = [o[@"name"] isKindOfClass:[NSString class]] ? o[@"name"] : @"未命名歌单";
+            cnt = [o[@"trackCount"] integerValue];
+            if (!pid.length || cnt <= 0) continue;
+
+            [gNEDiss addObject:@{@"id": pid, @"name": nm}];
+            [rows addObject:@{@"id": pid, @"name": nm,
+                              @"artist": [NSString stringWithFormat:@"%ld 首", (long)cnt],
+                              @"vip": @NO, @"src": @"nediss"}];
+            if (!gNEFavId && [o[@"specialType"] integerValue] == 5) gNEFavId = pid;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!rows.count) {
+                [self updateMusicNow:@"网易云没拉到歌单"];
+                return;
+            }
+            gMusicTracks = rows;
+            gMusicIndex = -1;
+            gMusicMiss = 0;
+            gMusicListName = [NSString stringWithFormat:@"我的歌单 · %ld 个", (long)rows.count];
+            [self reloadMusicRows];
+            [self updateMusicNow:ACMusicNowText()];
+        });
+    }] resume];
+}
+
+- (void)neLoadFav
+{
+    NSString *url;
+
+    if (!ACNELogged()) {
+        [self onNELogin];
+        return;
+    }
+    if (gNEFavId.length) {
+        [self neLoadDiss:gNEFavId title:@"我喜欢"];
+        return;
+    }
+
+    [self updateMusicNow:@"正在拉网易云「我喜欢」…"];
+    url = [NSString stringWithFormat:
+           @"https://music.163.com/api/user/playlist?offset=0&limit=100&uid=%@", gNEUid ?: @""];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACMusicReq(url, nil)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSArray *pl = [j[@"playlist"] isKindOfClass:[NSArray class]] ? j[@"playlist"] : nil;
+        NSString *fav = nil;
+        NSInteger i = 0;
+
+        for (NSDictionary *o in pl) {
+            if (![o isKindOfClass:[NSDictionary class]]) continue;
+            if ([o[@"specialType"] integerValue] == 5) { fav = [o[@"id"] description]; break; }
+            if (!fav && i == 0) fav = [o[@"id"] description];
+            i++;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!fav.length) {
+                [self updateMusicNow:@"网易云里找不到「我喜欢」"];
+                return;
+            }
+            gNEFavId = fav;
+            [self neLoadDiss:fav title:@"我喜欢"];
+        });
+    }] resume];
+}
+
+- (void)neLoadDiss:(NSString *)pid title:(NSString *)title
+{
+    NSString *url;
+
+    if (!pid.length) return;
+
+    url = [NSString stringWithFormat:@"https://music.163.com/api/v6/playlist/detail?id=%@&n=1000&s=0", pid];
+    [self updateMusicNow:[NSString stringWithFormat:@"正在打开「%@」…", title ?: @"歌单"]];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACMusicReq(url, nil)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSDictionary *pl = [j[@"playlist"] isKindOfClass:[NSDictionary class]] ? j[@"playlist"] : nil;
+        NSArray *tracks = [pl[@"tracks"] isKindOfClass:[NSArray class]] ? pl[@"tracks"] : nil;
+        NSMutableArray *out = [NSMutableArray array];
+
+        for (NSDictionary *s in tracks) {
+            NSDictionary *t = ACNETrack(s);
+
+            if (t) [out addObject:t];
+            if (out.count >= 300) break;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!out.count) {
+                [self updateMusicNow:@"这个歌单没拉到歌"];
+                return;
+            }
+            gMusicTracks = out;
+            gMusicIndex = -1;
+            gMusicMiss = 0;
+            gMusicListName = [NSString stringWithFormat:@"%@ · %ld 首", title ?: @"歌单", (long)out.count];
+            [self reloadMusicRows];
+            [self updateMusicNow:ACMusicNowText()];
+        });
+    }] resume];
+}
+
+- (void)neSearch:(NSString *)kw
+{
+    NSMutableCharacterSet *allow = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+    NSString *enc, *url;
+
+    [allow removeCharactersInString:@"&=?+#%"];
+    enc = [kw stringByAddingPercentEncodingWithAllowedCharacters:allow];
+    url = [NSString stringWithFormat:@"https://music.163.com/api/search/get?s=%@&type=1&limit=30&offset=0", enc ?: @""];
+
+    [self updateMusicNow:[NSString stringWithFormat:@"正在搜「%@」…", kw]];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACMusicReq(url, nil)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSDictionary *res = [j[@"result"] isKindOfClass:[NSDictionary class]] ? j[@"result"] : nil;
+        NSArray *songs = [res[@"songs"] isKindOfClass:[NSArray class]] ? res[@"songs"] : nil;
+        NSMutableArray *out = [NSMutableArray array];
+
+        for (NSDictionary *s in songs) {
+            NSDictionary *t = ACNETrack(s);
+
+            if (t) [out addObject:t];
+            if (out.count >= 30) break;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!out.count) {
+                [self updateMusicNow:@"没搜到，换个关键词试试"];
+                return;
+            }
+            gMusicTracks = out;
+            gMusicIndex = -1;
+            gMusicListName = [NSString stringWithFormat:@"搜索：%@ · %ld 首", kw, (long)out.count];
+            [self reloadMusicRows];
+            [self updateMusicNow:ACMusicNowText()];
+        });
+    }] resume];
+}
+
+- (void)neLogout
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+    [ud removeObjectForKey:@"AC_ne_cookie"];
+    [ud removeObjectForKey:@"AC_ne_uid"];
+    [ud removeObjectForKey:@"AC_ne_nick"];
+    [ud removeObjectForKey:@"AC_ne_avatar"];
+    [ud synchronize];
+
+    gNECookie = nil;
+    gNEUid = nil;
+    gNENick = nil;
+    gNEAvatar = nil;
+    gNEFavId = nil;
+    gNEDiss = nil;
+
+    [self closeQQDrawer];
+    [self setHUD:@"已退出网易云登录"];
+    [self closeTopSheet];
+    [self onMusicPlayer];
+}
+
 - (void)onMusicPlayer
 {
     UIView *card;
@@ -9582,7 +10105,10 @@ static NSInteger ACQQVipGuess(id o)
     }
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self subSheetCard:(ACQQLogged() ? @"QQ音乐" : @"音乐播放器") height:392];
+    card = [self subSheetCard:((gMusicSrc == 1)
+                                ? (ACNELogged() ? @"网易云音乐" : @"音乐播放器")
+                                : (ACQQLogged() ? @"QQ音乐" : @"音乐播放器"))
+                        height:392];
     cw = w - 24;
     gMusicCard = card;
 
@@ -9615,15 +10141,22 @@ static NSInteger ACQQVipGuess(id o)
     [card addSubview:b];
 
     b = ACMusicCtrlBtn(CGRectMake(96, 258, 72, 32), @"播放", self, @selector(musicToggle));
-    b.backgroundColor = [(ACQQLogged() ? ACQQGreen() : ACGreen()) colorWithAlphaComponent:0.26];
-    b.layer.borderColor = [(ACQQLogged() ? ACQQGreen() : ACGreen()) colorWithAlphaComponent:0.55].CGColor;
+    {
+        UIColor *tint = (gMusicSrc == 1)
+            ? ((ACNELogged()) ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACGreen())
+            : ((ACQQLogged()) ? ACQQGreen() : ACGreen());
+
+        b.backgroundColor = [tint colorWithAlphaComponent:0.26];
+        b.layer.borderColor = [tint colorWithAlphaComponent:0.55].CGColor;
+    }
     [card addSubview:b];
     gMusicPlayBtn = b;
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(180, 258, 72, 32), @"下一首", self, @selector(musicNext))];
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 300, cw, 32),
-                                    (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲 / 歌手"),
+                                    ((gMusicSrc == 1) ? @"搜索 网易云音乐"
+                                     : (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲 / 歌手")),
                                     self, @selector(askMusicSearch))];
 
     b = ACMusicCtrlBtn(CGRectMake(12, 340, cw, 30), @"关闭", self, @selector(onMusicClose));
@@ -9632,67 +10165,78 @@ static NSInteger ACQQVipGuess(id o)
 
     [self sheetCloseBtn:card];
 
-    if (ACQQLogged()) {
-        UIButton *ab = [UIButton buttonWithType:UIButtonTypeCustom];
-        UIImageView *av;
-        UIView *dot;
+    {
+        BOOL ne = (gMusicSrc == 1);
+        BOOL on = ne ? ACNELogged() : ACQQLogged();
+        UIColor *tint = ne ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACQQGreen();
+        UIButton *sw = ACMusicCtrlBtn(CGRectMake(12, 11, 52, 26), @"切换", self, @selector(onMusicSrcToggle));
 
-        ab.frame = CGRectMake(12, 11, 28, 28);
-        ab.layer.cornerRadius = 14;
-        ab.layer.masksToBounds = YES;
-        ab.layer.borderWidth = 1.5;
-        ab.layer.borderColor = [ACQQGreen() colorWithAlphaComponent:0.85].CGColor;
-        ab.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
-        [ab addTarget:self action:@selector(onQQAvatarTap) forControlEvents:UIControlEventTouchUpInside];
-        [card addSubview:ab];
+        sw.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+        sw.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        [card addSubview:sw];
 
-        av = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 28, 28)];
-        av.contentMode = UIViewContentModeScaleAspectFill;
-        av.userInteractionEnabled = NO;
-        av.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
-        [ab addSubview:av];
-        gQQAvatar = av;
+        if (on) {
+            UIButton *ab = [UIButton buttonWithType:UIButtonTypeCustom];
+            UIImageView *av;
+            UIView *dot;
 
-        dot = [[UIView alloc] initWithFrame:CGRectMake(20, 20, 7, 7)];
-        dot.backgroundColor = ACQQGreen();
-        dot.layer.cornerRadius = 3.5;
-        dot.layer.borderWidth = 1.0;
-        dot.layer.borderColor = [UIColor colorWithWhite:0.09 alpha:1.0].CGColor;
-        dot.userInteractionEnabled = NO;
-        [ab addSubview:dot];
+            ab.frame = CGRectMake(70, 11, 28, 28);
+            ab.layer.cornerRadius = 14;
+            ab.layer.masksToBounds = YES;
+            ab.layer.borderWidth = 1.5;
+            ab.layer.borderColor = [tint colorWithAlphaComponent:0.85].CGColor;
+            ab.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+            [ab addTarget:self action:@selector(onQQAvatarTap) forControlEvents:UIControlEventTouchUpInside];
+            [card addSubview:ab];
 
-        {
-            NSURL *u = [NSURL URLWithString:ACQQAvatarURL()];
+            av = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 28, 28)];
+            av.contentMode = UIViewContentModeScaleAspectFill;
+            av.userInteractionEnabled = NO;
+            av.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+            [ab addSubview:av];
+            if (!ne) gQQAvatar = av;
 
-            if (u) {
-                [[[NSURLSession sharedSession] dataTaskWithURL:u
-                    completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-                    UIImage *img = d.length ? [UIImage imageWithData:d] : nil;
+            dot = [[UIView alloc] initWithFrame:CGRectMake(20, 20, 7, 7)];
+            dot.backgroundColor = tint;
+            dot.layer.cornerRadius = 3.5;
+            dot.layer.borderWidth = 1.0;
+            dot.layer.borderColor = [UIColor colorWithWhite:0.09 alpha:1.0].CGColor;
+            dot.userInteractionEnabled = NO;
+            [ab addSubview:dot];
 
-                    if (!img) return;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (gQQAvatar) gQQAvatar.image = img;
-                    });
-                }] resume];
+            {
+                NSString *us = ne ? (gNEAvatar ?: @"") : ACQQAvatarURL();
+                NSURL *u = us.length ? [NSURL URLWithString:us] : nil;
+
+                if (u) {
+                    [[[NSURLSession sharedSession] dataTaskWithURL:u
+                        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+                        UIImage *img = d.length ? [UIImage imageWithData:d] : nil;
+
+                        if (!img) return;
+                        dispatch_async(dispatch_get_main_queue(), ^{ av.image = img; });
+                    }] resume];
+                }
             }
+
+            gQQLoginBtn = nil;
+        } else {
+            UIButton *qb = [UIButton buttonWithType:UIButtonTypeCustom];
+
+            qb.frame = CGRectMake(70, 11, 86, 26);
+            qb.backgroundColor = [tint colorWithAlphaComponent:0.22];
+            qb.layer.cornerRadius = 13;
+            qb.layer.borderWidth = 1.0;
+            qb.layer.borderColor = [tint colorWithAlphaComponent:0.55].CGColor;
+            qb.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+            [qb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            [qb addTarget:self action:(ne ? @selector(onNELogin) : @selector(onQQLogin))
+                forControlEvents:UIControlEventTouchUpInside];
+            [card addSubview:qb];
+
+            gQQLoginBtn = qb;
+            [self refreshQQBtn];
         }
-
-        gQQLoginBtn = nil;
-    } else {
-        UIButton *qb = [UIButton buttonWithType:UIButtonTypeCustom];
-
-        qb.frame = CGRectMake(12, 11, 64, 26);
-        qb.backgroundColor = [UIColor colorWithRed:0.11 green:0.62 blue:0.98 alpha:0.22];
-        qb.layer.cornerRadius = 13;
-        qb.layer.borderWidth = 1.0;
-        qb.layer.borderColor = [UIColor colorWithRed:0.35 green:0.75 blue:1.0 alpha:0.55].CGColor;
-        qb.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
-        [qb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [qb addTarget:self action:@selector(onQQLogin) forControlEvents:UIControlEventTouchUpInside];
-        [card addSubview:qb];
-
-        gQQLoginBtn = qb;
-        [self refreshQQBtn];
     }
 
     [self reloadMusicRows];
@@ -9821,6 +10365,11 @@ static NSInteger ACQQVipGuess(id o)
 - (void)musicSearch:(NSString *)kw
 {
 
+    if (gMusicSrc == 1) {
+        [self neSearch:kw];
+        return;
+    }
+
     if (ACQQLogged()) {
         [self qqSearch:kw];
         return;
@@ -9880,6 +10429,10 @@ static NSInteger ACQQVipGuess(id o)
 
     if ([gMusicTracks[i][@"src"] isEqualToString:@"qqdiss"]) {
         [self qqLoadDiss:gMusicTracks[i][@"id"] title:gMusicTracks[i][@"name"]];
+        return;
+    }
+    if ([gMusicTracks[i][@"src"] isEqualToString:@"nediss"]) {
+        [self neLoadDiss:gMusicTracks[i][@"id"] title:gMusicTracks[i][@"name"]];
         return;
     }
 
@@ -10190,6 +10743,13 @@ static NSInteger ACQQVipGuess(id o)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.7.1", @"d": @"2026-12-12",
+          @"log": @"会员标志换了判定：改用「拿会员歌试播」实测，不再靠接口自报，也不再依赖列表里有没有会员曲\n"
+                  @"名字后面还是没牌子的话：长按抽屉里的名字，会把原始数据复制到剪贴板，发我就能定位"},
+        @{@"v": @"1.7.0", @"d": @"2026-12-12",
+          @"log": @"音乐窗左上角加了「切换」按钮：QQ音乐 / 网易云音乐 随时切，切完自动记住\n"
+                  @"网易云自带登录：点「网易云登录」在里面登，登完点「读取登录状态」\n"
+                  @"登好之后「我喜欢」「歌单」、搜索、播放全部跟着切过去"},
         @{@"v": @"1.6.6", @"d": @"2026-12-12",
           @"log": @"会员标志一直不显示，是因为那个会员信息接口拿不到结果时什么都不回\n"
                   @"现在改成实测：拿一首确实要会员的歌去要播放地址，要得到就是会员，要不到就不是\n"
@@ -13671,6 +14231,13 @@ static void AutoClickerInit(void)
 {
 
     ptrace(PT_DENY_ATTACH, 0, 0, 0);
+
+    {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+        gMusicSrc = [ud integerForKey:@"AC_music_src"];
+        ACNESync();
+    }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
