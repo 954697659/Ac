@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.7";
+static NSString * const kACVersion     = @"1.9.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1761,6 +1761,8 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)glowBtn:(UIButton *)b on:(BOOL)on;
 - (void)glowLyricBtns:(BOOL)on;
 - (void)onLyricShowToggle;
+- (void)lyricFetch:(BOOL)quiet;
+- (void)lyricClearBar;
 - (void)lyricOff;
 - (void)onMusicLongPress:(UILongPressGestureRecognizer *)g;
 - (void)onQQLogin;
@@ -7025,6 +7027,7 @@ static __weak UIButton *gLyricBtn = nil;
 static __weak UIView *gLyricBar = nil;
 static __weak UIButton *gLyricShowBtn = nil;
 static BOOL gLyricVisible = NO;
+static BOOL gLyricWant = NO;
 static __weak UILabel *gLyricA = nil;
 static __weak UILabel *gLyricB = nil;
 static BOOL gLyricOn = NO;
@@ -10760,11 +10763,8 @@ static UIImage *ACNELogoImage(void)
         [pb addSubview:pf];
         gMusicProgFill = pf;
 
-        gLyricOn = NO;
-        gLyricHi = -1;
-        gLyricLines = nil;
-        [gLyricTimer invalidate];
-        gLyricTimer = nil;
+        [self glowBtn:gLyricBtn on:gLyricOn];
+        [self glowBtn:gLyricShowBtn on:(gLyricOn && gLyricVisible)];
 
         [gMusicProgTimer invalidate];
         gMusicProgTimer = [NSTimer scheduledTimerWithTimeInterval:0.4
@@ -11166,19 +11166,9 @@ static UIImage *ACNELogoImage(void)
     }
 
     gMusicIndex = i;
-    if (gLyricOn || gLyricBar) {
-        gLyricOn = NO;
-        gLyricVisible = NO;
-        gLyricHi = -1;
-        gLyricLines = nil;
-        [gLyricTimer invalidate];
-        gLyricTimer = nil;
-        [gLyricBar removeFromSuperview];
-        gLyricBar = nil;
-        [self glowLyricBtns:NO];
-    }
     [self reloadMusicRows];
     [self updateMusicNow:@"加载中…"];
+    if (gLyricOn) [self lyricFetch:YES];
     [self musicFetchURLFor:i];
 }
 
@@ -11428,16 +11418,6 @@ static UIImage *ACNELogoImage(void)
     if (!gMusicCard || !bg) {
         [gMusicProgTimer invalidate];
         gMusicProgTimer = nil;
-        if (gLyricOn || gLyricBar) {
-            [gLyricTimer invalidate];
-            gLyricTimer = nil;
-            gLyricOn = NO;
-            gLyricVisible = NO;
-            gLyricHi = -1;
-            gLyricLines = nil;
-            [gLyricBar removeFromSuperview];
-            gLyricBar = nil;
-        }
         return;
     }
     if (!p) return;
@@ -11462,26 +11442,46 @@ static UIImage *ACNELogoImage(void)
 
 - (void)onLyrics
 {
-    NSDictionary *t;
-    NSString *sid;
-    BOOL ne = (gMusicSrc == 1);
-
     if (gLyricOn) {
         [self lyricOff];
         return;
     }
+    gLyricWant = YES;
+    [self lyricFetch:NO];
+}
+
+- (void)lyricClearBar
+{
+    gLyricLines = nil;
+    gLyricHi = -1;
+    gLyricVisible = NO;
+
+    [gLyricTimer invalidate];
+    gLyricTimer = nil;
+
+    [gLyricBar removeFromSuperview];
+    gLyricBar = nil;
+
+    [self glowBtn:gLyricShowBtn on:NO];
+}
+
+- (void)lyricFetch:(BOOL)quiet
+{
+    NSDictionary *t;
+    NSString *sid;
+    BOOL ne = (gMusicSrc == 1);
 
     if (gMusicIndex < 0 || gMusicIndex >= (NSInteger)gMusicTracks.count) {
-        [self updateMusicNow:@"先播一首歌再看歌词"];
+        if (!quiet) [self updateMusicNow:@"先播一首歌再看歌词"];
         return;
     }
     t = gMusicTracks[gMusicIndex];
     sid = [t[@"id"] description];
     if (![sid isKindOfClass:[NSString class]] || !sid.length) {
-        [self updateMusicNow:@"这首歌没有歌词"];
+        if (!quiet) [self updateMusicNow:@"这首歌没有歌词"];
         return;
     }
-    [self updateMusicNow:@"正在找歌词…"];
+    if (!quiet) [self updateMusicNow:@"正在找歌词…"];
 
     if (ne) {
         NSString *u = [NSString stringWithFormat:@"https://music.163.com/api/song/lyric?os=pc&id=%@&lv=-1&kv=-1&tv=-1", sid];
@@ -11496,6 +11496,7 @@ static UIImage *ACNELogoImage(void)
 
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ls.count) [self lyricsShowWithLines:ls];
+                else if (quiet) [self lyricClearBar];
                 else [self updateMusicNow:@"这首歌没有歌词"];
             });
         }] resume];
@@ -11512,6 +11513,7 @@ static UIImage *ACNELogoImage(void)
 
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ls.count) [self lyricsShowWithLines:ls];
+                else if (quiet) [self lyricClearBar];
                 else [self updateMusicNow:@"这首歌没有歌词"];
             });
         }] resume];
@@ -11549,7 +11551,8 @@ static UIImage *ACNELogoImage(void)
         return;
     }
 
-    gLyricVisible = !gLyricVisible;
+    gLyricWant = !gLyricWant;
+    gLyricVisible = gLyricWant;
     gLyricBar.hidden = !gLyricVisible;
     [self glowBtn:gLyricShowBtn on:gLyricVisible];
 
@@ -11576,6 +11579,7 @@ static UIImage *ACNELogoImage(void)
 - (void)lyricOff
 {
     gLyricOn = NO;
+    gLyricWant = NO;
     gLyricVisible = NO;
     gLyricHi = -1;
     gLyricLines = nil;
@@ -11601,17 +11605,19 @@ static UIImage *ACNELogoImage(void)
     [gLyricBar removeFromSuperview];
 
     cw = root.bounds.size.width - 32.0;
-    y = root.bounds.size.height * 0.8;
+    y = root.bounds.size.height * 0.9 - 11.0;
     gLyricLines = lines;
     gLyricHi = -2;
     gLyricOn = YES;
-    gLyricVisible = YES;
-    [self glowLyricBtns:YES];
+    gLyricVisible = gLyricWant;
+    [self glowBtn:gLyricBtn on:YES];
+    [self glowBtn:gLyricShowBtn on:gLyricVisible];
 
     box = [[UIView alloc] initWithFrame:CGRectMake(16.0, y, cw, 22.0)];
     box.backgroundColor = [UIColor clearColor];
     box.userInteractionEnabled = NO;
     box.tag = 9910;
+    box.hidden = !gLyricVisible;
     [root addSubview:box];
     [root bringSubviewToFront:box];
     gLyricBar = box;
@@ -11673,6 +11679,11 @@ static UIImage *ACNELogoImage(void)
         if ([gLyricLines[i][@"t"] doubleValue] <= cur + 0.15) idx = i;
         else break;
     }
+    if (gLyricVisible) {
+        UIView *sup = box.superview;
+        if (sup && [sup.subviews lastObject] != box) [sup bringSubviewToFront:box];
+    }
+
     if (idx == gLyricHi) return;
     gLyricHi = idx;
 
@@ -11715,14 +11726,6 @@ static UIImage *ACNELogoImage(void)
 {
     UIView *card = gMusicCard;
 
-    [gLyricTimer invalidate];
-    gLyricTimer = nil;
-    gLyricOn = NO;
-    gLyricVisible = NO;
-    gLyricHi = -1;
-    gLyricLines = nil;
-    [gLyricBar removeFromSuperview];
-    gLyricBar = nil;
     [gMusicProgTimer invalidate];
     gMusicProgTimer = nil;
 
@@ -11787,6 +11790,9 @@ static UIImage *ACNELogoImage(void)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.8", @"d": @"2026-12-12",
+          @"log": @"歌词行挪到屏幕高度 90%，居中\n"
+                  @"切歌不再关歌词，自动换成新歌的歌词；关掉播放窗甚至关掉主面板，那行歌词还在"},
         @{@"v": @"1.9.7", @"d": @"2026-12-12",
           @"log": @"「歌词」右边加了「显示」按钮，专门控制那行悬浮歌词开/关\n"
                   @"「歌词」亮=这首歌歌词已载入，「显示」亮=底部那行字正在显示"},
