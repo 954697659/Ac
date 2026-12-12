@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.5.1";
+static NSString * const kACVersion     = @"1.5.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -8889,7 +8889,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     /* 先开一个极轻的同域空页（几乎没资源），在它里面直接问接口；
        不顺再换成「我喜欢」那个网页去抄列表 */
     ((void (*)(id, SEL, id))objc_msgSend)(web, sel_registerName("loadRequest:"),
-        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://u.y.qq.com/"]]);
+        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/n/ryqq/profile/like/song"]]);
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(12, ch - 40, (cw - 36) / 2.0, 32),
                                     @"读这一页", self, @selector(onFavReadPage))];
@@ -8936,69 +8936,42 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
    我们只读 WKWebView 的 title 属性，纯原生读值 */
 - (NSString *)qqFavScriptSource
 {
-    NSString *uin = ACQQNumUin();
-
-    if (!uin.length) uin = @"0";
-
-    return [NSString stringWithFormat:
-        @"(function(){"
-        @"var H=location.host;"
-        @"function ok(v){if(!v){return;}document.title='ACFAV:'+v;}"
-        @"function pick(j){"
-        @"var best=null;"
-        @"function walk(n,d){"
-        @"if(!n||d>8||best){return;}"
-        @"if(Object.prototype.toString.call(n)==='[object Array]'){"
-        @"if(n.length){var e0=n[0];"
-        @"if(e0&&typeof e0==='object'&&(e0.mid||e0.songmid)&&(e0.name||e0.title||e0.songname)){best=n;return;}}"
-        @"var i;for(i=0;i<n.length;i++){walk(n[i],d+1);}"
-        @"}else if(typeof n==='object'){var k;"
-        @"for(k in n){if(Object.prototype.hasOwnProperty.call(n,k)){walk(n[k],d+1);}}}"
-        @"}"
-        @"walk(j,0);"
-        @"if(!best){return '';}"
-        @"var o=[],i,e,nm,md,ar;"
-        @"for(i=0;i<best.length&&i<150;i++){"
-        @"e=best[i];nm=e.name||e.title||e.songname||'';md=e.mid||e.songmid||'';ar='';"
-        @"if(e.singer&&e.singer.length&&e.singer[0]&&e.singer[0].name){ar=e.singer[0].name;}"
-        @"else if(typeof e.singer==='string'){ar=e.singer;}"
-        @"if(nm){o.push(nm+'|'+ar+'|'+md);}}"
-        @"return o.join('~~');"
-        @"}"
-        @"if(H.indexOf('u.y.qq.com')>=0){"
-        @"var b={comm:{ct:24,cv:0,uin:'%@'},req_1:{module:'music.srfDissInfo.DissInfo',method:'CgiGetDiss',"
-        @"param:{disstid:%@,dirid:201,tag:0,order:0,song_begin:0,song_num:100,onlysonglist:0,uin:'%@'}}};"
-        @"try{fetch('/cgi-bin/musicu.fcg',{method:'POST',credentials:'include',"
-        @"headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})"
-        @".then(function(r){return r.text();})"
-        @".then(function(t){var j=null;try{j=JSON.parse(t);}catch(er){j=null;}"
-        @"var v=pick(j);"
-        @"if(v){ok(v);return;}"
-        @"document.title='ACDIAG:'+String(t).substring(0,900);})"
-        @".catch(function(e){document.title='ACDIAG:ERR '+String(e);});}catch(er){}"
-        @"return;}"
-        @"var n=0;"
-        @"var tm=setInterval(function(){"
-        @"n++;"
-        @"var as=document.querySelectorAll('a[href*=\"songDetail/\"],a[href*=\"/song/\"]');"
-        @"if(!as.length){if(n>80){clearInterval(tm);}return;}"
-        @"var o=[],i,a,h,m,p,row,sr,k;"
-        @"for(i=0;i<as.length&&i<150;i++){"
-        @"a=as[i];h=a.getAttribute('href')||'';m='';"
-        @"p=h.indexOf('songDetail/');"
-        @"if(p>=0){m=h.substring(p+11);}else{p=h.indexOf('/song/');if(p>=0){m=h.substring(p+6);}}"
-        @"m=m.split('?')[0].split('#')[0].split('.html')[0].split('/')[0];"
-        @"row=a;"
-        @"for(k=0;k<6;k++){if(!row.parentNode){break;}row=row.parentNode;"
-        @"if(row.tagName==='LI'||row.tagName==='TR'){break;}}"
-        @"sr=row.querySelector('.js_singer,.songlist__artist,.singer_name,.songlist__singer');"
-        @"o.push(a.textContent.replace(/\\s+/g,' ').trim()+'|'+(sr?sr.textContent.replace(/\\s+/g,' ').trim():'')+'|'+m);"
-        @"}"
-        @"ok(o.join('~~'));"
-        @"clearInterval(tm);"
-        @"},500);"
-        @"})();",
-        uin, uin, uin];
+    return @"(function(){"
+           @"if(location.host.indexOf('y.qq.com')<0){return;}"
+           @"var all=[],seen={},pages=0,tick=0;"
+           @"function grab(){"
+           @"var as=document.querySelectorAll('a[href*=\"songDetail/\"],a[href*=\"/song/\"]');"
+           @"var i,a,h,m,p,row,sr,nm,ar,k,got=0,key;"
+           @"for(i=0;i<as.length;i++){"
+           @"a=as[i];h=a.getAttribute('href')||'';m='';"
+           @"p=h.indexOf('songDetail/');"
+           @"if(p>=0){m=h.substring(p+11);}else{p=h.indexOf('/song/');if(p>=0){m=h.substring(p+6);}}"
+           @"m=m.split('?')[0].split('#')[0].split('.html')[0].split('/')[0];"
+           @"nm=a.textContent.replace(/\\s+/g,' ').trim();"
+           @"if(!nm||nm.length>60){continue;}"
+           @"key=nm+'@@'+m;"
+           @"if(seen[key]){continue;}"
+           @"row=a;"
+           @"for(k=0;k<6;k++){if(!row.parentNode){break;}row=row.parentNode;"
+           @"if(row.tagName==='LI'||row.tagName==='TR'){break;}}"
+           @"sr=row.querySelector('.js_singer,.songlist__artist,.singer_name,.songlist__singer');"
+           @"ar=sr?sr.textContent.replace(/\\s+/g,' ').trim():'';"
+           @"seen[key]=1;all.push(nm+'|'+ar+'|'+m);got++;"
+           @"}"
+           @"return got;"
+           @"}"
+           @"function fin(){document.title='ACFAV:'+all.join('~~');}"
+           @"var t=setInterval(function(){"
+           @"tick++;"
+           @"if(tick>150){clearInterval(t);if(all.length){fin();}return;}"
+           @"var got=grab();"
+           @"if(!got){return;}"
+           @"pages++;"
+           @"var nx=document.querySelector('.js_page_next,.pager_next,.nextPage,.mod_page_nav .next,.page_next');"
+           @"if(pages>=6||!nx){clearInterval(t);fin();return;}"
+           @"try{nx.click();}catch(e){clearInterval(t);fin();}"
+           @"},600);"
+           @"})();";
 }
 
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin
@@ -9007,8 +8980,8 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     id tt = nil;
 
     if (!web) return;
-    if (step >= 24) {
-        ACQQFavNote(@"网页 18 秒内没写出列表（标题里没有结果）");
+    if (step >= 34) {
+        ACQQFavNote(@"网页 20 秒内没写出列表（标题里没有结果）");
         [self qqFavGiveUp];
         return;
     }
@@ -10037,6 +10010,10 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.5.2", @"d": @"2026-12-12",
+          @"log": @"轻页面那条走不通：u.y.qq.com 根目录是 404 纯文本，页面里根本没跑脚本\n"
+                  @"改回「我喜欢」页面抄列表，并且会自动点「下一页」把 35 首翻完（老版门户一页 10 首）\n"
+                  @"去重按歌名+歌曲ID，翻页也不会重复"},
         @{@"v": @"1.5.1", @"d": @"2026-12-12",
           @"log": @"闪退真凶找到了：前面几版把「放弃」和「诊断」这两个方法的实现弄丢了，一到失败就去调它，直接 unrecognized selector 崩掉——跟网页、跟资源多少都没关系\n"
                   @"两个方法补回来，诊断卡改成可滚动的文本，长返回也看得全"},
