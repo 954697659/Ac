@@ -194,7 +194,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.2";
+static NSString * const kACVersion     = @"1.3.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -11943,7 +11943,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 
     cw = root.bounds.size.width - 32.0;
     y = root.bounds.size.height * 0.9 - 11.0;
-    half = (cw - 3.0) / 2.0;
+    half = cw / 2.0;
 
     gLyricLines = lines;
     gLyricHi = -2;
@@ -12095,7 +12095,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
     cw = box.bounds.size.width;
-    half = (cw - 3.0) / 2.0;
+    half = cw / 2.0;
     ft = [UIFont boldSystemFontOfSize:13.0];
 
     la.frame = CGRectMake(0, y, half, 20.0);
