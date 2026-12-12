@@ -221,7 +221,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.9";
+static NSString * const kACVersion     = @"1.4.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -984,32 +984,128 @@ static BOOL ACTouchAccepted(UIView *hit, UIControl *ctrl, NSArray *before)
 static void ACCellSelect(UIView *hit)
 {
     UIView *v;
-    UITableViewCell *cell = nil;
+    UITableViewCell *tcell = nil;
     UITableView *tv = nil;
+    UICollectionViewCell *ccell = nil;
+    UICollectionView *cv = nil;
     NSIndexPath *ip;
 
     for (v = hit; v; v = v.superview) {
-        if ([v isKindOfClass:[UITableViewCell class]]) { cell = (UITableViewCell *)v; break; }
+        if (!tcell && [v isKindOfClass:[UITableViewCell class]]) tcell = (UITableViewCell *)v;
+        if (!ccell && [v isKindOfClass:[UICollectionViewCell class]]) ccell = (UICollectionViewCell *)v;
     }
-    if (!cell) return;
 
-    for (v = cell.superview; v; v = v.superview) {
-        if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
-    }
-    if (!tv) return;
-
-    ip = [tv indexPathForCell:cell];
-    if (!ip) return;
-
-    @try {
-        id del = tv.delegate;
-        SEL s = ACSelOf(@"tableView:didSelectRowAtIndexPath:");
-
-        if (del && [del respondsToSelector:s]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(del, s, tv, ip);
+    if (tcell) {
+        for (v = tcell.superview; v; v = v.superview) {
+            if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
         }
-        [tv deselectRowAtIndexPath:ip animated:NO];
-    } @catch (NSException *e) { }
+        if (tv) {
+            ip = [tv indexPathForCell:tcell];
+            if (ip) {
+                @try {
+                    id del = tv.delegate;
+                    SEL s = ACSelOf(@"tableView:didSelectRowAtIndexPath:");
+
+                    if (del && [del respondsToSelector:s]) {
+                        ((void (*)(id, SEL, id, id))objc_msgSend)(del, s, tv, ip);
+                    }
+                    [tv deselectRowAtIndexPath:ip animated:NO];
+                } @catch (NSException *e) { }
+                return;
+            }
+        }
+    }
+
+    if (ccell) {
+        for (v = ccell.superview; v; v = v.superview) {
+            if ([v isKindOfClass:[UICollectionView class]]) { cv = (UICollectionView *)v; break; }
+        }
+        if (cv) {
+            ip = [cv indexPathForCell:ccell];
+            if (ip) {
+                @try {
+                    id del = cv.delegate;
+                    SEL s = ACSelOf(@"collectionView:didSelectItemAtIndexPath:");
+
+                    if (del && [del respondsToSelector:s]) {
+                        ((void (*)(id, SEL, id, id))objc_msgSend)(del, s, cv, ip);
+                    }
+                    [cv deselectItemAtIndexPath:ip animated:NO];
+                } @catch (NSException *e) { }
+                return;
+            }
+        }
+
+        /* SwiftUI 的列表没有 delegate，只能靠无障碍激活 */
+        {
+            SEL act = NSSelectorFromString(@"accessibilityActivate");
+
+            @try {
+                if ([ccell respondsToSelector:act]) {
+                    ((BOOL (*)(id, SEL))objc_msgSend)(ccell, act);
+                }
+            } @catch (NSException *e) { }
+        }
+    }
+}
+
+/* SwiftUI / 自绘界面：合成触摸进不去，就直接激活这个位置上的无障碍元素，
+   SwiftUI 的按钮、列表行基本都实现了 accessibilityActivate，这条路不依赖事件管线 */
+static BOOL ACAXActivateAt(CGPoint p, UIWindow *win)
+{
+    NSMutableArray *stack = [NSMutableArray array];
+    id found = nil;
+    NSInteger guard = 0;
+
+    if (win) [stack addObject:win];
+
+    while (stack.count > 0 && !found && guard < 4000) {
+        UIView *v = [stack lastObject];
+        NSInteger n, i;
+
+        [stack removeLastObject];
+        guard++;
+
+        if (!v || v.hidden || v.alpha < 0.02) continue;
+
+        @try {
+            n = [v accessibilityElementCount];
+        } @catch (NSException *e) { n = 0; }
+
+        if (n > 0 && n < 400) {
+            for (i = 0; i < n; i++) {
+                id e = nil;
+                CGRect f;
+
+                @try { e = [v accessibilityElementAtIndex:i]; } @catch (NSException *e) { e = nil; }
+                if (!e) continue;
+
+                @try { f = [e accessibilityFrame]; }
+                @catch (NSException *e) { f = CGRectZero; }
+
+                if (f.size.width > 0.0 && f.size.height > 0.0 &&
+                    CGRectContainsPoint(f, p)) {
+                    found = e;
+                    break;
+                }
+                if ([e isKindOfClass:[UIView class]]) [stack addObject:e];
+            }
+        }
+
+        for (UIView *sv in v.subviews) [stack addObject:sv];
+    }
+
+    if (!found) return NO;
+
+    {
+        SEL act = NSSelectorFromString(@"accessibilityActivate");
+
+        if (![found respondsToSelector:act]) return NO;
+
+        @try {
+            return ((BOOL (*)(id, SEL))objc_msgSend)(found, act);
+        } @catch (NSException *e) { return NO; }
+    }
 }
 
 /* 直接叫醒命中链上的点按手势（管线进不去时兜底，比如 SwiftUI / 自绘视图） */
@@ -1217,6 +1313,52 @@ static BOOL ACHIDReady(void)
     return (ACHIDClient() != NULL);
 }
 
+/* 接口建得起来不代表系统允许派发：普通签名缺私有权限，事件会被静默丢掉。
+   这里直接读本进程的签名权限，再兜一个越狱路径判断，避免界面上报"可用"误导人。 */
+static BOOL ACHIDAllowed(void)
+{
+    static BOOL checked = NO;
+    static BOOL ok = NO;
+    void *sec;
+    CFTypeRef task = NULL;
+    CFTypeRef val;
+
+    if (checked) return ok;
+    checked = YES;
+
+    sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+
+    {
+        typedef CFTypeRef (*ACSecTaskFn)(void *);
+        typedef CFTypeRef (*ACSecCopyFn)(CFTypeRef, CFStringRef, CFErrorRef *);
+        ACSecTaskFn mk = (ACSecTaskFn)dlsym(sec ? sec : RTLD_DEFAULT, "SecTaskCreateFromSelf");
+        ACSecCopyFn cp = (ACSecCopyFn)dlsym(sec ? sec : RTLD_DEFAULT,
+                                            "SecTaskCopyValueForEntitlement");
+
+        if (mk && cp) {
+            task = mk(NULL);
+            if (task) {
+                val = cp(task, CFSTR("com.apple.private.hid.client.event-dispatch"), NULL);
+                if (val) { ok = YES; CFRelease(val); }
+
+                if (!ok) {
+                    val = cp(task, CFSTR("platform-application"), NULL);
+                    if (val) { ok = YES; CFRelease(val); }
+                }
+                CFRelease(task);
+            }
+        }
+    }
+
+    if (!ok) {
+        if (access("/var/jb", F_OK) == 0) ok = YES;
+        else if (access("/usr/lib/libsubstrate.dylib", F_OK) == 0) ok = YES;
+        else if (access("/usr/lib/libhooker.dylib", F_OK) == 0) ok = YES;
+    }
+
+    return ok;
+}
+
 static void ACHIDSendTouch(void *client, CGPoint p, BOOL down)
 {
     ACHIDApi *api = ACHIDApiGet();
@@ -1349,7 +1491,7 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
     if (hold > 600) hold = 600;
 
     /* 只走系统 HID 通道 */
-    if (gClickMode == 1 && ACHIDReady()) {
+    if (gClickMode == 1 && ACHIDReady() && ACHIDAllowed()) {
         gTapLastInfo = @"点击：系统 HID 通道";
         ACHIDTap(p, hold, done);
         return;
@@ -1358,7 +1500,7 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
     hit = ACHitViewAt(p, &win);
     if (!win || !hit) {
         gTapLastHit = @"没命中视图";
-        if (ACHIDReady()) {
+        if (ACHIDReady() && ACHIDAllowed()) {
             gTapLastInfo = @"点击：系统 HID 通道";
             ACHIDTap(p, hold, done);
             return;
@@ -1393,15 +1535,22 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
             return;
         }
 
-        /* 第三层：系统 HID 通道 */
-        if (gClickMode != 2 && ACHIDReady()) {
+        /* 第三层：SwiftUI / 自绘界面，直接激活这个位置上的无障碍元素 */
+        if (ACAXActivateAt(p, win)) {
+            ACTapDebugShow(@"点击：无障碍激活");
+            done();
+            return;
+        }
+
+        /* 第四层：系统 HID 通道（要有签名权限才真的能派发） */
+        if (gClickMode != 2 && ACHIDReady() && ACHIDAllowed()) {
             gTapLastInfo = @"点击：UIKit 没通，改走 HID";
             ACTapDebugShow(gTapLastInfo);
             ACHIDTap(p, hold, done);
             return;
         }
 
-        /* 第四层：直喂触摸 + 点按手势 + 单元格选中 */
+        /* 第五层：直喂触摸 + 点按手势 + 单元格选中 */
         ACUIKitTap(win, hit, p, hold, YES, ^(NSInteger stage2) {
             (void)stage2;
             done();
@@ -2661,6 +2810,7 @@ static BOOL ACQQPayVip(NSDictionary *o);
 
     gClickMode        = [ud objectForKey:@"AC_click_mode"] ? [ud integerForKey:@"AC_click_mode"] : 0;
     if (gClickMode != 1) gClickMode = 0;
+    if (gClickMode == 1 && !ACHIDAllowed()) gClickMode = 0;
 
     gTapDebug         = [ud boolForKey:@"AC_tap_debug"];
     gBlockBrowserJump = [ud objectForKey:@"AC_block_url"] ? [ud boolForKey:@"AC_block_url"] : NO;
@@ -2743,6 +2893,7 @@ static BOOL ACQQPayVip(NSDictionary *o);
     gClickMode = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_click_mode"]
         ? [[NSUserDefaults standardUserDefaults] integerForKey:@"AC_click_mode"] : 0;
     if (gClickMode != 1) gClickMode = 0;
+    if (gClickMode == 1 && !ACHIDAllowed()) gClickMode = 0;
 
     if (![[NSUserDefaults standardUserDefaults] boolForKey:@"AC_fresh_off_v1"]) {
         gBlockBrowserJump = NO;
@@ -7590,7 +7741,15 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
             sw.on = NO;
             gClickMode = 0;
             [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:@"AC_click_mode"];
-            [self setHUD:@"这台机器用不了系统点击，已保持关闭"];
+            [self setHUD:@"这台机器没有这个接口，已保持关闭"];
+            return;
+        }
+        if (sw.on && !ACHIDAllowed()) {
+            sw.on = NO;
+            gClickMode = 0;
+            [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:@"AC_click_mode"];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            [self setHUD:@"当前签名没有系统点击权限（需越狱/巨魔）"];
             return;
         }
         gClickMode = sw.on ? 1 : 0;
@@ -13445,6 +13604,15 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.0", @"d": @"2026-12-13",
+          @"log": @"歌词：长按「歌词」1 秒弹出进度微调（延后 / 重置 / 提前 0.1 秒），偏移本地保存\n"
+                  @"歌词：填充改按 K 歌节奏，不再按字数估时长\n"
+                  @"滑动：改真触摸流跟手，管线不通才补平滑滚动，手碰不再抖\n"
+                  @"点击：四层通道（管线 / 控件直发 / 系统 HID / 直喂），逐层自动回落\n"
+                  @"点击：修正自己的浮层窗口被当成点击目标\n"
+                  @"音量键：音量− 停止不再被面板拦，加轮询兜底与音频会话自愈\n"
+                  @"系统点击模式：加签名权限自检，普通签名直接拦下不再假报可用\n"
+                  @"设置：移除点击调试与测试点击入口"},
         @{@"v": @"1.2.0", @"d": @"2026-12-12",
           @"log": @"添加音乐模块功能"},
         @{@"v": @"1.1.1", @"d": @"2026-12-11",
