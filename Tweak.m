@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.0";
+static NSString * const kACVersion     = @"1.4.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1650,7 +1650,8 @@ static NSMutableArray *gQQDissList = nil;    /* 我的歌单（含收藏） */
 static NSMutableArray *gQQHistory = nil;     /* 播放历史 */
 static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录键 */
 static id gQQHiddenWV = nil;
-static BOOL gQQFavWebTried = NO;   /* 网页那条路本轮试过没有，防打转 */
+static BOOL gQQFavWebTried = NO;
+static NSInteger gQQCookieCount = 0;   /* 网页那条路本轮试过没有，防打转 */
 static NSString *gQQFavWhy = nil;   /* 接口最后给的 code，失败时显示出来 */     /* 藏起来的 WKWebView：借它已登录的 cookie 去请求 */
 
 static NSString *ACQQKey(void)
@@ -8640,6 +8641,8 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
             [[NSUserDefaults standardUserDefaults] setObject:pSkey forKey:@"AC_qq_pskey"];
         }
 
+        gQQCookieCount = (NSInteger)pairs.count;
+
         if (key.length || musicKey.length) {
             gQQCookieLive = [pairs componentsJoinedByString:@"; "];
             gQQCookieAt = CFAbsoluteTimeGetCurrent();
@@ -8830,33 +8833,34 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         [self updateMusicNow:@"没拿到 QQ 号，「我喜欢」拉不了"];
         return;
     }
-    if (ACQQKey().length == 0) {
+    if (ACQQKey().length == 0 && ACQQCookieHeader().length == 0) {
         [self updateMusicNow:@"登录状态没读到，点右上角刷新登录"];
         return;
     }
 
-    if (stage == 1) {
+    if (stage == 1 || stage == 2) {
+        /* 同一条接口，onlysonglist 0 / 1 各试一次 */
         body = [NSString stringWithFormat:
                 @"{\"comm\":{\"ct\":24,\"cv\":0,\"uin\":\"%@\"},"
                 @"\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\",\"method\":\"CgiGetDiss\","
                 @"\"param\":{\"disstid\":%@,\"dirid\":201,\"tag\":0,\"order\":0,"
-                @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":0,\"uin\":\"%@\"}}}",
-                uin, uin, uin];
+                @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":%ld,\"uin\":\"%@\"}}}",
+                uin, uin, (long)(stage - 1), uin];
         url = @"https://u.y.qq.com/cgi-bin/musicu.fcg";
-        [self updateMusicNow:@"正在拉「我喜欢」…"];
-    } else if (stage == 2) {
+        [self updateMusicNow:(stage == 1 ? @"正在拉「我喜欢」…" : @"第二条路…")];
+    } else if (stage == 3) {
         url = [NSString stringWithFormat:
             @"https://c.y.qq.com/v8/fcg-bin/fcg_v8_playlist_cp.fcg?id=%@&format=json&newsong=1"
             @"&platform=yqq&song_begin=0&song_num=100&g_tk=%ld&loginUin=%@&hostUin=0",
             uin, (long)ACQQGTK(), ACQQNumUin()];
-        [self updateMusicNow:@"换第二条路拉「我喜欢」…"];
-    } else if (stage == 3) {
+        [self updateMusicNow:@"第三条路…"];
+    } else if (stage == 4) {
         url = [NSString stringWithFormat:
             @"https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1"
-            @"&onlysong=1&song_begin=0&song_num=100&new_format=1&disstid=%@&format=json&g_tk=%ld"
+            @"&onlysong=0&song_begin=0&song_num=100&new_format=1&disstid=%@&format=json&g_tk=%ld"
             @"&loginUin=%@&hostUin=0&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0",
             uin, (long)ACQQGTK(), ACQQNumUin()];
-        [self updateMusicNow:@"再试最后一条路…"];
+        [self updateMusicNow:@"最后一条路…"];
     } else {
         if (!gQQFavWebTried) {
             gQQFavWebTried = YES;
@@ -8874,17 +8878,27 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!rows.count) {
-                id code = [j objectForKey:@"code"];
+                /* 记诊断：优先看 req_1.code，顶层的 code 永远是 0，看不出问题 */
+                NSDictionary *r1 = [j objectForKey:@"req_1"];
+                id code = nil, data = j;
 
-                if (![code isKindOfClass:[NSNumber class]]) {
-                    NSDictionary *r1 = [j objectForKey:@"req_1"];
-
-                    code = [r1 isKindOfClass:[NSDictionary class]] ? [r1 objectForKey:@"code"] : nil;
+                if ([r1 isKindOfClass:[NSDictionary class]]) {
+                    code = [r1 objectForKey:@"code"];
+                    data = [r1 objectForKey:@"data"];
                 }
+                if (![code isKindOfClass:[NSNumber class]]) {
+                    code = [j objectForKey:@"code"];
+                }
+
                 if ([code isKindOfClass:[NSNumber class]]) {
-                    gQQFavWhy = [NSString stringWithFormat:@"接口 %ld", (long)[code integerValue]];
-                } else if (!gQQFavWhy.length) {
-                    gQQFavWhy = (e ? @"网络没通" : @"返回是空的");
+                    gQQFavWhy = [NSString stringWithFormat:@"接口 %ld · 数据%@ · 凭证%ld项",
+                                 (long)[code integerValue],
+                                 ([data isKindOfClass:[NSDictionary class]] ? @"有" : @"无"),
+                                 (long)gQQCookieCount];
+                } else if (e) {
+                    gQQFavWhy = [NSString stringWithFormat:@"网络没通 · 凭证%ld项", (long)gQQCookieCount];
+                } else {
+                    gQQFavWhy = [NSString stringWithFormat:@"返回空 · 凭证%ld项", (long)gQQCookieCount];
                 }
                 [self qqFavStage:stage + 1 uin:uin];
                 return;
@@ -9676,6 +9690,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.1", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」多备一条同接口的写法（onlysonglist 0/1 各试），共四条路\n"
+                  @"失败提示改成能定位的格式：接口 code / 数据有无 / 凭证读到几项"},
         @{@"v": @"1.4.0", @"d": @"2026-12-12",
           @"log": @"「我喜欢」每次拉之前，先从网页登录的 cookie 里现读一份最新的登录凭证（key 会轮换，之前用的是登录那一刻存下的旧值）\n"
                   @"Cookie 原样照抄网页里那套，uin 不再是去掉 o 的写法\n"
