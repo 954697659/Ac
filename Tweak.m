@@ -221,7 +221,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.4";
+static NSString * const kACVersion     = @"1.3.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -277,7 +277,7 @@ static UIView *ACHitViewAt(CGPoint p, UIWindow **outWin)
 
     for (UIWindow *w in app.windows) {
         if (!w || w.hidden) continue;
-        if (w.windowLevel == kACOverlayLevel) continue;
+        if (w.windowLevel >= kACOverlayLevel) continue;   /* 自己的浮层绝不能被当成点击目标 */
         if (w.bounds.size.width < 1.0 || w.bounds.size.height < 1.0) continue;
         if (w.isKeyWindow && !key) key = w;
         [cands addObject:w];
@@ -310,16 +310,6 @@ static UIView *ACHitViewAt(CGPoint p, UIWindow **outWin)
     return best;
 }
 
-static BOOL ACHasGesture(UIView *v)
-{
-    for (UIView *p = v; p; p = p.superview) {
-        for (UIGestureRecognizer *g in p.gestureRecognizers) {
-            if ([g isKindOfClass:[UITapGestureRecognizer class]]) return YES;
-            if ([g isKindOfClass:[UILongPressGestureRecognizer class]]) return YES;
-        }
-    }
-    return NO;
-}
 
 static void ACDispatchEvent(UIEvent *ev, UIWindow *win)
 {
@@ -768,50 +758,136 @@ static BOOL ACResp(id o, SEL s)
     return (o != nil && [o respondsToSelector:s]);
 }
 
-static void ACTouchSetWindow(UITouch *t, UIWindow *w)
-{
-    SEL s;
+static BOOL gTapDebug = NO;        /* 每次点击后在 HUD 显示命中结果，排障用 */
+static void (^gTapHUDBlock)(NSString *) = nil;
 
-    if (!t || !w) return;
-    s = ACSelOf(@"_setWindow:");
-    if (ACResp(t, s)) @try { ((void (*)(id, SEL, id))objc_msgSend)(t, s, w); } @catch (NSException *e) { }
-    ACSetKey(t, @"window", w);
+static void ACTapDebugShow(NSString *info)
+{
+    if (!gTapDebug || !info) return;
+    if (gTapHUDBlock) {
+        @try { gTapHUDBlock(info); } @catch (NSException *e) { }
+    }
 }
 
-static void ACTouchSetView(UITouch *t, UIView *v)
+static void ACTouchCallID(id o, NSString *name, id arg)
 {
     SEL s;
 
-    if (!t || !v) return;
-    s = ACSelOf(@"_setView:");
-    if (ACResp(t, s)) @try { ((void (*)(id, SEL, id))objc_msgSend)(t, s, v); } @catch (NSException *e) { }
-    s = ACSelOf(@"_setIsFirstTouchForView:");
-    if (ACResp(t, s)) @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(t, s, YES); } @catch (NSException *e) { }
-    ACSetKey(t, @"view", v);
+    if (!o) return;
+    s = ACSelOf(name);
+    if (!ACResp(o, s)) return;
+    @try { ((void (*)(id, SEL, id))objc_msgSend)(o, s, arg); } @catch (NSException *e) { }
 }
 
-static void ACTouchSetPoint(UITouch *t, CGPoint p)
+static void ACTouchCallBool(id o, NSString *name, BOOL arg)
 {
     SEL s;
+
+    if (!o) return;
+    s = ACSelOf(name);
+    if (!ACResp(o, s)) return;
+    @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(o, s, arg); } @catch (NSException *e) { }
+}
+
+static void ACTouchCallU32(id o, NSString *name, unsigned int arg)
+{
+    SEL s;
+
+    if (!o) return;
+    s = ACSelOf(name);
+    if (!ACResp(o, s)) return;
+    @try { ((void (*)(id, SEL, unsigned int))objc_msgSend)(o, s, arg); } @catch (NSException *e) { }
+}
+
+/* 合成触摸必须把内部字段补齐：pathIndex / pathIdentity / isFirstTouchForView
+   缺任何一项，UIKit 会在派发阶段把它当成非法触摸直接丢掉（表现为点了没反应）。 */
+static UITouch *ACTouchNew(UIWindow *win, UIView *view, CGPoint p)
+{
+    static BOOL canInitInView = NO;
+    static BOOL checked = NO;
+    UITouch *t = nil;
+    NSValue *loc = [NSValue valueWithCGPoint:p];
+
+    if (!checked) {
+        checked = YES;
+        canInitInView = [UITouch instancesRespondToSelector:ACSelOf(@"initInView:")];
+    }
+    if (canInitInView) {
+        @try {
+            t = ((id (*)(id, SEL, id))objc_msgSend)([UITouch alloc], ACSelOf(@"initInView:"), view);
+        } @catch (NSException *e) { t = nil; }
+    }
+    if (!t) t = [[UITouch alloc] init];
+
+    ACSetKey(t, @"window", win);
+    ACSetKey(t, @"view", view);
+    ACSetKey(t, @"gestureView", view);
+    ACSetKey(t, @"locationInWindow", loc);
+    ACSetKey(t, @"previousLocationInWindow", loc);
+    ACSetKey(t, @"tapCount", @(1));
+    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+    ACSetKey(t, @"pathIndex", @(1));
+    ACSetKey(t, @"pathIdentity", @(1));
+    ACSetKey(t, @"isFirstTouchForView", @(YES));
+    ACSetKey(t, @"force", @(0.0));
+    ACSetKey(t, @"maximumPossibleForce", @(1.0));
+    ACSetKey(t, @"edgeType", @(0));
+
+    ACTouchCallID(t, @"_setWindow:", win);
+    ACTouchCallID(t, @"_setView:", view);
+    ACTouchCallBool(t, @"_setIsFirstTouchForView:", YES);
+    ACTouchCallU32(t, @"_setPathIndex:", 1);
+    ACTouchCallU32(t, @"_setPathIdentity:", 1);
+    {
+        SEL s = ACSelOf(@"_setLocationInWindow:resetPrevious:");
+
+        if (ACResp(t, s)) {
+            @try {
+                ((void (*)(id, SEL, CGPoint, BOOL))objc_msgSend)(t, s, p, YES);
+            } @catch (NSException *e) { }
+        }
+    }
+    return t;
+}
+
+static void ACTouchSetPhase(UITouch *t, UITouchPhase ph, CGPoint p)
+{
     NSValue *loc = [NSValue valueWithCGPoint:p];
 
     if (!t) return;
-    s = ACSelOf(@"_setLocationInWindow:resetPrevious:");
-    if (ACResp(t, s)) @try { ((void (*)(id, SEL, CGPoint, BOOL))objc_msgSend)(t, s, p, YES); } @catch (NSException *e) { }
-    ACSetKey(t, @"locationInWindow", loc);
-    ACSetKey(t, @"previousLocationInWindow", loc);
-}
-
-static void ACTouchSetPhase(UITouch *t, UITouchPhase ph)
-{
-    SEL s;
-
-    if (!t) return;
-    s = ACSelOf(@"_setPhase:");
-    if (ACResp(t, s)) @try { ((void (*)(id, SEL, long long))objc_msgSend)(t, s, (long long)ph); } @catch (NSException *e) { }
     ACSetKey(t, @"phase", @(ph));
     ACSetKey(t, @"tapCount", @(1));
     ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+    if (ph == UITouchPhaseBegan) {
+        ACSetKey(t, @"previousLocationInWindow", loc);
+    }
+    ACSetKey(t, @"locationInWindow", loc);
+
+    {
+        SEL s = ACSelOf(@"_setPhase:");
+
+        if (ACResp(t, s)) {
+            @try { ((void (*)(id, SEL, long long))objc_msgSend)(t, s, (long long)ph); } @catch (NSException *e) { }
+        }
+    }
+    {
+        SEL s = ACSelOf(@"_setTimestamp:");
+
+        if (ACResp(t, s)) {
+            @try {
+                ((void (*)(id, SEL, double))objc_msgSend)(t, s, [NSProcessInfo processInfo].systemUptime);
+            } @catch (NSException *e) { }
+        }
+    }
+    {
+        SEL s = ACSelOf(@"_setLocationInWindow:resetPrevious:");
+
+        if (ACResp(t, s)) {
+            @try {
+                ((void (*)(id, SEL, CGPoint, BOOL))objc_msgSend)(t, s, p, (ph == UITouchPhaseBegan));
+            } @catch (NSException *e) { }
+        }
+    }
 }
 
 static UIEvent *ACTouchEventNew(void)
@@ -824,6 +900,7 @@ static UIEvent *ACTouchEventNew(void)
         @try { ev = ((id (*)(id, SEL))objc_msgSend)(app, s); } @catch (NSException *e) { ev = nil; }
     }
     if (![ev isKindOfClass:[UIEvent class]]) ev = [[UIEvent alloc] init];
+    ACSetKey(ev, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
     return ev;
 }
 
@@ -840,122 +917,214 @@ static void ACTouchEventAdd(UIEvent *ev, UITouch *t)
     ACSetKey(ev, @"_touches", set);
 }
 
-/* 把合成触摸真正送进窗口的触摸/手势管线；失败再逐级降级 */
-static void ACTouchDeliver(UIEvent *ev, UIWindow *win, UIView *hit, NSSet *set, BOOL began)
+/* 按真实顺序投递：先走 UIApplication（真机事件也是这条），再退到窗口私有派发 */
+static BOOL ACTouchDeliver(UIEvent *ev, UIWindow *win, UIView *hit, NSSet *set, BOOL began)
 {
     UIApplication *app = [UIApplication sharedApplication];
     SEL sSend = ACSelOf(@"_sendTouchesForEvent:");
 
     if (ev && win) ACSetKey(ev, @"hitTestWindow", win);
 
+    if (app && ev) {
+        @try { [app sendEvent:ev]; return YES; } @catch (NSException *e) { }
+    }
     if (win && ev && [win respondsToSelector:sSend]) {
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(win, sSend, ev);
-            return;
-        } @catch (NSException *e) { }
+        @try { ((void (*)(id, SEL, id))objc_msgSend)(win, sSend, ev); return YES; } @catch (NSException *e) { }
     }
     if (win && ev) {
-        @try { [win sendEvent:ev]; return; } @catch (NSException *e) { }
-    }
-    if (app && ev) {
-        @try { [app sendEvent:ev]; return; } @catch (NSException *e) { }
+        @try { [win sendEvent:ev]; return YES; } @catch (NSException *e) { }
     }
     if (hit) {
         @try {
             if (began) [hit touchesBegan:set withEvent:ev];
             else [hit touchesEnded:set withEvent:ev];
+            return YES;
         } @catch (NSException *e) { }
+    }
+    return NO;
+}
+
+static NSArray *ACGestureStates(UIView *hit)
+{
+    NSMutableArray *a = [NSMutableArray array];
+
+    for (UIView *v = hit; v; v = v.superview) {
+        for (UIGestureRecognizer *g in v.gestureRecognizers) {
+            if (!g) continue;
+            [a addObject:@((NSInteger)g.state)];
+        }
+    }
+    return a;
+}
+
+/* 判断这次合成触摸有没有真的进到 App 的响应链：
+   控件被按下（highlighted）或手势状态变了，就说明管线是通的。 */
+static BOOL ACTouchAccepted(UIView *hit, UIControl *ctrl, NSArray *before)
+{
+    NSArray *after;
+    NSUInteger i, n;
+
+    if (ctrl && ctrl.highlighted) return YES;
+
+    after = ACGestureStates(hit);
+    if (after.count != before.count) return YES;
+    for (i = 0, n = after.count; i < n; i++) {
+        if (![after[(NSUInteger)i] isEqual:before[(NSUInteger)i]]) return YES;
+    }
+    return NO;
+}
+
+/* 列表兜底：触摸管线进不去时，直接叫列表代理选中这一行 */
+static void ACCellSelect(UIView *hit)
+{
+    UIView *v;
+    UITableViewCell *cell = nil;
+    UITableView *tv = nil;
+    NSIndexPath *ip;
+
+    for (v = hit; v; v = v.superview) {
+        if ([v isKindOfClass:[UITableViewCell class]]) { cell = (UITableViewCell *)v; break; }
+    }
+    if (!cell) return;
+
+    for (v = cell.superview; v; v = v.superview) {
+        if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
+    }
+    if (!tv) return;
+
+    ip = [tv indexPathForCell:cell];
+    if (!ip) return;
+
+    @try {
+        id del = tv.delegate;
+        SEL s = ACSelOf(@"tableView:didSelectRowAtIndexPath:");
+
+        if (del && [del respondsToSelector:s]) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(del, s, tv, ip);
+        }
+        [tv deselectRowAtIndexPath:ip animated:NO];
+    } @catch (NSException *e) { }
+}
+
+/* 直接叫醒命中链上的点按手势（管线进不去时兜底，比如 SwiftUI / 自绘视图） */
+static void ACFireTapGestures(UIView *hit)
+{
+    Class grc = [UIGestureRecognizer class];
+    Ivar iv = class_getInstanceVariable(grc, "_targets");
+    UIView *v;
+
+    if (!iv) return;
+
+    for (v = hit; v; v = v.superview) {
+        for (UIGestureRecognizer *g in v.gestureRecognizers) {
+            NSArray *arr;
+
+            if (![g isKindOfClass:[UITapGestureRecognizer class]]) continue;
+            if (!g.isEnabled || g.state != UIGestureRecognizerStatePossible) continue;
+
+            arr = object_getIvar(g, iv);
+            if (![arr isKindOfClass:[NSArray class]]) continue;
+
+            for (id pair in arr) {
+                id tgt = nil;
+                id act = nil;
+                SEL sel = NULL;
+
+                @try {
+                    tgt = [pair valueForKey:@"target"];
+                    act = [pair valueForKey:@"action"];
+                } @catch (NSException *e) { continue; }
+
+                if ([act isKindOfClass:[NSString class]]) sel = NSSelectorFromString(act);
+                else if ([act isKindOfClass:[NSValue class]]) sel = (SEL)[act pointerValue];
+                if (!sel || !tgt || ![tgt respondsToSelector:sel]) continue;
+
+                @try { ((void (*)(id, SEL, id))objc_msgSend)(tgt, sel, g); } @catch (NSException *e) { }
+            }
+        }
     }
 }
 
-/* 系统级合成点击：走窗口触摸管线，手势识别器也能收到 */
-static void ACSysTap(UIWindow *win, UIView *hit, CGPoint p, int hold, BOOL directToo, void (^done)(void))
+/* 一条合成触摸的完整按下-抬起。回执 stage：0 管线没反应 / 1 管线通 / 2 控件直发 */
+static void ACUIKitTap(UIWindow *win, UIView *hit, CGPoint p, int hold, BOOL allowDirect,
+                       void (^done)(NSInteger stage))
 {
     UITouch *t;
     UIEvent *ev;
     NSSet *set;
+    UIControl *ctrl = nil;
+    NSArray *before;
+    BOOL pipeOK = NO;
 
-    if (!done) done = ^{};
-    if (!win || !hit) { done(); return; }
-
+    if (!done) done = ^(NSInteger st) { (void)st; };
     if (hold < 20) hold = 20;
     if (hold > 600) hold = 600;
 
-    t = [[UITouch alloc] init];
+    for (UIView *v = hit; v; v = v.superview) {
+        if ([v isKindOfClass:[UIControl class]]) { ctrl = (UIControl *)v; break; }
+    }
+
+    if (!win || !hit) {
+        if (allowDirect && ctrl && ctrl.allTargets.count > 0) {
+            @try { [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (NSException *e) { }
+            done(2);
+            return;
+        }
+        done(0);
+        return;
+    }
+
+    t = ACTouchNew(win, hit, p);
     ev = ACTouchEventNew();
-    ACTouchSetWindow(t, win);
-    ACTouchSetView(t, hit);
-    ACTouchSetPoint(t, p);
-    ACTouchSetPhase(t, UITouchPhaseBegan);
-    ACTouchEventAdd(ev, t);
     set = [NSSet setWithObject:t];
+    before = ACGestureStates(hit);
 
-    ACTouchDeliver(ev, win, hit, set, YES);
+    if (t) {
+        ACTouchSetPhase(t, UITouchPhaseBegan, p);
+        ACTouchEventAdd(ev, t);
+        ACTouchDeliver(ev, win, hit, set, YES);
+        pipeOK = ACTouchAccepted(hit, ctrl, before);
+    }
 
-    if (directToo) {
-        @try { [hit touchesBegan:set withEvent:ev]; } @catch (NSException *e) { }
+    if (!pipeOK && allowDirect) {
+        if (ctrl && ctrl.enabled && ctrl.allTargets.count > 0) {
+            ACTapDebugShow([NSString stringWithFormat:@"点击：控件直发 %@", NSStringFromClass([ctrl class])]);
+            @try { [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (NSException *e) { }
+            done(2);
+            return;
+        }
+        ACTapDebugShow([NSString stringWithFormat:@"点击：直喂 %@", NSStringFromClass([hit class])]);
+        if (t) {
+            @try { [hit touchesBegan:set withEvent:ev]; } @catch (NSException *e) { }
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)hold * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            if (t) {
+                ACTouchSetPhase(t, UITouchPhaseEnded, p);
+                ACTouchEventAdd(ev, t);
+                @try { [hit touchesEnded:set withEvent:ev]; } @catch (NSException *e) { }
+            }
+            ACFireTapGestures(hit);
+            ACCellSelect(hit);
+            done(2);
+        });
+        return;
     }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)hold * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
-        ACTouchSetPhase(t, UITouchPhaseEnded);
-        ACTouchEventAdd(ev, t);
-        ACTouchDeliver(ev, win, hit, set, NO);
-
-        if (directToo) {
-            @try { [hit touchesEnded:set withEvent:ev]; } @catch (NSException *e) { }
-            if (hit.superview) {
-                @try { [hit.superview touchesEnded:set withEvent:ev]; } @catch (NSException *e) { }
-            }
+        if (t) {
+            ACTouchSetPhase(t, UITouchPhaseEnded, p);
+            ACTouchEventAdd(ev, t);
+            ACTouchDeliver(ev, win, hit, set, NO);
         }
-        done();
-    });
-}
-
-static void ACInjectTouchDownUp(UIWindow *win, UIView *hit, CGPoint p, int hold, void (^done)(void))
-{
-    UITouch *t;
-    UIEvent *ev;
-    NSSet *tset;
-    NSValue *loc;
-    BOOL located = NO;
-
-    if (!done) done = ^{};
-    if (!win || !hit) { done(); return; }
-
-    loc = [NSValue valueWithCGPoint:p];
-    t = [[UITouch alloc] init];
-    ACSetKey(t, @"window", win);
-    ACSetKey(t, @"view", hit);
-    if (ACSetKey(t, @"locationInWindow", loc)) located = YES;
-    if (ACSetKey(t, @"previousLocationInWindow", loc)) located = YES;
-    if (!located && ACSetKey(t, @"location", loc)) located = YES;
-    ACSetKey(t, @"tapCount", @(1));
-    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
-    ACSetKey(t, @"phase", @(UITouchPhaseBegan));
-
-    ev = [[UIEvent alloc] init];
-    tset = [NSSet setWithObject:t];
-    ACSetKey(ev, @"touches", tset);
-    ACSetKey(ev, @"_touches", tset);
-    ACSetKey(ev, @"hitTestWindow", win);
-
-    @try { [hit touchesBegan:tset withEvent:ev]; } @catch (NSException *e) { }
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)hold * NSEC_PER_MSEC),
-                   dispatch_get_main_queue(), ^{
-        ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
-        ACSetKey(t, @"phase", @(UITouchPhaseEnded));
-        @try { [hit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
-
-        if (hit.superview) {
-            @try {
-                [hit.superview touchesBegan:tset withEvent:ev];
-                [hit.superview touchesEnded:tset withEvent:ev];
-            } @catch (NSException *e) { }
+        if (pipeOK) {
+            ACTapDebugShow([NSString stringWithFormat:@"点击：管线通 %@", NSStringFromClass([hit class])]);
+            done(1);
+        } else {
+            ACTapDebugShow([NSString stringWithFormat:@"点击：管线没反应 %@", NSStringFromClass([hit class])]);
+            done(0);
         }
-
-        done();
     });
 }
 
@@ -975,6 +1144,7 @@ typedef void (*ACHIDAppendFn)(CFTypeRef, CFTypeRef, uint32_t);
 typedef void (*ACHIDDispatchFn)(void *, CFTypeRef);
 typedef CFTypeRef (*ACHIDCreateTypeFn)(CFAllocatorRef, int, CFDictionaryRef);
 typedef CFTypeRef (*ACHIDCreateFn)(CFAllocatorRef);
+typedef void (*ACHIDScheduleFn)(void *, CFRunLoopRef, CFStringRef);
 
 typedef struct {
     ACHIDDigitizerFn  digitizer;
@@ -983,6 +1153,7 @@ typedef struct {
     ACHIDDispatchFn   dispatch;
     ACHIDCreateTypeFn clientType;
     ACHIDCreateFn     clientPlain;
+    ACHIDScheduleFn   schedule;
 } ACHIDApi;
 
 static ACHIDApi *ACHIDApiGet(void)
@@ -1005,6 +1176,7 @@ static ACHIDApi *ACHIDApiGet(void)
     api.dispatch    = (ACHIDDispatchFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventSystemClientDispatchEvent");
     api.clientType  = (ACHIDCreateTypeFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventSystemClientCreateWithType");
     api.clientPlain = (ACHIDCreateFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
+    api.schedule    = (ACHIDScheduleFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventSystemClientScheduleWithRunLoop");
 
     ok = (api.digitizer && api.finger && api.append && api.dispatch &&
           (api.clientType || api.clientPlain));
@@ -1025,6 +1197,12 @@ static void *ACHIDClient(void)
 
     if (api->clientType) client = (void *)api->clientType(kCFAllocatorDefault, 1, NULL);
     if (!client && api->clientPlain) client = (void *)api->clientPlain(kCFAllocatorDefault);
+
+    if (client && api->schedule) {
+        @try {
+            api->schedule(client, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+        } @catch (NSException *e) { }
+    }
     return client;
 }
 
@@ -1055,7 +1233,7 @@ static void ACHIDSendTouch(void *client, CGPoint p, BOOL down)
     if (y < 0.0) y = 0.0;
     if (y > 1.0) y = 1.0;
 
-    mask = down ? 7 : 0;          /* Range | Touch | Position */
+    mask = 7;                     /* Range | Touch | Position，抬手也要带，否则松手事件会被丢掉 */
     ts = mach_absolute_time();
 
     fin = api->finger(kCFAllocatorDefault, ts, 1, 1, mask, x, y, 0.0,
@@ -1162,16 +1340,20 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
     int hold = holdMs > 0 ? holdMs : 35;
 
     if (!done) done = ^{};
-
     if (hold > 600) hold = 600;
 
-    if (gClickMode == 1) {
+    /* 只走系统 HID 通道 */
+    if (gClickMode == 1 && ACHIDReady()) {
         ACHIDTap(p, hold, done);
         return;
     }
 
     hit = ACHitViewAt(p, &win);
     if (!win || !hit) {
+        if (ACHIDReady()) {
+            ACHIDTap(p, hold, done);
+            return;
+        }
         done();
         return;
     }
@@ -1183,17 +1365,35 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
         }
     }
 
-    if (ctrl && ctrl.allTargets.count > 0) {
-        @try { [ctrl sendActionsForControlEvents:UIControlEventTouchDown]; } @catch (NSException *e) { }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)hold * NSEC_PER_MSEC),
-                       dispatch_get_main_queue(), ^{
-            @try { [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (NSException *e) { }
+    /* 第一层：合成触摸走系统事件管线（原来能用的机器保持原样，不动） */
+    ACUIKitTap(win, hit, p, hold, NO, ^(NSInteger stage) {
+        if (stage != 0) {
+            done();
+            return;
+        }
+
+        /* 第二层：命中链上有按钮这类控件，就直接发控件事件，不依赖事件管线 */
+        if (ctrl && ctrl.enabled && ctrl.allTargets.count > 0) {
+            ACUIKitTap(win, hit, p, hold, YES, ^(NSInteger stage2) {
+                (void)stage2;
+                done();
+            });
+            return;
+        }
+
+        /* 第三层：系统 HID 通道 */
+        if (gClickMode != 2 && ACHIDReady()) {
+            ACTapDebugShow(@"点击：UIKit 没通，改走 HID");
+            ACHIDTap(p, hold, done);
+            return;
+        }
+
+        /* 第四层：直喂触摸 + 点按手势 + 单元格选中 */
+        ACUIKitTap(win, hit, p, hold, YES, ^(NSInteger stage2) {
+            (void)stage2;
             done();
         });
-        return;
-    }
-
-    ACSysTap(win, hit, p, hold, !ACHasGesture(hit), done);
+    });
 }
 
 static void ACInjectTapWait(CGPoint p, int holdMs)
@@ -1220,6 +1420,44 @@ static void ACDoClick(CGPoint p)
     });
 }
 
+static BOOL gSwipeBusy = NO;   /* 一次只跑一条滑动，叠着发会互相抢手势，画面就会抖 */
+
+/* 内容偏移兜底：带平滑动画，并把可能卡在“拖动中”的平移手势复位，避免下一次碰屏发抖 */
+static void ACSwipeJump(UIScrollView *sv, CGPoint from, CGPoint to)
+{
+    CGPoint off, target;
+    CGSize cs, bs;
+    CGFloat maxX, maxY;
+    UIPanGestureRecognizer *pan;
+
+    if (!sv) return;
+
+    /* 先停掉还在跑的减速/滚动动画，不然会跟系统滚动互相打架 */
+    @try { [sv setContentOffset:sv.contentOffset animated:NO]; } @catch (NSException *e) { }
+
+    off = sv.contentOffset;
+    cs = sv.contentSize;
+    bs = sv.bounds.size;
+    target = CGPointMake(off.x - (to.x - from.x), off.y - (to.y - from.y));
+    maxX = MAX(0.0, cs.width - bs.width);
+    maxY = MAX(0.0, cs.height - bs.height);
+
+    if (target.x < 0) target.x = 0;
+    if (target.y < 0) target.y = 0;
+    if (target.x > maxX) target.x = maxX;
+    if (target.y > maxY) target.y = maxY;
+
+    @try { [sv setContentOffset:target animated:YES]; } @catch (NSException *e) { }
+
+    pan = sv.panGestureRecognizer;
+    if (pan && pan.state != UIGestureRecognizerStatePossible) {
+        @try {
+            pan.enabled = NO;
+            pan.enabled = YES;
+        } @catch (NSException *e) { }
+    }
+}
+
 static void ACInjectSwipeAsync(CGPoint from, CGPoint to, int durMs, void (^done)(void))
 {
     UIWindow *win = nil;
@@ -1227,17 +1465,28 @@ static void ACInjectSwipeAsync(CGPoint from, CGPoint to, int durMs, void (^done)
     UIScrollView *sv = nil;
     UITouch *t;
     UIEvent *ev;
-    NSSet *tset;
-    __block NSValue *loc;
+    NSSet *set;
     int steps;
     double gapMs;
-    __block void (^step)(int);
+    CGPoint off0 = CGPointZero;
+    __block BOOL finished = NO;
+    void (^finish)(void);
+    void (^fin)(void);
 
     if (!done) done = ^{};
+    if (gSwipeBusy) {
+        done();
+        return;
+    }
+    gSwipeBusy = YES;
+    fin = ^{
+        gSwipeBusy = NO;
+        done();
+    };
 
     hit = ACHitViewAt(from, &win);
     if (!win || !hit) {
-        done();
+        fin();
         return;
     }
 
@@ -1251,98 +1500,73 @@ static void ACInjectSwipeAsync(CGPoint from, CGPoint to, int durMs, void (^done)
         }
     }
 
-    if (sv) {
-        CGPoint off = sv.contentOffset;
-        CGSize cs = sv.contentSize;
-        CGSize bs = sv.bounds.size;
-        CGPoint target = CGPointMake(off.x - (to.x - from.x), off.y - (to.y - from.y));
-        CGFloat maxX = MAX(0.0, cs.width - bs.width);
-        CGFloat maxY = MAX(0.0, cs.height - bs.height);
-
-        if (target.x < 0) target.x = 0;
-        if (target.y < 0) target.y = 0;
-        if (target.x > maxX) target.x = maxX;
-        if (target.y > maxY) target.y = maxY;
-
-        [sv setContentOffset:target animated:NO];
-        done();
+    if (gClickMode == 1 && ACHIDReady()) {
+        ACHIDSwipe(from, to, durMs, fin);
         return;
     }
 
-    if (gClickMode == 1) {
-        ACHIDSwipe(from, to, durMs, done);
-        return;
-    }
+    if (sv) off0 = sv.contentOffset;
 
-    steps = durMs / 16;
-    if (steps < 4) steps = 4;
-    if (steps > 90) steps = 90;
-    gapMs = (double)durMs / (double)steps;
-    if (gapMs < 4.0) gapMs = 4.0;
+    finish = ^{
+        if (finished) return;
+        finished = YES;
 
-    t = [[UITouch alloc] init];
-    ACSetKey(t, @"window", win);
-    ACSetKey(t, @"view", hit);
-    loc = [NSValue valueWithCGPoint:from];
-    ACSetKey(t, @"locationInWindow", loc);
-    ACSetKey(t, @"previousLocationInWindow", loc);
-    ACSetKey(t, @"tapCount", @(1));
-    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
-    ACSetKey(t, @"phase", @(UITouchPhaseBegan));
+        if (sv) {
+            CGFloat moved = fabs(sv.contentOffset.x - off0.x) + fabs(sv.contentOffset.y - off0.y);
 
-    ev = [[UIEvent alloc] init];
-    tset = [NSSet setWithObject:t];
-    ACSetKey(ev, @"touches", tset);
-    ACSetKey(ev, @"_touches", tset);
-    ACSetKey(ev, @"hitTestWindow", win);
-
-    @try { [hit touchesBegan:tset withEvent:ev]; } @catch (NSException *e) { }
-
-    step = ^(int i) {
-        if (i > steps) {
-            UIView *endHit;
-
-            ACSetKey(t, @"previousLocationInWindow", loc);
-            ACSetKey(t, @"locationInWindow", [NSValue valueWithCGPoint:to]);
-            ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
-            ACSetKey(t, @"phase", @(UITouchPhaseEnded));
-
-            @try { [hit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
-
-            endHit = ACHitViewAt(to, NULL);
-            if (endHit && endHit != hit) {
-                ACSetKey(t, @"view", endHit);
-                @try { [endHit touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
-                if (endHit.superview) {
-                    @try { [endHit.superview touchesEnded:tset withEvent:ev]; } @catch (NSException *e) { }
-                }
-
-                ACSetKey(t, @"phase", @(UITouchPhaseCancelled));
-                @try { [hit touchesCancelled:tset withEvent:ev]; } @catch (NSException *e) { }
-            }
-
-            done();
-            return;
+            /* 管线没把内容挪动，才按偏移补一段平滑滚动 */
+            if (moved < 2.0) ACSwipeJump(sv, from, to);
         }
-
-        {
-            CGPoint q = CGPointMake(from.x + (to.x - from.x) * (double)i / (double)steps,
-                                    from.y + (to.y - from.y) * (double)i / (double)steps);
-            NSValue *prev = loc;
-
-            loc = [NSValue valueWithCGPoint:q];
-            ACSetKey(t, @"previousLocationInWindow", prev);
-            ACSetKey(t, @"locationInWindow", loc);
-            ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
-            ACSetKey(t, @"phase", @(UITouchPhaseMoved));
-            @try { [hit touchesMoved:tset withEvent:ev]; } @catch (NSException *e) { }
-        }
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gapMs * NSEC_PER_MSEC)),
-                       dispatch_get_main_queue(), ^{ step(i + 1); });
+        fin();
     };
 
-    dispatch_async(dispatch_get_main_queue(), ^{ step(1); });
+    steps = durMs / 16;
+    if (steps < 6) steps = 6;
+    if (steps > 60) steps = 60;
+    gapMs = (double)durMs / (double)steps;
+
+    t = ACTouchNew(win, hit, from);
+    if (!t) {
+        finish();
+        return;
+    }
+    ev = ACTouchEventNew();
+    set = [NSSet setWithObject:t];
+
+    /* 走系统事件管线，滚动视图自己的手势才真的跟手，也不会在系统里留下摸不到的“幽灵手指” */
+    ACTouchSetPhase(t, UITouchPhaseBegan, from);
+    ACTouchEventAdd(ev, t);
+    ACTouchDeliver(ev, win, hit, set, YES);
+
+    {
+        __block void (^step)(int);
+
+        step = ^(int i) {
+            if (i > steps) {
+                ACTouchSetPhase(t, UITouchPhaseEnded, to);
+                ACTouchEventAdd(ev, t);
+                ACTouchDeliver(ev, win, hit, set, NO);
+
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)),
+                               dispatch_get_main_queue(), ^{ finish(); });
+                return;
+            }
+
+            {
+                CGPoint q = CGPointMake(from.x + (to.x - from.x) * (double)i / (double)steps,
+                                        from.y + (to.y - from.y) * (double)i / (double)steps);
+
+                ACTouchSetPhase(t, UITouchPhaseMoved, q);
+                ACTouchEventAdd(ev, t);
+                ACTouchDeliver(ev, win, hit, set, NO);
+            }
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gapMs * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(), ^{ step(i + 1); });
+        };
+
+        dispatch_async(dispatch_get_main_queue(), ^{ step(1); });
+    }
 }
 
 static BOOL ACWait(int ms)
@@ -2190,6 +2414,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)onMusicPlayer;
 - (void)progTick;
 - (void)onLyrics;
+- (void)onClickTest;
 - (void)lyricTick;
 - (void)onProgPan:(UIPanGestureRecognizer *)g;
 - (void)lyricsShowWithLines:(NSArray *)lines;
@@ -2404,7 +2629,10 @@ static BOOL ACQQPayVip(NSDictionary *o);
 {
     static ACManager *s = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [[ACManager alloc] init]; });
+    dispatch_once(&once, ^{
+        s = [[ACManager alloc] init];
+        gTapHUDBlock = ^(NSString *t) { [s setHUD:t]; };
+    });
     return s;
 }
 
@@ -2415,6 +2643,7 @@ static BOOL ACQQPayVip(NSDictionary *o);
     gClickMode        = [ud objectForKey:@"AC_click_mode"] ? [ud integerForKey:@"AC_click_mode"] : 0;
     if (gClickMode != 1) gClickMode = 0;
 
+    gTapDebug         = [ud boolForKey:@"AC_tap_debug"];
     gBlockBrowserJump = [ud objectForKey:@"AC_block_url"] ? [ud boolForKey:@"AC_block_url"] : NO;
     gScreenGuard      = [ud objectForKey:@"AC_guard"]     ? [ud boolForKey:@"AC_guard"]     : NO;
 
@@ -7348,13 +7577,44 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
         gClickMode = sw.on ? 1 : 0;
         [[NSUserDefaults standardUserDefaults] setInteger:gClickMode forKey:@"AC_click_mode"];
         [[NSUserDefaults standardUserDefaults] synchronize];
-        [self setHUD:(gClickMode == 1 ? @"点击引擎：系统 HID" : @"点击引擎：UIKit 注入")];
+        [self setHUD:(gClickMode == 1 ? @"点击引擎：只用系统 HID" : @"点击引擎：自动（管线不通自动换 HID）")];
+        return;
+    }
+
+    if (tag == 406) {
+        gTapDebug = sw.on;
+        [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_tap_debug"];
+        [self setHUD:(sw.on ? @"点击调试开：每次点击会报命中哪一层" : @"点击调试已关")];
         return;
     }
 
     gBlockBrowserJump = sw.on;
     [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_block_url"];
     [self setHUD:(sw.on ? @"已拦截浏览器跳转" : @"已放行浏览器跳转")];
+}
+
+- (void)onClickTest
+{
+    CGSize sz = ACScreenBounds().size;
+    CGPoint p = CGPointMake(sz.width / 2.0, sz.height / 2.0);
+    UIWindow *win = nil;
+    UIView *hit = ACHitViewAt(p, &win);
+    BOOL old = gTapDebug;
+
+    gTapDebug = YES;
+    [self setHUD:[NSString stringWithFormat:@"测试点击 · HID %@ · 命中 %@",
+                  ACHIDReady() ? @"可用" : @"不可用",
+                  hit ? NSStringFromClass([hit class]) : @"没命中"]];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        ACInjectTapAsync(p, 40, ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(800 * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(), ^{
+                gTapDebug = old;
+            });
+        });
+    });
 }
 
 - (void)onSettings
@@ -7474,8 +7734,19 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 
     y = [self switchRowC:card y:y width:w
                   title:@"HID 点击引擎"
-                    sub:@"关＝UIKit 注入 · 开＝系统 HID 通道"
+                    sub:@"关＝自动回落 · 开＝只用系统 HID"
                      on:(gClickMode == 1) rowTag:405];
+
+    y = [self switchRowC:card y:y width:w
+                  title:@"点击调试"
+                    sub:@"每次点击在顶部报走了哪条通道"
+                     on:gTapDebug rowTag:406];
+
+    y = [self subSheetRow:card y:y width:w
+                    title:@"测试点击"
+                      sub:@"1.5 秒后点屏幕正中，顶部报结果"
+                    color:[UIColor colorWithWhite:1.0 alpha:0.10]
+                    block:^{ [self onClickTest]; }];
 
     y = [self subSheetRow:card y:y + 4 width:w
                     title:@"关闭" sub:nil
