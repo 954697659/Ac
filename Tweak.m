@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.7.0";
+static NSString * const kACVersion     = @"1.7.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -3577,61 +3577,11 @@ static void ACGlassify(UIView *v, CGFloat r)
 /* 悬浮球永远压在面板之上；面板盖到球时，把球挪到面板外最近的一侧 */
 - (void)keepBallClearOfPanel:(BOOL)animated
 {
-    CGRect vis, pf, bf, r, aim;
-    CGFloat gap = 10.0;
-    CGPoint c[4];
-    NSInteger i, pick = -1;
+    (void)animated;
 
+    /* 球只负责永远画在最上层，不再被面板挤走 */
     if (!_ball || !_ball.superview) return;
-
     [_ball.superview bringSubviewToFront:_ball];
-
-    if (gBallHidden || !_panel || _panel.hidden || !_panel.superview) return;
-
-    vis = ACOverlayVisibleRect(self.window);
-    pf = _panel.frame;
-    bf = _ball.frame;
-
-    if (!CGRectIntersectsRect(CGRectInset(bf, -8.0, -8.0), pf)) return;
-
-    c[0] = CGPointMake(CGRectGetMaxX(pf) + gap, bf.origin.y);
-    c[1] = CGPointMake(CGRectGetMinX(pf) - gap - bf.size.width, bf.origin.y);
-    c[2] = CGPointMake(bf.origin.x, CGRectGetMinY(pf) - gap - bf.size.height);
-    c[3] = CGPointMake(bf.origin.x, CGRectGetMaxY(pf) + gap);
-
-    for (i = 0; i < 4; i++) {
-        r = CGRectMake(c[i].x, c[i].y, bf.size.width, bf.size.height);
-        if (r.origin.x < vis.origin.x + 4.0) continue;
-        if (CGRectGetMaxX(r) > CGRectGetMaxX(vis) - 4.0) continue;
-        if (r.origin.y < vis.origin.y + 26.0) continue;
-        if (CGRectGetMaxY(r) > CGRectGetMaxY(vis) - 26.0) continue;
-        if (CGRectIntersectsRect(r, pf)) continue;
-        pick = i;
-        break;
-    }
-
-    if (pick < 0) {
-        aim = bf;
-        aim.origin.x = MIN(CGRectGetMaxX(pf) + gap, CGRectGetMaxX(vis) - bf.size.width - 4.0);
-        aim.origin.y = MAX(vis.origin.y + 26.0, CGRectGetMinY(pf) + 8.0);
-        if (aim.origin.x < vis.origin.x + 4.0) aim.origin.x = vis.origin.x + 4.0;
-    } else {
-        aim = CGRectMake(c[pick].x, c[pick].y, bf.size.width, bf.size.height);
-    }
-
-    if (CGRectEqualToRect(aim, bf)) return;
-
-    if (animated) {
-        [UIView animateWithDuration:0.20
-                              delay:0
-                            options:UIViewAnimationOptionCurveEaseOut |
-                                    UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{
-            self->_ball.frame = aim;
-        } completion:nil];
-    } else {
-        _ball.frame = aim;
-    }
 }
 
 #pragma mark 面板
@@ -4985,10 +4935,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UILabel *arrow;
         CGFloat indent;
         CGFloat cardW;
-        CGFloat cardH = (depth > 0) ? 28.0 : 36.0;
-        CGFloat bs = (depth > 0) ? 16.0 : 22.0;
+        CGFloat cardH = (depth > 0) ? 36.0 : 44.0;
+        CGFloat bs = (depth > 0) ? 18.0 : 22.0;
         CGFloat tx = (depth > 0) ? 31.0 : 37.0;
-        CGFloat fs = (depth > 0) ? 16.0 : 22.0;
+        CGFloat fs = (depth > 0) ? 18.0 : 22.0;
         CGFloat yAfter;
 
         if (![step isKindOfClass:[NSDictionary class]]) continue;
@@ -5032,18 +4982,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:dot];
 
         {
-            CGFloat headH = (depth > 0) ? 12.0 : 15.0;
-            CGFloat detH = (depth > 0) ? 10.0 : 12.0;
+            CGFloat headH = (depth > 0) ? 13.0 : 15.0;
+            CGFloat detH = (depth > 0) ? 11.0 : 12.0;
             CGFloat textW = cardW - ([type isEqualToString:@"find"] ? ((depth > 0) ? 118 : 132) : 58);
             CGFloat top = (cardH - (headH + 1.0 + detH)) / 2.0;
 
-            head = [self label:[self headingForStep:step] size:((depth > 0) ? 10 : 11.5)
+            head = [self label:[self headingForStep:step] size:((depth > 0) ? 10.5 : 11.5)
                          color:[UIColor whiteColor] bold:YES];
             head.frame = CGRectMake(tx, top, textW, headH);
             head.userInteractionEnabled = NO;
             [card addSubview:head];
 
-            detail = [self label:[self detailForStep:step] size:((depth > 0) ? 8 : 9)
+            detail = [self label:[self detailForStep:step] size:((depth > 0) ? 8.5 : 9)
                            color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
             detail.frame = CGRectMake(tx, top + headH + 1.0, textW, detH);
             detail.userInteractionEnabled = NO;
@@ -5067,7 +5017,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             fold.layer.cornerRadius = fs / 2.0;
             fold.layer.borderWidth = 0.8;
             fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-            fold.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9 : 11)
+            fold.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9.5 : 11)
                                                      weight:UIFontWeightBold];
             [fold setTitle:(folded ? @"▸" : @"▾") forState:UIControlStateNormal];
             [fold setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.78]
@@ -5084,15 +5034,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 UIColor *fc = fOn ? ACGreen() : [UIColor colorWithWhite:1.0 alpha:0.34];
 
                 fo.tag = 9402;
-                fo.frame = CGRectMake(cardW - fs - 5 - 5 - ((depth > 0) ? 42 : 54),
-                                      (cardH - fs) / 2.0, (depth > 0) ? 42 : 54, fs);
+                fo.frame = CGRectMake(cardW - fs - 5 - 6 - ((depth > 0) ? 46 : 54),
+                                      (cardH - fs) / 2.0, (depth > 0) ? 46 : 54, fs);
                 fo.backgroundColor = fOn
                     ? [ACGreen() colorWithAlphaComponent:0.16]
                     : [UIColor colorWithWhite:1.0 alpha:0.07];
                 fo.layer.cornerRadius = fs / 2.0;
                 fo.layer.borderWidth = 0.8;
                 fo.layer.borderColor = [fc colorWithAlphaComponent:(fOn ? 0.62 : 0.28)].CGColor;
-                fo.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 8.5 : 10)
+                fo.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9 : 10)
                                                          weight:UIFontWeightBold];
                 [fo setTitle:(fOn ? @"失败 开" : @"失败 关") forState:UIControlStateNormal];
                 [fo setTitleColor:fc forState:UIControlStateNormal];
