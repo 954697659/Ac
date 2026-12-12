@@ -18,24 +18,15 @@
 #endif
 extern int ptrace(int _request, int _pid, void *_addr, int _data);
 
-/* 手动触点优先：实时监测真实手指触摸，触摸期间暂停注入，绝不抢触点 */
-static volatile int gUserTouchCnt = 0;
-static volatile CFAbsoluteTime gUserTouchMark = 0.0;
+/* 手动触点优先：只记"最近一次真实触摸时间"，没有计数器，不会卡死 */
+static volatile CFAbsoluteTime gUserTouchStamp = 0.0;
 static IMP gAppSendEventImp = NULL;
 
 static BOOL ACUserBusy(void)
 {
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-
-    if (gUserTouchCnt > 0) {
-        if (now - gUserTouchMark > 2.0) {
-            gUserTouchCnt = 0;
-            return NO;
-        }
-        return YES;
-    }
-    if (now < gUserTouchMark + 0.10) return YES;
-    return NO;
+    if (!gAppSendEventImp) return NO;
+    if (gUserTouchStamp <= 0.0) return NO;
+    return (CFAbsoluteTimeGetCurrent() - gUserTouchStamp < 0.16);
 }
 
 static void ACAppSendEvent(id obj, SEL cmd, UIEvent *ev)
@@ -43,19 +34,11 @@ static void ACAppSendEvent(id obj, SEL cmd, UIEvent *ev)
     @try {
         NSSet *ts = [ev allTouches];
 
-        if (ts.count) {
+        if ([ts isKindOfClass:[NSSet class]] && ts.count > 0) {
             for (UITouch *t in ts) {
-                UITouchPhase ph = t.phase;
-
-                if (ph == UITouchPhaseBegan) {
-                    gUserTouchCnt++;
-                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
-                } else if (ph == UITouchPhaseMoved || ph == UITouchPhaseStationary) {
-                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
-                } else if (ph == UITouchPhaseEnded || ph == UITouchPhaseCancelled) {
-                    if (gUserTouchCnt > 0) gUserTouchCnt--;
-                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
-                }
+                if (![t isKindOfClass:[UITouch class]]) continue;
+                gUserTouchStamp = CFAbsoluteTimeGetCurrent();
+                break;
             }
         }
     } @catch (NSException *e) { }
@@ -68,9 +51,14 @@ static void ACInstallTouchWatch(void)
     Method m;
 
     if (gAppSendEventImp) return;
-    m = class_getInstanceMethod([UIApplication class], sel_registerName("sendEvent:"));
-    if (!m) return;
-    gAppSendEventImp = method_setImplementation(m, (IMP)ACAppSendEvent);
+
+    @try {
+        m = class_getInstanceMethod([UIApplication class], sel_registerName("sendEvent:"));
+        if (!m) return;
+        gAppSendEventImp = method_setImplementation(m, (IMP)ACAppSendEvent);
+    } @catch (NSException *e) {
+        gAppSendEventImp = NULL;
+    }
 }
 
 
@@ -206,7 +194,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.2.9";
+static NSString * const kACVersion     = @"1.3.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -777,26 +765,33 @@ static void ACInjectTouchDownUp(UIWindow *win, UIView *hit, CGPoint p, int hold,
     });
 }
 
+static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void));
 static void ACInjectTapAsync(CGPoint p, int holdMs, void (^done)(void));
 static void ACInjectTapDefer(CGPoint p, int holdMs, int left, void (^done)(void));
 
 static void ACInjectTapDefer(CGPoint p, int holdMs, int left, void (^done)(void))
 {
-    if (left <= 0) {
-        if (done) done();
+    if (left <= 0 || !ACUserBusy()) {
+        ACInjectTapNow(p, holdMs, done);
         return;
     }
-    if (!ACUserBusy()) {
-        ACInjectTapAsync(p, holdMs, done);
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
         ACInjectTapDefer(p, holdMs, left - 1, done);
     });
 }
 
 static void ACInjectTapAsync(CGPoint p, int holdMs, void (^done)(void))
+{
+    if (!done) done = ^{};
+    if (ACUserBusy()) {
+        ACInjectTapDefer(p, holdMs, 8, done);
+        return;
+    }
+    ACInjectTapNow(p, holdMs, done);
+}
+
+static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
 {
     UIWindow *win = nil;
     UIView *hit;
@@ -805,11 +800,6 @@ static void ACInjectTapAsync(CGPoint p, int holdMs, void (^done)(void))
     int hold = holdMs > 0 ? holdMs : 35;
 
     if (!done) done = ^{};
-
-    if (ACUserBusy()) {
-        ACInjectTapDefer(p, holdMs, 20, done);
-        return;
-    }
 
     if (hold > 600) hold = 600;
 
@@ -885,11 +875,6 @@ static void ACInjectSwipeAsync(CGPoint from, CGPoint to, int durMs, void (^done)
     __block void (^step)(int);
 
     if (!done) done = ^{};
-
-    if (ACUserBusy()) {
-        done();
-        return;
-    }
 
     hit = ACHitViewAt(from, &win);
     if (!win || !hit) {
@@ -11910,7 +11895,8 @@ static UIImage *ACNELogoImage(void)
 
 static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 {
-    double t0, t1, r;
+    double t0, t1, gc, dur, len, r;
+    NSString *txt;
     NSInteger n = (NSInteger)lines.count;
 
     if (i < 0 || i >= n) return 0.0;
@@ -11918,8 +11904,16 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     t0 = [lines[(NSUInteger)i][@"t"] doubleValue];
     t1 = (i + 1 < n) ? [lines[(NSUInteger)(i + 1)][@"t"] doubleValue] : (t0 + 4.0);
     if (t1 <= t0) t1 = t0 + 0.001;
+    gc = t1 - t0;
 
-    r = (cur - t0) / (t1 - t0);
+    /* 用字数估这句实际唱多久：间奏再长也不会把填充速度拖慢 */
+    txt = lines[(NSUInteger)i][@"s"];
+    len = [txt isKindOfClass:[NSString class]] ? (double)txt.length : 6.0;
+    dur = len * 0.24 + 0.25;
+    if (dur > gc) dur = gc;
+    if (dur < 0.55) dur = 0.55;
+
+    r = (cur - t0) / dur;
     if (r < 0.0) r = 0.0;
     if (r > 1.0) r = 1.0;
     return r;
@@ -11958,7 +11952,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 
     cw = root.bounds.size.width - 32.0;
     y = root.bounds.size.height * 0.9 - 11.0;
-    half = (cw - 14.0) / 2.0;
+    half = (cw - 8.0) / 2.0;
 
     gLyricLines = lines;
     gLyricHi = -2;
@@ -12074,7 +12068,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     }
 
     for (i = 0; i < n; i++) {
-        if ([gLyricLines[i][@"t"] doubleValue] <= cur + 0.15) idx = i;
+        if ([gLyricLines[i][@"t"] doubleValue] <= cur + 0.02) idx = i;
         else break;
     }
     if (box && gLyricVisible) {
@@ -12087,12 +12081,30 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     if (!box || !gLyricVisible) return;
     if (!la || !lb || !fa2 || !fb2) return;
 
+    {
+        UIView *rt = box.superview;
+
+        if (rt && rt.bounds.size.width > 1.0 && rt.bounds.size.height > 1.0) {
+            CGFloat rw = rt.bounds.size.width;
+            CGFloat rh = rt.bounds.size.height;
+            CGFloat ny = (rh >= rw) ? (rh * 0.9 - 11.0) : (rh - 34.0);
+            CGFloat nw = rw - 32.0;
+
+            if (fabs(box.frame.origin.y - ny) > 0.5 ||
+                fabs(box.frame.size.width - nw) > 0.5 ||
+                fabs(box.frame.origin.x - 16.0) > 0.5) {
+                box.frame = CGRectMake(16.0, ny, nw, 22.0);
+                gLyricPair = -99;
+            }
+        }
+    }
+
     pair = (idx < 0) ? 0 : ((idx / 2) * 2);
 
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
     cw = box.bounds.size.width;
-    half = (cw - 14.0) / 2.0;
+    half = (cw - 8.0) / 2.0;
     ft = [UIFont boldSystemFontOfSize:13.0];
 
     la.frame = CGRectMake(0, y, half, 20.0);
@@ -12225,6 +12237,15 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.3.0", @"d": @"2026-12-12",
+          @"log": @"音乐模块歌词全面升级\n"
+                  @"悬浮歌词改为左右两句：左句当前、右句下一句，唱完两句同时换下一对\n"
+                  @"歌词逐字填充：唱到哪里填到哪里，填充色跟随荧光配色\n"
+                  @"新增 8 种荧光色切换（颜色按钮，仅在歌词显示时出现，选择会记住）\n"
+                  @"歌词白底可读：加投影、换句淡入淡出、描边细化\n"
+                  @"「歌词」按钮改为在歌单区域显示整首歌词并自动跟随高亮，关闭即恢复歌单\n"
+                  @"手动触点优先：手指按屏幕时暂停自动点击，不抢手动操作\n"
+                  @"横屏适配：旋转后歌词位置与宽度自动重算，不再跑出屏幕"},
         @{@"v": @"1.2.0", @"d": @"2026-12-12",
           @"log": @"添加音乐模块功能"},
         @{@"v": @"1.1.1", @"d": @"2026-12-11",
