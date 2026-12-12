@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.9";
+static NSString * const kACVersion     = @"1.5.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1871,7 +1871,6 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqWebEval:(NSString *)js done:(void (^)(id r))done;
 - (void)qqReadLiveCookies:(void (^)(BOOL ok))done;
 - (void)qqFavViaWeb:(NSString *)uin;
-- (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavApplyRows:(NSArray *)rows;
 - (void)qqFavGiveUp;
 - (void)onFavReadPage;
@@ -8890,7 +8889,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     /* 先开一个极轻的同域空页（几乎没资源），在它里面直接问接口；
        不顺再换成「我喜欢」那个网页去抄列表 */
     ((void (*)(id, SEL, id))objc_msgSend)(web, sel_registerName("loadRequest:"),
-        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://u.y.qq.com/cgi-bin/musicu.fcg"]]);
+        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://u.y.qq.com/"]]);
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(12, ch - 40, (cw - 36) / 2.0, 32),
                                     @"读这一页", self, @selector(onFavReadPage))];
@@ -8972,8 +8971,11 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         @"try{fetch('/cgi-bin/musicu.fcg',{method:'POST',credentials:'include',"
         @"headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})"
         @".then(function(r){return r.text();})"
-        @".then(function(t){var j=null;try{j=JSON.parse(t);}catch(er){j=null;}ok(pick(j));})"
-        @".catch(function(){});}catch(er){}"
+        @".then(function(t){var j=null;try{j=JSON.parse(t);}catch(er){j=null;}"
+        @"var v=pick(j);"
+        @"if(v){ok(v);return;}"
+        @"document.title='ACDIAG:'+String(t).substring(0,900);})"
+        @".catch(function(e){document.title='ACDIAG:ERR '+String(e);});}catch(er){}"
         @"return;}"
         @"var n=0;"
         @"var tm=setInterval(function(){"
@@ -9005,16 +9007,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     id tt = nil;
 
     if (!web) return;
-    if (step == 10 && gQQFavWeb) {
-        /* 接口那边没结果，换成列表页，让脚本从页面里抄 */
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(gQQFavWeb, sel_registerName("loadRequest:"),
-                [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/n/ryqq/profile/like/song"]]);
-        } @catch (NSException *e) { }
-        [self updateMusicNow:@"换个页面再读一次…"];
-    }
-
-    if (step >= 34) {
+    if (step >= 24) {
         ACQQFavNote(@"网页 18 秒内没写出列表（标题里没有结果）");
         [self qqFavGiveUp];
         return;
@@ -9028,6 +9021,12 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
     if ([tt isKindOfClass:[NSString class]] && [(NSString *)tt hasPrefix:@"ACFAV:"]) {
         [self qqFavParseTitle:(NSString *)tt];
+        return;
+    }
+
+    if ([tt isKindOfClass:[NSString class]] && [(NSString *)tt hasPrefix:@"ACDIAG:"]) {
+        ACQQFavNote([NSString stringWithFormat:@"接口原话：%@", [(NSString *)tt substringFromIndex:7]]);
+        [self qqFavGiveUp];
         return;
     }
 
@@ -9065,6 +9064,48 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
     [self qqFavApplyRows:rows];
     [self qqFavPanelClose];
+}
+
+- (void)qqFavGiveUp
+{
+    [self updateMusicNow:@"「我喜欢」没拉到，点下面「诊断」看看卡在哪"];
+
+    if (gQQFavNotes.length) [self qqFavDiagSheet];
+}
+
+/* 把每条接口的返回摊在卡片里，用户截一张图就能定位 */
+- (void)qqFavDiagSheet
+{
+    UIView *card;
+    UITextView *tv;
+    UIButton *b;
+    CGFloat w, h = 380;
+
+    w = MIN(ACScreenBounds().size.width - 56, 264);
+    if (ACScreenBounds().size.height - 140 < h) h = ACScreenBounds().size.height - 140;
+    card = [self subSheetCard:@"「我喜欢」诊断" height:h];
+
+    tv = [[UITextView alloc] initWithFrame:CGRectMake(12, 44, w - 24, h - 44 - 52)];
+    tv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    tv.layer.cornerRadius = 10;
+    tv.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    tv.font = [UIFont systemFontOfSize:9.5];
+    tv.editable = NO;
+    tv.selectable = YES;
+    tv.text = (gQQFavNotes.length ? [gQQFavNotes copy] : @"接口一条都没回");
+    [card addSubview:tv];
+
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(12, h - 44, w - 24, 32);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    b.layer.cornerRadius = 10;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    [b setTitle:@"知道了" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [b addTarget:self action:@selector(closeTopSheet) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:b];
 }
 
 - (void)qqFavApplyRows:(NSArray *)rows
@@ -9996,6 +10037,13 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.5.1", @"d": @"2026-12-12",
+          @"log": @"闪退真凶找到了：前面几版把「放弃」和「诊断」这两个方法的实现弄丢了，一到失败就去调它，直接 unrecognized selector 崩掉——跟网页、跟资源多少都没关系\n"
+                  @"两个方法补回来，诊断卡改成可滚动的文本，长返回也看得全"},
+        @{@"v": @"1.5.0", @"d": @"2026-12-12",
+          @"log": @"那个电脑版歌单页不再加载了——它自己在宿主里跑几秒就把进程撑爆，换手机版也一样重\n"
+                  @"只开 u.y.qq.com 的轻页面，在页面里同域问接口：拿到歌就填列表；拿不到就把接口原话写进标题，弹出来给我看\n"
+                  @"这样要么直接出歌，要么一次拿到真实返回，不用再猜"},
         @{@"v": @"1.4.9", @"d": @"2026-12-12",
           @"log": @"先不加载那个很重的网页：开一个几乎没资源的同域空页，在页面里直接问接口（同域不会被跨域挡）\n"
                   @"接口没结果再自动换成「我喜欢」页去抄，两条路都写在注入脚本里，原生只读标题"},
