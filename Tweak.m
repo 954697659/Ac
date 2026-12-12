@@ -18,6 +18,13 @@
 #endif
 extern int ptrace(int _request, int _pid, void *_addr, int _data);
 
+/* 前向声明：这些函数在文件里定义得比较靠后，Xcode 16 下 C99 隐式声明会直接报 error */
+static UIColor *ACGreen(void);
+static UIColor *ACPurple(void);
+static UIColor *ACCyan(void);
+static UIImage *ACMusicGradIcon(UIImage *sym, CGSize size);
+static void ACQQFavNote(NSString *s);
+
 #ifdef AC_RELEASE
 #define NSLog(...) do {} while (0)
 #endif
@@ -137,7 +144,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.1";
+static NSString * const kACVersion     = @"1.9.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -10591,6 +10598,20 @@ static const char kQQLogoB64[] = "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAMAAADQmBKKAA
 
 static const char kNEIconB64[] = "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";
 
+static UIImage *ACQQLogoImage(void)
+{
+    NSData *d = [[NSData alloc] initWithBase64EncodedString:[NSString stringWithUTF8String:kQQLogoB64] options:0];
+    if (!d) return nil;
+    return [UIImage imageWithData:d scale:6];
+}
+
+static UIImage *ACNELogoImage(void)
+{
+    NSData *d = [[NSData alloc] initWithBase64EncodedString:[NSString stringWithUTF8String:kNEIconB64] options:0];
+    if (!d) return nil;
+    return [UIImage imageWithData:d scale:6];
+}
+
 - (void)onMusicPlayer
 {
     UIView *card;
@@ -11335,6 +11356,9 @@ static const char kNEIconB64[] = "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAMAAADQmBKKAA
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.2", @"d": @"2026-12-12",
+          @"log": @"修好编译报错：QQ/网易云图标函数在 1.8.7 删酷狗时被误删，现在补回来\n"
+                  @"另外几个配色函数改成先声明后使用，Xcode 16 不再报隐式声明错误"},
         @{@"v": @"1.9.1", @"d": @"2026-12-12",
           @"log": @"把音乐窗底部那个「猜你喜欢 / 每日推荐」按钮删掉，搜索按钮改回占满一行\n"
                   @"猜你喜欢和每日推荐还在抽屉里，从抽屉点"},
