@@ -19,7 +19,7 @@ SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 echo "SDK: $SDK"
 
 MIN_IOS=12.0
-FRAMEWORKS="-framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework Vision"
+FRAMEWORKS="-framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework Vision -framework AVFoundation -framework CoreMedia"
 # -fvisibility=hidden：不把内部符号导出去，别人 nm 列不出类名/方法名
 # 不影响源码可读性和后续加功能，只是让产物更难逆
 CFLAGS="-O2 -fobjc-arc -fvisibility=hidden -fvisibility-inlines-hidden -DAC_RELEASE=1 -isysroot $SDK -miphoneos-version-min=$MIN_IOS -I."

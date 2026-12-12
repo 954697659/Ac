@@ -1,5 +1,6 @@
 
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <Vision/Vision.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -92,6 +93,7 @@ static void ACAttachTouchWatchAll(void)
 @protocol ACMusicPlayable <NSObject>
 - (NSTimeInterval)currentTime;
 - (NSTimeInterval)duration;
+- (void)setCurrentTime:(NSTimeInterval)t;
 @end
 
 /* 前向声明：这些函数在文件里定义得比较靠后，Xcode 16 下 C99 隐式声明会直接报 error */
@@ -220,7 +222,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.4.1";
+static NSString * const kACVersion     = @"1.3.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2190,6 +2192,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)progTick;
 - (void)onLyrics;
 - (void)lyricTick;
+- (void)onProgPan:(UIPanGestureRecognizer *)g;
 - (void)lyricsShowWithLines:(NSArray *)lines;
 - (void)lyricListBuild;
 - (void)lyricListMark:(NSInteger)idx;
@@ -3585,14 +3588,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
 
-    title = [self label:@"苏桑Lap1.0" size:16.5 color:[UIColor whiteColor] bold:YES];
+    title = [self label:[NSString stringWithFormat:@"苏桑Lap%@", kACVersion]
+                   size:16.5 color:[UIColor whiteColor] bold:YES];
     title.textAlignment = NSTextAlignmentCenter;
     title.tag = 9101;
     title.adjustsFontSizeToFitWidth = YES;
     title.minimumScaleFactor = 0.72;
 
     title.frame = CGRectMake(0, 17, w, 24);
-    title.attributedText = [[NSAttributedString alloc] initWithString:@"苏桑Lap1.0"
+    title.attributedText = [[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"苏桑Lap%@", kACVersion]
         attributes:@{NSKernAttributeName: @(0.2),
                      NSForegroundColorAttributeName: [UIColor whiteColor],
                      NSFontAttributeName: [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold]}];
@@ -7483,6 +7488,8 @@ static __weak UILabel *gMusicNow = nil;
 static __weak UIButton *gMusicPlayBtn = nil;
 static __weak UIScrollView *gMusicScroll = nil;
 static __weak UIView *gMusicProgFill = nil;
+static __weak UIView *gMusicProgDot = nil;
+static __weak UIView *gMusicProgHit = nil;
 static NSTimer *gMusicProgTimer = nil;
 static NSArray *gLyricLines = nil;
 static __weak UIScrollView *gLyricScroll = nil;
@@ -7598,6 +7605,203 @@ static NSString *ACMusicNowText(void)
 
     t = gMusicTracks[gMusicIndex];
     return [NSString stringWithFormat:@"%@\n%@", t[@"name"], t[@"artist"]];
+}
+
+#pragma mark - 人声能量包络（让填充跟着唱的节奏走）
+
+static float *gEnvBuf = NULL;
+static int gEnvCount = 0;
+static double gEnvRate = 30.0;
+static volatile int gEnvState = 0;      /* 0 无 1 分析中 2 就绪 */
+static NSString *gEnvName = nil;
+
+static void ACEnvReset(void)
+{
+    if (gEnvBuf) {
+        free(gEnvBuf);
+        gEnvBuf = NULL;
+    }
+    gEnvCount = 0;
+    gEnvState = 0;
+    gEnvName = nil;
+}
+
+static void ACEnvBuild(NSData *data, NSString *name)
+{
+    NSString *tmp;
+    NSURL *url;
+    AVURLAsset *asset;
+    NSArray *trks;
+    AVAssetReader *rd;
+    AVAssetReaderTrackOutput *out;
+    NSDictionary *set;
+    float *buf;
+    int cap, idx = 0, perBin, i;
+    int accN = 0;
+    double acc = 0.0, maxv = 0.0, total;
+
+    if (![data isKindOfClass:[NSData class]] || data.length < 4096) {
+        dispatch_async(dispatch_get_main_queue(), ^{ ACEnvReset(); });
+        return;
+    }
+
+    tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+           [NSString stringWithFormat:@"acenv_%u.bin", (unsigned)arc4random()]];
+    if (![data writeToFile:tmp atomically:NO]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ ACEnvReset(); });
+        return;
+    }
+    url = [NSURL fileURLWithPath:tmp];
+    asset = [AVURLAsset URLAssetWithURL:url options:nil];
+    trks = [asset tracksWithMediaType:AVMediaTypeAudio];
+
+    if (!trks.count) {
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:NULL];
+        dispatch_async(dispatch_get_main_queue(), ^{ ACEnvReset(); });
+        return;
+    }
+
+    total = CMTimeGetSeconds(asset.duration);
+    if (!(total > 1.0) || total > 3600.0) total = 300.0;
+
+    perBin = (int)(8000.0 / 30.0);
+    cap = (int)(total * 30.0) + 128;
+    buf = (float *)calloc((size_t)cap, sizeof(float));
+    if (!buf) {
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:NULL];
+        dispatch_async(dispatch_get_main_queue(), ^{ ACEnvReset(); });
+        return;
+    }
+
+    set = @{ AVFormatIDKey: @(kAudioFormatLinearPCM),
+             AVSampleRateKey: @(8000.0),
+             AVNumberOfChannelsKey: @(1),
+             AVLinearPCMBitDepthKey: @(32),
+             AVLinearPCMIsFloatKey: @(YES),
+             AVLinearPCMIsBigEndianKey: @(NO),
+             AVLinearPCMIsNonInterleaved: @(NO) };
+
+    rd = [[AVAssetReader alloc] initWithAsset:asset error:NULL];
+    out = [[AVAssetReaderTrackOutput alloc] initWithTrack:trks.firstObject outputSettings:set];
+    if (rd && out && [rd canAddOutput:out]) {
+        [rd addOutput:out];
+        [rd startReading];
+
+        while (rd.status == AVAssetReaderStatusReading) {
+            CMSampleBufferRef sb = [out copyNextSampleBuffer];
+
+            if (!sb) break;
+            {
+                CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
+
+                if (bb) {
+                    size_t len = 0;
+                    char *ptr = NULL;
+
+                    if (CMBlockBufferGetDataPointer(bb, 0, NULL, &len, &ptr) == kCMBlockBufferNoErr && ptr) {
+                        float *fp = (float *)ptr;
+                        size_t n = len / sizeof(float), k;
+
+                        for (k = 0; k < n; k++) {
+                            double v = (double)fp[k];
+                            acc += v * v;
+                            accN++;
+                            if (accN >= perBin) {
+                                if (idx < cap) buf[idx++] = (float)sqrt(acc / (double)accN);
+                                acc = 0.0;
+                                accN = 0;
+                            }
+                        }
+                    }
+                }
+            }
+            CFRelease(sb);
+        }
+    }
+
+    [[NSFileManager defaultManager] removeItemAtPath:tmp error:NULL];
+
+    for (i = 0; i < idx; i++) {
+        if (buf[i] > maxv) maxv = buf[i];
+    }
+
+    if (idx < 8 || maxv <= 1e-9) {
+        free(buf);
+        dispatch_async(dispatch_get_main_queue(), ^{ ACEnvReset(); });
+        return;
+    }
+
+    for (i = 0; i < idx; i++) buf[i] = (float)((double)buf[i] / maxv);
+
+    for (i = 1; i + 1 < idx; i++) {
+        buf[i] = buf[i] * 0.66f + (buf[i - 1] + buf[i + 1]) * 0.17f;
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ACEnvReset();
+        gEnvBuf = buf;
+        gEnvCount = idx;
+        gEnvRate = 8000.0 / (double)perBin;
+        gEnvState = 2;
+        gEnvName = name;
+    });
+}
+
+static void ACEnvStart(NSData *data, NSString *name)
+{
+    if (![name isKindOfClass:[NSString class]] || !name.length) name = @"";
+
+    if (gEnvState == 1 && [gEnvName isEqualToString:name]) return;
+    if (gEnvState == 2 && [gEnvName isEqualToString:name]) return;
+
+    ACEnvReset();
+    gEnvState = 1;
+    gEnvName = name;
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        ACEnvBuild(data, name);
+    });
+}
+
+/* 时间片 [t0,t1] 内已唱掉的能量占比：没人唱就不动，唱到哪就填到哪 */
+static double ACEnvRatio(double t0, double t1, double cur)
+{
+    int a, b, c, i;
+    double sum = 0.0, acc = 0.0;
+
+    if (gEnvState != 2 || !gEnvBuf || gEnvCount <= 0) return -1.0;
+
+    a = (int)floor(t0 * gEnvRate);
+    b = (int)ceil(t1 * gEnvRate);
+    c = (int)floor(cur * gEnvRate);
+
+    if (a < 0) a = 0;
+    if (b > gEnvCount) b = gEnvCount;
+    if (c < a) c = a;
+    if (c > b) c = b;
+    if (b - a < 2) return -1.0;
+
+    for (i = a; i < b; i++) sum += gEnvBuf[i];
+    if (sum <= 1e-9) return -1.0;
+    for (i = a; i < c; i++) acc += gEnvBuf[i];
+
+    if (acc < 0.0) acc = 0.0;
+    if (acc > sum) acc = sum;
+    return acc / sum;
+}
+
+static void ACLyricSpan(NSArray *lines, NSInteger i, double *t0, double *t1)
+{
+    double a = 0.0, b = 0.0;
+    NSInteger n = (NSInteger)lines.count;
+
+    if (i >= 0 && i < n) {
+        a = [lines[(NSUInteger)i][@"t"] doubleValue];
+        b = (i + 1 < n) ? [lines[(NSUInteger)(i + 1)][@"t"] doubleValue] : (a + 4.0);
+        if (b <= a) b = a + 0.001;
+    }
+    if (t0) *t0 = a;
+    if (t1) *t1 = b;
 }
 
 static NSArray *ACLyricLines(NSString *lrc)
@@ -11341,6 +11545,38 @@ static UIImage *ACNELogoImage(void)
         [pb addSubview:pf];
         gMusicProgFill = pf;
 
+        {
+            UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(12, 256, 9, 9)];
+            dot.backgroundColor = [UIColor whiteColor];
+            dot.layer.cornerRadius = 4.5;
+            dot.layer.shadowColor = mtint.CGColor;
+            dot.layer.shadowOpacity = 0.9;
+            dot.layer.shadowRadius = 4;
+            dot.layer.shadowOffset = CGSizeZero;
+            dot.userInteractionEnabled = NO;
+            dot.hidden = YES;
+            [card addSubview:dot];
+            gMusicProgDot = dot;
+        }
+
+        {
+            UIView *hit = [[UIView alloc] initWithFrame:CGRectMake(6, 250, cw + 12, 16)];
+
+            hit.backgroundColor = [UIColor clearColor];
+            hit.userInteractionEnabled = YES;
+            [card addSubview:hit];
+            gMusicProgHit = hit;
+
+            {
+                UIPanGestureRecognizer *pan =
+                    [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                            action:@selector(onProgPan:)];
+                pan.minimumNumberOfTouches = 1;
+                pan.maximumNumberOfTouches = 1;
+                [hit addGestureRecognizer:pan];
+            }
+        }
+
         gLyricColor = [[NSUserDefaults standardUserDefaults] integerForKey:@"AC_lyric_color"];
         if (gLyricColor < 0 || gLyricColor > 7) gLyricColor = 0;
         [self glowBtn:gLyricBtn on:gLyricOn];
@@ -11872,6 +12108,16 @@ static UIImage *ACNELogoImage(void)
         return;
     }
 
+    {
+        NSString *envName = nil;
+
+        if (i >= 0 && i < (NSInteger)gMusicTracks.count) {
+            NSDictionary *et = gMusicTracks[i];
+            envName = [et[@"name"] isKindOfClass:[NSString class]] ? et[@"name"] : [et[@"id"] description];
+        }
+        ACEnvStart(data, envName);
+    }
+
     gMusicMiss = 0;
     if (i >= 0 && i < (NSInteger)gMusicTracks.count) {
         [self acPushHistory:gMusicTracks[i]];
@@ -11991,6 +12237,55 @@ static UIImage *ACNELogoImage(void)
 
     if (!n || gMusicIndex < 0) return;
     [self playMusicAt:(gMusicIndex + 1) % n];
+}
+
+- (void)onProgPan:(UIPanGestureRecognizer *)g
+{
+    id<ACMusicPlayable> p = (id<ACMusicPlayable>)gMusicPlayer;
+    UIView *bg = gMusicProgFill ? gMusicProgFill.superview : nil;
+    UIView *dot = gMusicProgDot;
+    UIView *host = dot ? dot.superview : nil;
+    CGPoint q;
+    double dur = 0.0;
+    CGFloat r, bw;
+    CGRect f;
+
+    if (!p || !bg || !g) return;
+
+    @try { dur = [p duration]; } @catch (NSException *e) { return; }
+    if (!(dur > 0.0)) return;
+
+    bw = bg.bounds.size.width;
+    q = [g locationInView:bg];
+    r = (bw > 1.0) ? (q.x / bw) : 0.0;
+    if (r < 0.0) r = 0.0;
+    if (r > 1.0) r = 1.0;
+
+    @try { [p setCurrentTime:dur * (double)r]; } @catch (NSException *e) { }
+
+    f = bg.bounds;
+    f.origin = CGPointZero;
+    f.size.width = bw * r;
+    gMusicProgFill.frame = f;
+
+    if (dot && host) {
+        CGRect d = dot.frame;
+        CGPoint o = [bg convertPoint:CGPointZero toView:host];
+
+        d.origin.x = o.x + bw * r - d.size.width / 2.0;
+        d.origin.y = o.y + (bg.bounds.size.height - d.size.height) / 2.0;
+        dot.frame = d;
+        dot.hidden = (g.state == UIGestureRecognizerStateEnded ||
+                      g.state == UIGestureRecognizerStateCancelled ||
+                      g.state == UIGestureRecognizerStateFailed);
+    }
+
+    if (gLyricOn && gLyricBar) {
+        if (g.state == UIGestureRecognizerStateBegan ||
+            g.state == UIGestureRecognizerStateChanged) {
+            [self lyricTick];
+        }
+    }
 }
 
 - (void)progTick
@@ -12706,6 +13001,18 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     pa = ACLyricProg(gLyricLines, pair, cur);
     pb = ACLyricProg(gLyricLines, pair + 1, cur);
 
+    if (gEnvState == 2) {
+        double e0 = 0.0, e1 = 0.0, er;
+
+        ACLyricSpan(gLyricLines, pair, &e0, &e1);
+        er = ACEnvRatio(e0, e1, cur);
+        if (er >= 0.0) pa = 0.86 * er + 0.14 * pa;
+
+        ACLyricSpan(gLyricLines, pair + 1, &e0, &e1);
+        er = ACEnvRatio(e0, e1, cur);
+        if (er >= 0.0) pb = 0.86 * er + 0.14 * pb;
+    }
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     mkA.frame = CGRectMake(0.0, 0.0, ACLyricFillWidth(gLyricSa, ft, pa, wa), 20.0);
@@ -12804,22 +13111,6 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
-        @{@"v": @"1.4.0", @"d": @"2026-12-12",
-          @"log": @"歌词填充改为按唱词节拍推进：标点与换气处放慢、字密处加快，整句仍准点收尾\n"
-                  @"修复点开「显示」后刷新率掉到 0.3 秒、填充一顿一顿的问题\n"
-                  @"两句歌词改为整体居中对齐（不再左右各分一半），中间空档 32pt\n"
-                  @"歌词填充改为连续遮罩推进，不再一个字一个字跳变\n"
-                  @"点击改用系统触摸管线投递，修复 TrollStore 注入下识图命中却点不动\n"
-                  @"移除会吞事件的旧钩子，手动触点优先改为观察手势，不再拦截触摸"},
-        @{@"v": @"1.3.0", @"d": @"2026-12-12",
-          @"log": @"音乐模块歌词全面升级\n"
-                  @"悬浮歌词改为左右两句：左句当前、右句下一句，唱完两句同时换下一对\n"
-                  @"歌词逐字填充：唱到哪里填到哪里，填充色跟随荧光配色\n"
-                  @"新增 8 种荧光色切换（颜色按钮，仅在歌词显示时出现，选择会记住）\n"
-                  @"歌词白底可读：加投影、换句淡入淡出、描边细化\n"
-                  @"「歌词」按钮改为在歌单区域显示整首歌词并自动跟随高亮，关闭即恢复歌单\n"
-                  @"手动触点优先：手指按屏幕时暂停自动点击，不抢手动操作\n"
-                  @"横屏适配：旋转后歌词位置与宽度自动重算，不再跑出屏幕"},
         @{@"v": @"1.2.0", @"d": @"2026-12-12",
           @"log": @"添加音乐模块功能"},
         @{@"v": @"1.1.1", @"d": @"2026-12-11",
