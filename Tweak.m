@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.5.6";
+static NSString * const kACVersion     = @"1.5.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -3947,6 +3947,33 @@ static BOOL ACSetSystemVolume(CGFloat v)
     return v;
 }
 
+/* 统一弹窗卡片：与主面板同款玻璃（深底 62% + 顶部 15%→5%→0 反光 + 细白描边） */
+- (void)glassify:(UIView *)v radius:(CGFloat)r
+{
+    CAGradientLayer *g;
+
+    if (!v) return;
+
+    v.backgroundColor = [UIColor colorWithRed:0.031 green:0.043 blue:0.063 alpha:0.62];
+    v.layer.cornerRadius = r;
+    v.layer.borderWidth = 1.0;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.11].CGColor;
+
+    g = [CAGradientLayer layer];
+    g.name = @"acGlass";
+    g.frame = v.bounds;
+    g.cornerRadius = r;
+    g.masksToBounds = YES;
+    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
+                 (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
+                 (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    g.locations = @[@0.0, @0.40, @1.0];
+    g.startPoint = CGPointMake(0.5, 0.0);
+    g.endPoint = CGPointMake(0.5, 1.0);
+    g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    [v.layer insertSublayer:g atIndex:0];
+}
+
 - (UIView *)gradBadge:(CGRect)f text:(NSString *)txt color:(UIColor *)c
 {
     UIView *v = [[UIView alloc] initWithFrame:f];
@@ -4253,6 +4280,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
         bar.layer.cornerRadius = 1.5;
         bar.userInteractionEnabled = NO;
+        bar.hidden = YES;   /* 只保留右侧拖拽热区，不显示竖条 */
         bar.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
         [hr addSubview:bar];
         [_panel addSubview:hr];
@@ -4269,6 +4297,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
         bar.layer.cornerRadius = 1.5;
         bar.userInteractionEnabled = NO;
+        bar.hidden = YES;   /* 只保留底部拖拽热区，不显示横条 */
         bar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
         [hb addSubview:bar];
         [_panel addSubview:hb];
@@ -6014,17 +6043,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self closeEditors];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.32];
     dim.tag = 7777;
     [root addSubview:dim];
 
     w = MIN(sb.size.width - 76, 236);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     card.center = [self sheetCenterForSize:card.frame.size];
-    card.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
-    card.layer.cornerRadius = 16;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    [self glassify:card radius:16];
     card.tag = 8888;
     [root addSubview:card];
 
@@ -7333,7 +7359,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     if (!stacked) [self closeSheets];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(stacked ? 0.42 : 0.62)];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(stacked ? 0.22 : 0.36)];
     dim.tag = stacked ? 9903 : 9901;
     dimSel = @selector(onStackDimTap:);
     {
@@ -7347,10 +7373,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     w = MIN(sb.size.width - 56, 264);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
     card.center = [self sheetCenterForSize:card.frame.size];
-    card.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
-    card.layer.cornerRadius = 22;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    [self glassify:card radius:22];
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.38;
     card.layer.shadowRadius = 28;
@@ -8753,9 +8776,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
     panel = [[UIView alloc] initWithFrame:CGRectMake(-dw, 0, dw, card.bounds.size.height)];
 
-    panel.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:1.0];
-
-    panel.layer.cornerRadius = 22;
+    [self glassify:panel radius:22];
     panel.layer.masksToBounds = YES;
     [card addSubview:panel];
     gQQDrawer = panel;
@@ -9219,7 +9240,7 @@ static NSMutableArray *ACQQRadioRows(NSDictionary *j)
     ch = MIN(sb.size.height - 90, 660);
 
     mask = [[UIView alloc] initWithFrame:sb];
-    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78];
+    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
     mask.tag = 9990;
 
     [self.window.rootViewController.view addSubview:mask];
@@ -9227,11 +9248,8 @@ static NSMutableArray *ACQQRadioRows(NSDictionary *j)
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
-    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:1.0];
-    card.layer.cornerRadius = 22;
+    [self glassify:card radius:22];
     card.layer.masksToBounds = YES;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
     [mask addSubview:card];
 
     {
@@ -10282,7 +10300,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     ch = MIN(sb.size.height - 120, 600);
 
     mask = [[UIView alloc] initWithFrame:sb];
-    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78];
+    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
     mask.tag = 9992;
     [self.window.rootViewController.view addSubview:mask];
     gQQFavPanel = mask;
@@ -10294,11 +10312,8 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
-    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:1.0];
-    card.layer.cornerRadius = 22;
+    [self glassify:card radius:22];
     card.layer.masksToBounds = YES;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
     [mask addSubview:card];
 
     top = [[UIView alloc] initWithFrame:CGRectMake(0, 0, cw, 42)];
@@ -11548,18 +11563,15 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     ch = MIN(sb.size.height - 120, 600);
 
     mask = [[UIView alloc] initWithFrame:sb];
-    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78];
+    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
     mask.tag = 9993;
     [self.window.rootViewController.view addSubview:mask];
     gNEPanel = mask;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
-    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:1.0];
-    card.layer.cornerRadius = 22;
+    [self glassify:card radius:22];
     card.layer.masksToBounds = YES;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
     [mask addSubview:card];
 
     {
@@ -15083,10 +15095,7 @@ completionHandler:^(BOOL ok) {
     if (y0 < 40) y0 = 40;
 
     _swCard = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    _swCard.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
-    _swCard.layer.cornerRadius = 20;
-    _swCard.layer.borderWidth = 1.0;
-    _swCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    [self glassify:_swCard radius:20];
     _swCard.layer.shadowColor = [UIColor blackColor].CGColor;
     _swCard.layer.shadowOpacity = 0.38;
     _swCard.layer.shadowRadius = 26;
@@ -15312,10 +15321,7 @@ completionHandler:^(BOOL ok) {
     if (y0 < 40) y0 = 40;
 
     _tapCard = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    _tapCard.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
-    _tapCard.layer.cornerRadius = 20;
-    _tapCard.layer.borderWidth = 1.0;
-    _tapCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    [self glassify:_tapCard radius:20];
     _tapCard.layer.shadowColor = [UIColor blackColor].CGColor;
     _tapCard.layer.shadowOpacity = 0.38;
     _tapCard.layer.shadowRadius = 26;
@@ -15814,10 +15820,7 @@ completionHandler:^(BOOL ok) {
     if (y0 < 40) y0 = 40;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    card.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.118 alpha:0.985];
-    card.layer.cornerRadius = 20;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    [self glassify:card radius:20];
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.38;
     card.layer.shadowRadius = 26;
@@ -16822,7 +16825,7 @@ static NSString *ACAuthDeviceID(void)
     UITapGestureRecognizer *tap;
 
     _mask = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 568)];
-    _mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
+    _mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.36];
     _mask.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _mask.tag = 9460;
 
@@ -16830,10 +16833,7 @@ static NSString *ACAuthDeviceID(void)
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                             UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     card.center = CGPointMake(_mask.bounds.size.width / 2.0, _mask.bounds.size.height / 2.0 - 24.0);
-    card.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.98];
-    card.layer.cornerRadius = 16.0;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    [self glassify:card radius:16.0];
     [_mask addSubview:card];
 
     title = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, 260, 24)];
