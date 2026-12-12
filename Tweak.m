@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.3";
+static NSString * const kACVersion     = @"1.4.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1651,7 +1651,8 @@ static NSMutableArray *gQQHistory = nil;     /* 播放历史 */
 static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录键 */
 static id gQQHiddenWV = nil;
 static BOOL gQQFavWebTried = NO;
-static NSInteger gQQCookieCount = 0;   /* 网页那条路本轮试过没有，防打转 */
+static NSInteger gQQCookieCount = 0;
+static NSMutableString *gQQFavNotes = nil;   /* 每条接口各回了一句什么，失败时摊开看 */   /* 网页那条路本轮试过没有，防打转 */
 static NSString *gQQFavWhy = nil;   /* 接口最后给的 code，失败时显示出来 */     /* 藏起来的 WKWebView：借它已登录的 cookie 去请求 */
 
 static NSString *ACQQKey(void)
@@ -1870,6 +1871,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavApplyRows:(NSArray *)rows;
 - (void)qqFavGiveUp;
+- (void)qqFavDiagSheet;
 - (void)onQQCollect;
 - (void)onQQPlaylistSquare;
 - (void)qqLoadPlaylistSquare;
@@ -7883,6 +7885,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
     gQQFavWebTried = NO;
     gQQFavWhy = nil;
+    gQQFavNotes = nil;
     [self updateMusicNow:@"正在读登录凭证…"];
     [self qqReadLiveCookies:^(BOOL ok) {
         /* 读到的直接用；读不到就用登录时存下的那份 */
@@ -8544,6 +8547,24 @@ static NSArray *ACQQSongArray(NSDictionary *j)
 
 /* 兜底：结构不认识就把整棵树翻一遍，找最像歌曲列表的那一队
    打分靠这些字段，只有歌曲才有 interval / album / file，歌手数组不会误判 */
+static void ACQQFavNote(NSString *s)
+{
+    if (!s.length) return;
+    if (!gQQFavNotes) gQQFavNotes = [NSMutableString string];
+
+    [gQQFavNotes appendFormat:@"%@\n", s];
+}
+
+static NSString *ACQQKeysBrief(id data, NSInteger max)
+{
+    NSString *ks;
+
+    if (![data isKindOfClass:[NSDictionary class]]) return @"—";
+    ks = [[(NSDictionary *)data allKeys] componentsJoinedByString:@","];
+    if (ks.length > max) ks = [ks substringToIndex:max];
+    return ks.length ? ks : @"空";
+}
+
 static NSInteger ACQQSongScore(NSDictionary *o)
 {
     NSInteger sc = 0;
@@ -8880,12 +8901,39 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
 - (void)qqFavGiveUp
 {
-    if (gQQFavWhy.length) {
-        [self updateMusicNow:[NSString stringWithFormat:
-            @"「我喜欢」没拉到（%@）\n点右上角头像重新登录一次再试", gQQFavWhy]];
-    } else {
-        [self updateMusicNow:@"「我喜欢」没拉到：多半是登录 key 过期，点右上角刷新登录再点一次"];
-    }
+    [self updateMusicNow:@"「我喜欢」没拉到，点下面「诊断」看看卡在哪"];
+
+    if (gQQFavNotes.length) [self qqFavDiagSheet];
+}
+
+/* 把每条接口的返回摊在卡片里，用户截一张图就能定位 */
+- (void)qqFavDiagSheet
+{
+    UIView *card;
+    UILabel *t;
+    UIButton *b;
+    CGFloat w, h = 252;
+
+    w = MIN(ACScreenBounds().size.width - 56, 264);
+    card = [self subSheetCard:@"「我喜欢」诊断" height:h];
+
+    t = [self label:(gQQFavNotes.length ? [gQQFavNotes copy] : @"接口一条都没回")
+               size:9 color:[UIColor colorWithWhite:1.0 alpha:0.82] bold:NO];
+    t.numberOfLines = 0;
+    t.frame = CGRectMake(14, 46, w - 28, h - 46 - 54);
+    [card addSubview:t];
+
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(14, h - 46, w - 28, 34);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    b.layer.cornerRadius = 10;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    [b setTitle:@"知道了" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [b addTarget:self action:@selector(closeTopSheet) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:b];
 }
 
 - (void)qqFavApplyRows:(NSArray *)rows
@@ -8933,6 +8981,18 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
             @"&platform=yqq&song_begin=0&song_num=100&g_tk=%ld&loginUin=%@&hostUin=0",
             uin, (long)ACQQGTK(), ACQQNumUin()];
         [self updateMusicNow:@"第三条路…"];
+    } else if (stage == 5 || stage == 6) {
+        /* 收藏歌曲（我喜欢）还有一套按 uin 取的资产接口，模块名各试一个 */
+        body = [NSString stringWithFormat:
+                @"{\"comm\":{\"ct\":24,\"cv\":0,\"uin\":\"%@\"},"
+                @"\"req_1\":{\"module\":\"%@\",\"method\":\"%@\","
+                @"\"param\":{\"uin\":\"%@\",\"offset\":0,\"size\":100}}}",
+                uin,
+                (stage == 5 ? @"music.musicasset.SongFavRead" : @"music.musicasset.PlaylistFavRead"),
+                (stage == 5 ? @"CgiGetSongFavInfo" : @"CgiGetFavoriteSong"),
+                uin];
+        url = @"https://u.y.qq.com/cgi-bin/musicu.fcg";
+        [self updateMusicNow:(stage == 5 ? @"第五种取法…" : @"第六种取法…")];
     } else if (stage == 4) {
         url = [NSString stringWithFormat:
             @"https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1"
@@ -8969,6 +9029,34 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                 }
                 if (![code isKindOfClass:[NSNumber class]]) {
                     code = [j objectForKey:@"code"];
+                }
+
+                /* 每条接口都留一行，失败时摊开 */
+                {
+                    NSString *line = [NSString stringWithFormat:@"第%ld条 曲%ld · %@",
+                                      (long)stage, (long)rows.count, ACQQKeysBrief(data, 30)];
+
+                    if (stage == 4) {
+                        id cd = [j isKindOfClass:[NSDictionary class]] ? [j objectForKey:@"cdlist"] : nil;
+
+                        if (![cd isKindOfClass:[NSArray class]]) cd = [data isKindOfClass:[NSDictionary class]] ? [data objectForKey:@"cdlist"] : nil;
+                        if ([cd isKindOfClass:[NSArray class]] && [cd count]) {
+                            NSDictionary *c0 = [cd firstObject];
+
+                            if ([c0 isKindOfClass:[NSDictionary class]]) {
+                                id sl = [c0 objectForKey:@"songlist"];
+                                id sn = [c0 objectForKey:@"songnum"];
+
+                                line = [line stringByAppendingFormat:@" · cd%lu 键%@ 曲%@/%@",
+                                        (unsigned long)[cd count], ACQQKeysBrief(c0, 16),
+                                        ([sl isKindOfClass:[NSArray class]] ? [NSString stringWithFormat:@"%lu", (unsigned long)[sl count]] : @"-"),
+                                        ([sn isKindOfClass:[NSNumber class]] ? [NSString stringWithFormat:@"%@", sn] : @"-")];
+                            }
+                        } else {
+                            line = [line stringByAppendingFormat:@" · cdlist 无"];
+                        }
+                    }
+                    ACQQFavNote(line);
                 }
 
                 if ([code isKindOfClass:[NSNumber class]]) {
@@ -9777,6 +9865,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.4", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」失败时不再只给一句提示，改成弹一张诊断卡：六条接口各自回了什么、曲目几条、data 里有哪些键\n"
+                  @"多备两条按账号取收藏歌曲的接口（SongFavRead / PlaylistFavRead）"},
         @{@"v": @"1.4.3", @"d": @"2026-12-12",
           @"log": @"「我喜欢」这次接口是真回数据了（code 0、data 有），是解析没认出来\n"
                   @"加了一层兜底：固定路径找不到，就把整棵树翻一遍，按字段打分找出真正那一队歌曲；mid 缺了也不整条丢\n"
