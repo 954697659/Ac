@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.7.4";
+static NSString * const kACVersion     = @"1.7.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2886,6 +2886,10 @@ static void ACGlassify(UIView *v, CGFloat r)
     NSInteger       _dragFrom;
     NSInteger       _dragTo;
     CGFloat         _dragGrab;
+    NSMutableArray *_zones;
+    NSMutableArray *_dragTargetArr;
+    NSInteger       _dragSlot;
+    BOOL            _dragCross;
     BOOL           _pickingRect;
     NSMutableDictionary *_editingStep;
     id              _swipeDone;
@@ -4903,7 +4907,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
     for (UIView *v in [_holder.subviews copy]) {
         [v removeFromSuperview];
     }
-    y = [self renderSteps:gScript depth:0 y:y width:w];
+    _zones = [NSMutableArray array];
+    {
+        CGFloat y0 = y;
+
+        y = [self renderSteps:gScript depth:0 y:y width:w];
+        [self addDropZone:gScript depth:0 top:y0 - 6 bottom:y + 60];
+    }
 
     _holder.frame = CGRectMake(0, 0, w, MAX(y + 8, _scroll.bounds.size.height));
     _scroll.contentSize = CGSizeMake(w, MAX(y + 8, _scroll.bounds.size.height));
@@ -5133,6 +5143,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     CGFloat indent = 10 + depth * 18.0 + 16.0;
     CGFloat rowW = w - indent - 10;
     CGFloat rowH = 24;
+    CGFloat zoneTop = y;
     BOOL targeted = (gEditTarget && (id)gEditTarget == (id)branch);
 
     row = [[UIView alloc] initWithFrame:CGRectMake(indent, y, rowW, rowH)];
@@ -5204,10 +5215,38 @@ static BOOL ACSetSystemVolume(CGFloat v)
     (void)key;
     (void)glyph;
     (void)subName;
-    return [self renderSteps:branch depth:depth + 1 y:y width:w];
+
+    {
+        CGFloat endY = [self renderSteps:branch depth:depth + 1 y:y width:w];
+
+        [self addDropZone:branch depth:depth + 1 top:zoneTop bottom:endY + 6];
+        return endY;
+    }
 }
 
 #pragma mark 拖动排序 / 左滑删除
+
+- (void)addDropZone:(NSMutableArray *)arr depth:(int)depth top:(CGFloat)top bottom:(CGFloat)bottom
+{
+    if (![arr isKindOfClass:[NSMutableArray class]]) return;
+    if (!_zones) _zones = [NSMutableArray array];
+    [_zones addObject:@{@"arr": arr, @"depth": @(depth),
+                        @"top": @(top), @"bottom": @(bottom)}];
+}
+
+- (NSDictionary *)dropZoneAtY:(CGFloat)y
+{
+    NSDictionary *best = nil;
+
+    for (NSDictionary *z in _zones) {
+        CGFloat t = [z[@"top"] doubleValue];
+        CGFloat b = [z[@"bottom"] doubleValue];
+
+        if (y < t || y > b) continue;
+        if (!best || [z[@"depth"] intValue] > [best[@"depth"] intValue]) best = z;
+    }
+    return best;
+}
 
 - (void)dragGhostToY:(CGFloat)py
 {
@@ -5217,6 +5256,64 @@ static BOOL ACSetSystemVolume(CGFloat v)
     NSInteger slot = 0;
 
     _dragGhost.center = CGPointMake(_dragGhost.center.x, y);
+
+    {
+        NSDictionary *zone = [self dropZoneAtY:y];
+        NSMutableArray *ta = zone[@"arr"];
+
+        _dragTargetArr = nil;
+        _dragCross = NO;
+
+        {
+            id dstep = _dragCard ? objc_getAssociatedObject(_dragCard, "step") : nil;
+
+            if ([dstep isKindOfClass:[NSDictionary class]] &&
+                ((id)[(NSDictionary *)dstep objectForKey:@"ok"] == (id)ta ||
+                 (id)[(NSDictionary *)dstep objectForKey:@"fail"] == (id)ta)) {
+                ta = nil;   /* 别拖进自己的分支 */
+            }
+        }
+
+        if ([ta isKindOfClass:[NSMutableArray class]] && ta != _dragArr) {
+            NSArray *tr = objc_getAssociatedObject(ta, &kACRectsKey);
+            NSInteger slot = 0;
+            CGFloat lineY = y;
+            CGFloat indent = 10;
+            CGFloat lw = _dragLine.frame.size.width;
+
+            if ([tr isKindOfClass:[NSArray class]] && tr.count > 0) {
+                NSUInteger k;
+
+                indent = CGRectGetMinX([(NSValue *)tr[0] CGRectValue]);
+                lw = CGRectGetWidth([(NSValue *)tr[0] CGRectValue]);
+                for (k = 0; k < tr.count; k++) {
+                    CGFloat my = CGRectGetMidY([(NSValue *)tr[k] CGRectValue]);
+
+                    if (y > my) slot = (NSInteger)k + 1;
+                }
+                if (slot <= 0) {
+                    lineY = CGRectGetMinY([(NSValue *)tr[0] CGRectValue]) - 3;
+                } else if (slot >= (NSInteger)tr.count) {
+                    lineY = CGRectGetMaxY([(NSValue *)tr[(NSUInteger)tr.count - 1] CGRectValue]) - 2;
+                } else {
+                    lineY = CGRectGetMinY([(NSValue *)tr[(NSUInteger)slot] CGRectValue]) - 3;
+                }
+            } else {
+                lineY = [zone[@"top"] doubleValue] + 26;
+                indent = _dragLine.frame.origin.x;
+            }
+
+            _dragTargetArr = ta;
+            _dragSlot = slot;
+            _dragCross = YES;
+            _dragLine.backgroundColor = ACGreen();
+            _dragLine.frame = CGRectMake(indent, lineY, lw, 3);
+            _dragLine.hidden = NO;
+            return;
+        }
+
+        _dragLine.backgroundColor = ACCyan();
+    }
 
     if ([rects isKindOfClass:[NSArray class]] && rects.count > 0) {
         NSUInteger k;
@@ -5271,6 +5368,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _dragFrom = idx.integerValue;
         _dragTo = _dragFrom;
         _dragGrab = p.y - CGRectGetMidY(card.frame);
+        _dragTargetArr = nil;
+        _dragSlot = 0;
+        _dragCross = NO;
         _scroll.scrollEnabled = NO;
 
         _dragGhost = [[UIView alloc] initWithFrame:card.frame];
@@ -5297,11 +5397,32 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_holder addSubview:_dragLine];
 
         card.alpha = 0.20;
-        [self setHUD:@"拖到目标位置松手，即可调整顺序"];
+        [self setHUD:@"拖到目标位置松手：同层改顺序，拖进别的动作里就搬过去"];
     } else if (g.state == UIGestureRecognizerStateChanged) {
         [self dragGhostToY:p.y];
     } else {
-        if (_dragArr && _dragCard) {
+        if (_dragArr && _dragCard && _dragCross && _dragTargetArr) {
+            id obj = _dragArr[(NSUInteger)_dragFrom];
+            NSInteger ins = MAX(0, MIN(_dragSlot, (NSInteger)_dragTargetArr.count));
+
+            if (![obj isKindOfClass:[NSMutableDictionary class]]) {
+                ins = -1;
+            } else if ((id)[(NSMutableDictionary *)obj objectForKey:@"ok"] == (id)_dragTargetArr ||
+                       (id)[(NSMutableDictionary *)obj objectForKey:@"fail"] == (id)_dragTargetArr) {
+                ins = -1;   /* 别把动作塞进它自己的分支 */
+            }
+
+            if (ins >= 0) {
+                [_dragArr removeObjectAtIndex:(NSUInteger)_dragFrom];
+                ins = MAX(0, MIN(ins, (NSInteger)_dragTargetArr.count));
+                [_dragTargetArr insertObject:obj atIndex:(NSUInteger)ins];
+                ACSaveScript();
+                [self setHUD:@"已移到这个分支里"];
+            } else {
+                [self setHUD:@"不能放进自己的分支"];
+            }
+            _dragCard.alpha = 1.0;
+        } else if (_dragArr && _dragCard) {
             if (_dragTo != _dragFrom) {
                 id obj = _dragArr[(NSUInteger)_dragFrom];
                 NSInteger ins = (_dragTo > _dragFrom) ? (_dragTo - 1) : _dragTo;
@@ -5324,6 +5445,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _dragCard = nil;
         _dragArr = nil;
         _scroll.scrollEnabled = YES;
+        _dragTargetArr = nil;
+        _dragCross = NO;
         [self refreshList];
     }
 }
