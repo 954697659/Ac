@@ -221,7 +221,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.7";
+static NSString * const kACVersion     = @"1.3.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -762,6 +762,7 @@ static BOOL gTapDebug = NO;        /* 每次点击后在 HUD 显示命中结果�
 static void (^gTapHUDBlock)(NSString *) = nil;
 static NSString *gTapLastInfo = nil;   /* 最近一次点击走了哪条通道，测试面板用 */
 static NSString *gTapLastHit = nil;    /* 最近一次点击命中的视图类名 */
+static UIView *gTapPickView = nil;     /* 测试点击：截获"点哪测哪"的那一下 */
 
 static void ACTapDebugShow(NSString *info)
 {
@@ -2428,6 +2429,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)onLyrics;
 - (void)onClickTest;
 - (void)showTapTestResult:(CGPoint)p;
+- (void)onTapPick:(UITapGestureRecognizer *)g;
 - (void)lyricTick;
 - (void)onProgPan:(UIPanGestureRecognizer *)g;
 - (void)lyricsShowWithLines:(NSArray *)lines;
@@ -7613,14 +7615,14 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     CGFloat w, y;
     NSArray *lines;
 
-    card = [self subSheetCard:@"点击测试结果" height:180];
+    card = [self subSheetCard:@"点击测试结果" height:204];
     if (!card) return;
 
     w = card.bounds.size.width;
     y = 62.0;
 
     lines = @[
-        [NSString stringWithFormat:@"点击位置 %.0f, %.0f", p.x, p.y],
+        [NSString stringWithFormat:@"注入坐标 %.0f, %.0f", p.x, p.y],
         [NSString stringWithFormat:@"HID 通道：%@", ACHIDReady() ? @"可用" : @"不可用"],
         [NSString stringWithFormat:@"命中视图：%@", gTapLastHit ? gTapLastHit : @"（没跑到）"],
         [NSString stringWithFormat:@"实际通道：%@", gTapLastInfo ? gTapLastInfo : @"（没有回执）"]
@@ -7629,15 +7631,17 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     for (NSString *t in lines) {
         UILabel *l = [self label:t size:11.0
                             color:[UIColor colorWithWhite:1.0 alpha:0.86] bold:NO];
+        BOOL last = (t == lines.lastObject);
 
-        l.frame = CGRectMake(16, y, w - 32, 20);
-        l.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        l.numberOfLines = last ? 2 : 1;
+        l.frame = CGRectMake(16, y, w - 32, last ? 30 : 20);
+        l.lineBreakMode = last ? NSLineBreakByCharWrapping : NSLineBreakByTruncatingMiddle;
         [card addSubview:l];
-        y += 22.0;
+        y += last ? 34.0 : 22.0;
     }
 
     done = [UIButton buttonWithType:UIButtonTypeCustom];
-    done.frame = CGRectMake(0, 124, w, 56);
+    done.frame = CGRectMake(0, 148, w, 56);
     [done setTitle:@"完成" forState:UIControlStateNormal];
     [done setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     done.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightMedium];
@@ -7646,18 +7650,20 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     [card addSubview:done];
 }
 
-- (void)onClickTest
+- (void)onTapPick:(UITapGestureRecognizer *)g
 {
-    CGSize sz = ACScreenBounds().size;
-    CGPoint p = CGPointMake(sz.width / 2.0, sz.height / 2.0);
+    CGPoint p;
 
-    gTapLastInfo = nil;
-    gTapLastHit = nil;
+    if (!g) return;
 
-    /* 设置面板的遮罩会盖住顶部提示，所以先把面板收掉，结果单独弹一张卡 */
-    [self closeTopSheet];
+    p = [g locationInView:nil];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(700 * NSEC_PER_MSEC)),
+    if (gTapPickView) {
+        [gTapPickView removeFromSuperview];
+        gTapPickView = nil;
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
         ACInjectTapAsync(p, 40, ^{
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)),
@@ -7665,6 +7671,40 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                 [self showTapTestResult:p];
             });
         });
+    });
+}
+
+- (void)onClickTest
+{
+    UIView *root = self.window.rootViewController.view;
+    UILabel *tip;
+    UITapGestureRecognizer *tg;
+    CGRect sb = ACScreenBounds();
+
+    if (gTapPickView) return;
+
+    gTapLastInfo = nil;
+    gTapLastHit = nil;
+
+    [self closeTopSheet];
+
+    /* 铺一层透明取点层：这一下只取坐标，不会传给 App，所以后面注入的效果能看清 */
+    gTapPickView = [[UIView alloc] initWithFrame:sb];
+    gTapPickView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
+    gTapPickView.userInteractionEnabled = YES;
+
+    tip = [self label:@"点一下要测的那个位置\n这一下只取坐标，不会生效" size:13.0
+                color:[UIColor whiteColor] bold:YES];
+    tip.numberOfLines = 0;
+    tip.textAlignment = NSTextAlignmentCenter;
+    tip.frame = CGRectMake(24, sb.size.height / 2.0 - 40, sb.size.width - 48, 60);
+    [gTapPickView addSubview:tip];
+
+    tg = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onTapPick:)];
+    [gTapPickView addGestureRecognizer:tg];
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [root addSubview:gTapPickView];
     });
 }
 
@@ -7795,7 +7835,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 
     y = [self subSheetRow:card y:y width:w
                     title:@"测试点击"
-                      sub:@"1.5 秒后点屏幕正中，顶部报结果"
+                      sub:@"点一下要测的位置，再注入并报结果"
                     color:[UIColor colorWithWhite:1.0 alpha:0.10]
                     block:^{ [self onClickTest]; }];
 
