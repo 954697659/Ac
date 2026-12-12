@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.3.3";
+static NSString * const kACVersion     = @"1.3.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7668,23 +7668,19 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
     panel = [[UIView alloc] initWithFrame:CGRectMake(-dw, 0, dw, card.bounds.size.height)];
     panel.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.10 alpha:1.0];
-    panel.layer.shadowColor = [UIColor blackColor].CGColor;
-    panel.layer.shadowOpacity = 0.55;
-    panel.layer.shadowRadius = 14;
-    panel.layer.shadowOffset = CGSizeMake(8, 0);
+    /* 整块抽屉也按半圆角走，四角跟卡片对齐；裁一下，里面的渐变才不会溢出到框外 */
+    panel.layer.cornerRadius = 22;
+    panel.layer.masksToBounds = YES;
     [card addSubview:panel];
     gQQDrawer = panel;
 
-    /* 顶部一层绿色渐变，跟 QQ 音乐一个调子 */
+    /* 顶部一块绿色底，跟 QQ 音乐一个调子；这里是平涂，不做上下渐隐 */
     {
-        CAGradientLayer *grad = [CAGradientLayer layer];
+        UIView *head = [[UIView alloc] initWithFrame:CGRectMake(0, 0, dw, 96)];
 
-        grad.frame = CGRectMake(0, 0, dw, 96);
-        grad.colors = @[(id)[ACQQGreen() colorWithAlphaComponent:0.42].CGColor,
-                        (id)[ACQQGreen() colorWithAlphaComponent:0.0].CGColor];
-        grad.startPoint = CGPointMake(0, 0);
-        grad.endPoint = CGPointMake(0, 1);
-        [panel.layer addSublayer:grad];
+        head.backgroundColor = [ACQQGreen() colorWithAlphaComponent:0.26];
+        head.userInteractionEnabled = NO;
+        [panel addSubview:head];
     }
 
     /* 头像 36，圆形 */
@@ -7928,7 +7924,7 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
         return;
     }
 
-    [self updateMusicNow:@"正在拉我的歌单…"];
+    [self updateMusicNow:@"正在拉我创建的歌单…"];
 
     {
         NSString *url = [NSString stringWithFormat:
@@ -7937,39 +7933,21 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 
         [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(url, nil)
                                         completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            NSMutableArray *created = ACQQDissRows(ACJSONDict(d));
-            NSString *furl = [NSString stringWithFormat:
-                @"https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?ct=20&cid=205360956&userid=%@&reqtype=3&sin=0&ein=200&format=json&loginUin=%@&hostUin=0&g_tk=%ld",
-                uin, uin, (long)ACQQGTK()];
+            NSMutableArray *rows = ACQQDissRows(ACJSONDict(d));
 
-            [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(furl, nil)
-                                            completionHandler:^(NSData *d2, NSURLResponse *r2, NSError *e2) {
-                NSMutableArray *merged = [NSMutableArray arrayWithArray:created];
-                NSArray *favRows = ACQQDissRows(ACJSONDict(d2));
-
-                for (NSDictionary *o in favRows) {
-                    BOOL dup = NO;
-
-                    for (NSDictionary *x in merged) {
-                        if ([x[@"id"] isEqualToString:o[@"id"]]) { dup = YES; break; }
-                    }
-                    if (!dup) [merged addObject:o];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!rows.count) {
+                    [self updateMusicNow:@"没拉到你创建的歌单，点右上角刷新登录再试"];
+                    return;
                 }
 
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (!merged.count) {
-                        [self updateMusicNow:@"没拉到你的歌单，点右上角刷新登录再试"];
-                        return;
-                    }
-
-                    gMusicTracks = merged;
-                    gMusicIndex = -1;
-                    gMusicMiss = 0;
-                    gMusicListName = [NSString stringWithFormat:@"我的歌单 · %ld 个", (long)merged.count];
-                    [self reloadMusicRows];
-                    [self updateMusicNow:ACMusicNowText()];
-                });
-            }] resume];
+                gMusicTracks = rows;
+                gMusicIndex = -1;
+                gMusicMiss = 0;
+                gMusicListName = [NSString stringWithFormat:@"我创建的歌单 · %ld 个", (long)rows.count];
+                [self reloadMusicRows];
+                [self updateMusicNow:ACMusicNowText()];
+            });
         }] resume];
     }
 }
@@ -9337,6 +9315,14 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.3.5", @"d": @"2026-12-12",
+          @"log": @"QQ音乐抽屉整块改成半圆角（半径 22），四角跟卡片对齐\n"
+                  @"顶部那块绿色改成平涂，不再上深下浅的渐隐\n"
+                  @"抽屉里每一行本来就带圆角，这次没动"},
+        @{@"v": @"1.3.4", @"d": @"2026-12-12",
+          @"log": @"「歌单」只取你在 QQ 音乐里自己创建的歌单，收藏的歌单不再混进来\n"
+                  @"「我喜欢」还是走 QQ 的「我喜欢」（id 等于 QQ 号那个私有歌单）\n"
+                  @"这一版只动了歌单来源，外观一处没碰"},
         @{@"v": @"1.3.3", @"d": @"2026-12-12",
           @"log": @"主面板音乐键改成四方形半圆角（半径 10），不再是圆形\n"
                   @"边框和底色跟左上角四宫格同一套：ACCyan 0.35 描边 + 0.15 底\n"
