@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.8";
+static NSString * const kACVersion     = @"1.7.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -4985,10 +4985,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UILabel *arrow;
         CGFloat indent;
         CGFloat cardW;
-        CGFloat cardH = (depth > 0) ? 36.0 : 44.0;
-        CGFloat bs = (depth > 0) ? 18.0 : 22.0;
+        CGFloat cardH = (depth > 0) ? 28.0 : 36.0;
+        CGFloat bs = (depth > 0) ? 16.0 : 22.0;
         CGFloat tx = (depth > 0) ? 31.0 : 37.0;
-        CGFloat fs = (depth > 0) ? 18.0 : 22.0;
+        CGFloat fs = (depth > 0) ? 16.0 : 22.0;
         CGFloat yAfter;
 
         if (![step isKindOfClass:[NSDictionary class]]) continue;
@@ -5032,18 +5032,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:dot];
 
         {
-            CGFloat headH = (depth > 0) ? 13.0 : 15.0;
-            CGFloat detH = (depth > 0) ? 11.0 : 12.0;
+            CGFloat headH = (depth > 0) ? 12.0 : 15.0;
+            CGFloat detH = (depth > 0) ? 10.0 : 12.0;
             CGFloat textW = cardW - ([type isEqualToString:@"find"] ? ((depth > 0) ? 118 : 132) : 58);
             CGFloat top = (cardH - (headH + 1.0 + detH)) / 2.0;
 
-            head = [self label:[self headingForStep:step] size:((depth > 0) ? 10.5 : 11.5)
+            head = [self label:[self headingForStep:step] size:((depth > 0) ? 10 : 11.5)
                          color:[UIColor whiteColor] bold:YES];
             head.frame = CGRectMake(tx, top, textW, headH);
             head.userInteractionEnabled = NO;
             [card addSubview:head];
 
-            detail = [self label:[self detailForStep:step] size:((depth > 0) ? 8.5 : 9)
+            detail = [self label:[self detailForStep:step] size:((depth > 0) ? 8 : 9)
                            color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
             detail.frame = CGRectMake(tx, top + headH + 1.0, textW, detH);
             detail.userInteractionEnabled = NO;
@@ -5067,7 +5067,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             fold.layer.cornerRadius = fs / 2.0;
             fold.layer.borderWidth = 0.8;
             fold.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-            fold.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9.5 : 11)
+            fold.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9 : 11)
                                                      weight:UIFontWeightBold];
             [fold setTitle:(folded ? @"▸" : @"▾") forState:UIControlStateNormal];
             [fold setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.78]
@@ -5084,15 +5084,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 UIColor *fc = fOn ? ACGreen() : [UIColor colorWithWhite:1.0 alpha:0.34];
 
                 fo.tag = 9402;
-                fo.frame = CGRectMake(cardW - fs - 5 - 6 - ((depth > 0) ? 46 : 54),
-                                      (cardH - fs) / 2.0, (depth > 0) ? 46 : 54, fs);
+                fo.frame = CGRectMake(cardW - fs - 5 - 5 - ((depth > 0) ? 42 : 54),
+                                      (cardH - fs) / 2.0, (depth > 0) ? 42 : 54, fs);
                 fo.backgroundColor = fOn
                     ? [ACGreen() colorWithAlphaComponent:0.16]
                     : [UIColor colorWithWhite:1.0 alpha:0.07];
                 fo.layer.cornerRadius = fs / 2.0;
                 fo.layer.borderWidth = 0.8;
                 fo.layer.borderColor = [fc colorWithAlphaComponent:(fOn ? 0.62 : 0.28)].CGColor;
-                fo.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9 : 10)
+                fo.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 8.5 : 10)
                                                          weight:UIFontWeightBold];
                 [fo setTitle:(fOn ? @"失败 开" : @"失败 关") forState:UIControlStateNormal];
                 [fo setTitleColor:fc forState:UIControlStateNormal];
@@ -5207,16 +5207,19 @@ static BOOL ACSetSystemVolume(CGFloat v)
     cnt.userInteractionEnabled = NO;
     [row addSubview:cnt];
 
-    plus = [UIButton buttonWithType:UIButtonTypeSystem];
-    [plus setTitle:@"+" forState:UIControlStateNormal];
-    [plus setTitleColor:(targeted ? [UIColor whiteColor] : [UIColor colorWithWhite:1.0 alpha:0.75])
-               forState:UIControlStateNormal];
-    plus.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    plus.backgroundColor = targeted ? color : [UIColor colorWithWhite:1.0 alpha:0.09];
-    plus.layer.cornerRadius = 10;
-    plus.layer.borderWidth = 1.0;
-    plus.layer.borderColor = (targeted ? [UIColor colorWithWhite:1.0 alpha:0.35].CGColor
-                                       : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor);
+    /* 分支 ＋ 跟主面板右上角加号同款透明黄玻璃 */
+    {
+        UIColor *yc = [UIColor colorWithRed:0.98 green:0.75 blue:0.24 alpha:1.0];
+
+        plus = [UIButton buttonWithType:UIButtonTypeCustom];
+        [plus setTitle:@"+" forState:UIControlStateNormal];
+        [plus setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.96] forState:UIControlStateNormal];
+        plus.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightHeavy];
+        plus.backgroundColor = [yc colorWithAlphaComponent:(targeted ? 0.58 : 0.34)];
+        plus.layer.cornerRadius = 9;
+        plus.layer.borderWidth = 1.0;
+        plus.layer.borderColor = [yc colorWithAlphaComponent:0.66].CGColor;
+    }
     plus.frame = CGRectMake(rowW - 26, (rowH - 18) / 2.0, 18, 18);
     plus.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     [row addSubview:plus];
@@ -13864,6 +13867,15 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.7.0", @"d": @"2026-12-13",
+          @"log": @"识图卡右侧新增「失败 开 / 失败 关」胶囊（在展开收起钮左边），关掉＝失败不重试、不跑失败分支，失败那段也整段隐藏\n"
+                  @"识图分支拆成纯文字标题「成功 / 失败」：不可点、不可拖，空时显示「空，拖步骤到这里」，只有右侧 ＋ 和空槽能选分支\n"
+                  @"步骤卡统一尺寸：顶层 36pt，识图分支内 28pt，徽标/标题/按钮同步缩小，层级一眼分清\n"
+                  @"分支 ＋ 改成主面板右上角同款透明黄色玻璃\n"
+                  @"修复：点「失败 开/关」胶囊会顺带弹出识图编辑，现在任何按钮上的触摸都不再触发整行点击/长按拖拽\n"
+                  @"文案统一：把所有「命中」改成「匹配」（运行提示、开关名、结果卡、调试提示、帮助页）\n"
+                  @"悬浮球永远置顶，被面板压住时自动挪到面板外侧最近的位置\n"
+                  @"修复：玻璃卡片函数跨类不可见导致 CI 编译失败"},
         @{@"v": @"1.6.0", @"d": @"2026-12-13",
           @"log": @"右上三键改玻璃交通灯色：分享=绿、加号=黄、收起=红，同色半透底 + 同色描边 + 白图标\n"
                   @"面板标题与顶栏按钮对齐到同一水平中线，并整窗水平居中\n"
