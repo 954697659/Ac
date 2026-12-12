@@ -137,7 +137,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.2";
+static NSString * const kACVersion     = @"1.6.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1725,6 +1725,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFetchURLFor:(NSString *)mid at:(NSInteger)i;
 - (void)qqLoadChart;
 - (void)qqLoadMyDiss:(BOOL)forFav;
+- (void)qqLoadDissViaApi:(NSString *)disstid dirid:(NSString *)dirid title:(NSString *)title;
 - (void)qqLoadDiss:(NSString *)disstid title:(NSString *)title;
 - (void)qqShowCollect;
 - (void)qqShowHistory;
@@ -7995,8 +7996,8 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 - (void)qqLoadMyDiss:(BOOL)forFav
 {
     NSString *url = [NSString stringWithFormat:
-        @"https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=%@&format=json"
-        @"&inCharset=GB2312&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
+        @"https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=%@&sin=0&size=100"
+        @"&format=json&inCharset=GB2312&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
         @"&uin=%@&g_tk=%ld", ACQQNumUin(), ACQQNumUin(), (long)ACQQGTK()];
 
     [self updateMusicNow:@"正在拉我的歌单…"];
@@ -8005,20 +8006,33 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
                                     completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSDictionary *j = ACJSONDict(d);
         NSDictionary *data = [j[@"data"] isKindOfClass:[NSDictionary class]] ? j[@"data"] : nil;
-        NSArray *list = [data[@"disslist"] isKindOfClass:[NSArray class]] ? data[@"disslist"] : nil;
+        NSArray *list = nil;
         NSMutableArray *out = [NSMutableArray array];
         NSString *favId = nil;
 
+        if ([data[@"disslist"] isKindOfClass:[NSArray class]]) list = data[@"disslist"];
+        else if ([data[@"list"] isKindOfClass:[NSArray class]]) list = data[@"list"];
+
         for (NSDictionary *o in list) {
-            NSString *did = nil, *nm = nil;
+            NSString *did = nil, *nm = nil, *cnt = nil;
 
             if (![o isKindOfClass:[NSDictionary class]]) continue;
 
-            did = o[@"dissid"] ? [o[@"dissid"] description] : nil;
-            nm = [o[@"dissname"] isKindOfClass:[NSString class]] ? o[@"dissname"] : @"未命名歌单";
+            if ([o[@"dissid"] isKindOfClass:[NSString class]] || [o[@"dissid"] isKindOfClass:[NSNumber class]]) {
+                did = [o[@"dissid"] description];
+            } else if (o[@"dirid"]) {
+                did = [NSString stringWithFormat:@"dir:%@", [o[@"dirid"] description]];
+            }
+            nm = [o[@"dissname"] isKindOfClass:[NSString class]] ? o[@"dissname"] : nil;
+            if (!nm.length) nm = [o[@"diss_name"] isKindOfClass:[NSString class]] ? o[@"diss_name"] : nil;
+            if (!nm.length) nm = @"未命名歌单";
+
+            if (o[@"song_cnt"] || o[@"songnum"]) {
+                cnt = [NSString stringWithFormat:@"%@", o[@"song_cnt"] ?: o[@"songnum"]];
+            }
             if (!did.length) continue;
 
-            [out addObject:@{@"id": did, @"name": nm}];
+            [out addObject:@{@"id": did, @"name": nm, @"cnt": cnt ?: @"?"}];
             if (!favId && [nm rangeOfString:@"我喜欢"].location != NSNotFound) favId = did;
         }
 
@@ -8026,7 +8040,8 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!out.count) {
-                [self updateMusicNow:@"没拉到歌单，登录状态可能过期了"];
+                [self updateMusicNow:@"你这边没有自建歌单，先给你开了「我喜欢」"];
+                [self qqLoadFav];
                 return;
             }
             if (forFav) {
@@ -8042,11 +8057,64 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
     }] resume];
 }
 
+- (void)qqLoadDissViaApi:(NSString *)disstid dirid:(NSString *)dirid title:(NSString *)title
+{
+    NSString *uin = ACQQNumUin();
+    NSString *key = ACQQKey();
+    NSString *body;
+
+    if (!uin.length || !key.length || !disstid.length) {
+        [self updateMusicNow:@"这个歌单没拉到歌"];
+        return;
+    }
+
+    body = [NSString stringWithFormat:
+            @"{\"comm\":{\"ct\":24,\"cv\":0,\"format\":\"json\",\"uin\":\"o%@\",\"authst\":\"%@\",\"tmeAppID\":\"qqmusic\"},"
+            @"\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\",\"method\":\"CgiGetDiss\","
+            @"\"param\":{\"disstid\":\"%@\",%@\"tag\":0,\"order\":0,"
+            @"\"song_begin\":0,\"song_num\":100,\"onlysonglist\":0,\"uin\":\"o%@\"}}}",
+            uin, key, disstid,
+            (dirid.length ? [NSString stringWithFormat:@"\"dirid\":%@,", dirid] : @""),
+            uin];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(@"https://u.y.qq.com/cgi-bin/musicu.fcg", body)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSString *t = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+        NSMutableArray *out = t.length ? [self qqFavRowsFromJson:t] : nil;
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!out.count) {
+                NSString *snip = t.length ? t : @"接口没回内容";
+
+                if (snip.length > 160) snip = [snip substringToIndex:160];
+                ACQQFavNote([NSString stringWithFormat:@"歌单接口：%@", snip]);
+                [self updateMusicNow:@"这个歌单没拉到歌"];
+                return;
+            }
+
+            gMusicTracks = out;
+            gMusicIndex = -1;
+            gMusicMiss = 0;
+            gMusicListName = [NSString stringWithFormat:@"%@ · %ld 首", title ?: @"歌单", (long)out.count];
+            [self reloadMusicRows];
+            [self updateMusicNow:ACMusicNowText()];
+        });
+    }] resume];
+}
+
 - (void)qqLoadDiss:(NSString *)disstid title:(NSString *)title
 {
     NSString *url;
 
     if (!disstid.length) return;
+
+    if ([disstid hasPrefix:@"dir:"]) {
+        [self updateMusicNow:[NSString stringWithFormat:@"正在打开「%@」…", title ?: @"歌单"]];
+        [self qqLoadDissViaApi:ACQQNumUin()
+                        dirid:[disstid substringFromIndex:4]
+                        title:title];
+        return;
+    }
 
     url = [NSString stringWithFormat:
         @"https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1"
@@ -8095,7 +8163,7 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
                     [self qqFavAltWithUin:disstid];
                     return;
                 }
-                [self updateMusicNow:@"这个歌单没拉到歌"];
+                [self qqLoadDissViaApi:disstid dirid:nil title:title];
                 return;
             }
 
@@ -9311,7 +9379,8 @@ static NSInteger ACQQVipGuess(id o)
         if (![nm isKindOfClass:[NSString class]]) continue;
         if ([nm rangeOfString:@"我喜欢"].location != NSNotFound) continue;
 
-        [rows addObject:@{@"id": o[@"id"], @"name": nm, @"artist": @"点开看歌单",
+        [rows addObject:@{@"id": o[@"id"], @"name": nm,
+                          @"artist": (o[@"cnt"] ? [NSString stringWithFormat:@"%@ 首", o[@"cnt"]] : @"点开看歌单"),
                           @"vip": @NO, @"src": @"qqdiss"}];
     }
 
@@ -10053,6 +10122,10 @@ static NSInteger ACQQVipGuess(id o)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.6.3", @"d": @"2026-12-12",
+          @"log": @"歌单终于能列出了：上一版请求少写了两个分页参数，服务器只回了总数不回列表，所以永远「没拉到」\n"
+                  @"歌单里的歌改成走带登录密钥的接口，不再依赖那个老接口\n"
+                  @"歌单列表还标上了首数；万一一个自建歌单都没有，就直接打开「我喜欢」"},
         @{@"v": @"1.6.2", @"d": @"2026-12-12",
           @"log": @"删掉内置但没用过的小熊图标，文件再小 24KB；悬浮球继续用小女孩"},
         @{@"v": @"1.6.1", @"d": @"2026-12-12",
