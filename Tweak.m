@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.6";
+static NSString * const kACVersion     = @"1.4.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1651,6 +1651,7 @@ static NSMutableArray *gQQHistory = nil;     /* 播放历史 */
 static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录键 */
 static UIView *gQQFavPanel = nil;   /* 读「我喜欢」的网页窗 */
 static id gQQFavWeb = nil;
+static BOOL gQQFavReading = NO;   /* 正在抄列表，别重入 */
 static id gQQHiddenWV = nil;
 static BOOL gQQFavWebTried = NO;
 static NSInteger gQQCookieCount = 0;
@@ -8818,6 +8819,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     mask.tag = 9992;
     [self.window.rootViewController.view addSubview:mask];
     gQQFavPanel = mask;
+    gQQFavReading = NO;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
@@ -8890,9 +8892,20 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 {
     UIView *p = gQQFavPanel;
 
+    gQQFavReading = NO;
+    id web = gQQFavWeb;
+
     gQQFavPanel = nil;
-    gQQFavWeb = nil;
+
+    /* 先停加载再拆，别在 WebKit 回调里把网页直接拆掉 */
+    @try {
+        if (web) ((void (*)(id, SEL))objc_msgSend)(web, sel_registerName("stopLoading"));
+    } @catch (NSException *e) { }
+
     [(UIView *)p removeFromSuperview];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ gQQFavWeb = nil; });
 }
 
 - (void)qqFavPanelPoll:(NSInteger)step uin:(NSString *)uin
@@ -8909,13 +8922,18 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     [self qqWebEval:countJS done:^(id r) {
         NSInteger n = [r isKindOfClass:[NSString class]] ? [(NSString *)r integerValue] : 0;
 
-        if (n <= 0) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ [self qqFavPanelPoll:step + 1 uin:uin]; });
-            return;
-        }
-
-        [self qqFavReadDom:uin];
+        /* 关键：一律跳到下一轮 runloop 再做下一步。
+           在 evaluateJavaScript 的回调里接着调 evaluateJavaScript，真机上会把进程打死 */
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (n <= 0) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{ [self qqFavPanelPoll:step + 1 uin:uin]; });
+                return;
+            }
+            if (!gQQFavPanel || gQQFavReading) return;
+            gQQFavReading = YES;
+            [self qqFavReadDom:uin];
+        });
     }];
 }
 
@@ -8931,7 +8949,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         @"return o.join('\\n');})()";
 
     [self qqWebEval:js done:^(id r) {
-        NSString *txt = [r isKindOfClass:[NSString class]] ? r : nil;
+        NSString *txt = [r isKindOfClass:[NSString class]] ? [(NSString *)r copy] : nil;
         NSMutableArray *rows = [NSMutableArray array];
 
         if (txt.length) {
@@ -8955,14 +8973,18 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
             }
         }
 
-        if (!rows.count) {
-            ACQQFavNote(@"网页有列表行，但没抄到歌名");
-            [self qqFavGiveUp];
-            return;
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gQQFavReading = NO;
 
-        [self qqFavPanelClose];
-        [self qqFavApplyRows:rows];
+            if (!rows.count) {
+                ACQQFavNote(@"网页有列表行，但没抄到歌名");
+                [self qqFavGiveUp];
+                return;
+            }
+
+            [self qqFavApplyRows:rows];
+            [self qqFavPanelClose];
+        });
     }];
 }
 
@@ -9895,6 +9917,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.7", @"d": @"2026-12-12",
+          @"log": @"闪退原因：在 evaluateJavaScript 的回调里又调了一次 evaluateJavaScript，真机直接崩\n"
+                  @"现在每一步都排到下一轮执行；拆网页前先 stopLoading，引用延后 0.6 秒放掉"},
         @{@"v": @"1.4.6", @"d": @"2026-12-12",
           @"log": @"1.4.5 那个后台网页一点就闪退，撤掉，改成看得见的网页窗：跟登录页同一套写法\n"
                   @"窗里直接就是「我喜欢」页，列表一出来自动抄下来并关窗；没出来可以点「读这一页」再试\n"
