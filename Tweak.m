@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.4";
+static NSString * const kACVersion     = @"1.9.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1758,7 +1758,9 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)onLyrics;
 - (void)lyricTick;
 - (void)lyricsShowWithLines:(NSArray *)lines;
-- (void)lyricStyle:(BOOL)on;
+- (void)glowBtn:(UIButton *)b on:(BOOL)on;
+- (void)glowLyricBtns:(BOOL)on;
+- (void)onLyricShowToggle;
 - (void)lyricOff;
 - (void)onMusicLongPress:(UILongPressGestureRecognizer *)g;
 - (void)onQQLogin;
@@ -7020,6 +7022,11 @@ static __weak UIScrollView *gLyricScroll = nil;
 static NSTimer *gLyricTimer = nil;
 static NSInteger gLyricHi = -1;
 static __weak UIButton *gLyricBtn = nil;
+static __weak UIView *gLyricBar = nil;
+static __weak UIButton *gLyricShowBtn = nil;
+static BOOL gLyricVisible = NO;
+static __weak UILabel *gLyricA = nil;
+static __weak UILabel *gLyricB = nil;
 static BOOL gLyricOn = NO;
 
 static Class ACMusicPlayerClass(void)
@@ -10695,7 +10702,7 @@ static UIImage *ACNELogoImage(void)
                 color:[UIColor colorWithWhite:1.0 alpha:0.75] bold:NO];
     now.numberOfLines = 2;
     now.textAlignment = NSTextAlignmentLeft;
-    now.frame = CGRectMake(12, 224, cw - 46, 28);
+    now.frame = CGRectMake(12, 224, cw - 92, 28);
     [card addSubview:now];
     gMusicNow = now;
 
@@ -10714,7 +10721,7 @@ static UIImage *ACNELogoImage(void)
         UIButton *lb = [UIButton buttonWithType:UIButtonTypeCustom];
         UIView *pb, *pf;
 
-        lb.frame = CGRectMake(12 + cw - 40, 226, 40, 24);
+        lb.frame = CGRectMake(12 + cw - 80, 226, 38, 24);
         [lb setTitle:@"歌词" forState:UIControlStateNormal];
         [lb setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
         lb.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightMedium];
@@ -10725,6 +10732,22 @@ static UIImage *ACNELogoImage(void)
         [lb addTarget:self action:@selector(onLyrics) forControlEvents:UIControlEventTouchUpInside];
         [card addSubview:lb];
         gLyricBtn = lb;
+
+        {
+            UIButton *sbtn = [UIButton buttonWithType:UIButtonTypeCustom];
+
+            sbtn.frame = CGRectMake(12 + cw - 38, 226, 38, 24);
+            [sbtn setTitle:@"显示" forState:UIControlStateNormal];
+            [sbtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+            sbtn.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightMedium];
+            sbtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+            sbtn.layer.cornerRadius = 6;
+            sbtn.layer.borderWidth = 1.0;
+            sbtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+            [sbtn addTarget:self action:@selector(onLyricShowToggle) forControlEvents:UIControlEventTouchUpInside];
+            [card addSubview:sbtn];
+            gLyricShowBtn = sbtn;
+        }
 
         pb = [[UIView alloc] initWithFrame:CGRectMake(12, 258, cw, 4)];
         pb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
@@ -11143,13 +11166,16 @@ static UIImage *ACNELogoImage(void)
     }
 
     gMusicIndex = i;
-    if (gLyricOn) {
+    if (gLyricOn || gLyricBar) {
         gLyricOn = NO;
+        gLyricVisible = NO;
         gLyricHi = -1;
         gLyricLines = nil;
         [gLyricTimer invalidate];
         gLyricTimer = nil;
-        [self lyricStyle:NO];
+        [gLyricBar removeFromSuperview];
+        gLyricBar = nil;
+        [self glowLyricBtns:NO];
     }
     [self reloadMusicRows];
     [self updateMusicNow:@"加载中…"];
@@ -11402,6 +11428,16 @@ static UIImage *ACNELogoImage(void)
     if (!gMusicCard || !bg) {
         [gMusicProgTimer invalidate];
         gMusicProgTimer = nil;
+        if (gLyricOn || gLyricBar) {
+            [gLyricTimer invalidate];
+            gLyricTimer = nil;
+            gLyricOn = NO;
+            gLyricVisible = NO;
+            gLyricHi = -1;
+            gLyricLines = nil;
+            [gLyricBar removeFromSuperview];
+            gLyricBar = nil;
+        }
         return;
     }
     if (!p) return;
@@ -11482,12 +11518,11 @@ static UIImage *ACNELogoImage(void)
     }
 }
 
-- (void)lyricStyle:(BOOL)on
+- (void)glowBtn:(UIButton *)b on:(BOOL)on
 {
     UIColor *mtint = (gMusicSrc == 1)
         ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0]
         : ACQQGreen();
-    UIButton *b = gLyricBtn;
 
     if (!b) return;
 
@@ -11507,53 +11542,99 @@ static UIImage *ACNELogoImage(void)
     }
 }
 
+- (void)onLyricShowToggle
+{
+    if (!gLyricLines.count || !gLyricBar) {
+        [self updateMusicNow:@"先点左边的歌词"];
+        return;
+    }
+
+    gLyricVisible = !gLyricVisible;
+    gLyricBar.hidden = !gLyricVisible;
+    [self glowBtn:gLyricShowBtn on:gLyricVisible];
+
+    if (gLyricVisible) {
+        gLyricHi = -2;
+        [gLyricTimer invalidate];
+        gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.3
+                                                       target:self
+                                                     selector:@selector(lyricTick)
+                                                     userInfo:nil
+                                                      repeats:YES];
+    } else {
+        [gLyricTimer invalidate];
+        gLyricTimer = nil;
+    }
+}
+
+- (void)glowLyricBtns:(BOOL)on
+{
+    [self glowBtn:gLyricBtn on:on];
+    [self glowBtn:gLyricShowBtn on:on];
+}
+
 - (void)lyricOff
 {
     gLyricOn = NO;
+    gLyricVisible = NO;
     gLyricHi = -1;
     gLyricLines = nil;
 
     [gLyricTimer invalidate];
     gLyricTimer = nil;
 
-    [self lyricStyle:NO];
-    if (gMusicScroll) gMusicScroll.contentOffset = CGPointZero;
-    [self reloadMusicRows];
+    [gLyricBar removeFromSuperview];
+    gLyricBar = nil;
+
+    [self glowLyricBtns:NO];
 }
 
 - (void)lyricsShowWithLines:(NSArray *)lines
 {
-    UIScrollView *sv = gMusicScroll;
+    UIView *root = self.window.rootViewController.view;
+    UIView *box;
+    UILabel *la, *lb;
     CGFloat cw, y;
-    NSInteger i, n;
 
-    if (!sv || !lines.count) return;
+    if (!root || !lines.count) return;
 
-    for (UIView *v in [sv.subviews copy]) [v removeFromSuperview];
+    [gLyricBar removeFromSuperview];
 
-    cw = sv.bounds.size.width;
+    cw = root.bounds.size.width - 32.0;
+    y = root.bounds.size.height * 0.8;
     gLyricLines = lines;
-    gLyricHi = -1;
+    gLyricHi = -2;
     gLyricOn = YES;
-    [self lyricStyle:YES];
+    gLyricVisible = YES;
+    [self glowLyricBtns:YES];
 
-    n = (NSInteger)lines.count;
-    y = 6.0;
-    for (i = 0; i < n; i++) {
-        UILabel *l = [self label:lines[i][@"s"] size:11.5
-                           color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-        CGSize sz;
+    box = [[UIView alloc] initWithFrame:CGRectMake(16.0, y, cw, 22.0)];
+    box.backgroundColor = [UIColor clearColor];
+    box.userInteractionEnabled = NO;
+    box.tag = 9910;
+    [root addSubview:box];
+    [root bringSubviewToFront:box];
+    gLyricBar = box;
 
-        l.numberOfLines = 0;
-        l.textAlignment = NSTextAlignmentCenter;
-        l.tag = 500 + i;
-        sz = [l sizeThatFits:CGSizeMake(cw - 15, 999.0)];
-        l.frame = CGRectMake(6, y, cw - 12, MAX(sz.height, 15.0) + 8.0);
-        [sv addSubview:l];
-        y += l.frame.size.height;
-    }
-    sv.contentSize = CGSizeMake(cw, y + 8.0);
-    sv.contentOffset = CGPointZero;
+    la = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, cw, 22.0)];
+    la.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+    la.font = [UIFont boldSystemFontOfSize:13.5];
+    la.textAlignment = NSTextAlignmentCenter;
+    la.numberOfLines = 1;
+    la.backgroundColor = [UIColor clearColor];
+    la.userInteractionEnabled = NO;
+    [box addSubview:la];
+    gLyricA = la;
+
+    lb = [[UILabel alloc] initWithFrame:CGRectMake(cw / 2.0, 0, cw / 2.0, 22.0)];
+    lb.textColor = [UIColor colorWithWhite:1.0 alpha:0.45];
+    lb.font = [UIFont systemFontOfSize:13.0];
+    lb.textAlignment = NSTextAlignmentLeft;
+    lb.numberOfLines = 1;
+    lb.backgroundColor = [UIColor clearColor];
+    lb.userInteractionEnabled = NO;
+    [box addSubview:lb];
+    gLyricB = lb;
 
     [gLyricTimer invalidate];
     gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.3
@@ -11561,17 +11642,22 @@ static UIImage *ACNELogoImage(void)
                                                  selector:@selector(lyricTick)
                                                  userInfo:nil
                                                   repeats:YES];
+    [self lyricTick];
 }
 
 - (void)lyricTick
 {
     id<ACMusicPlayable> p = (id<ACMusicPlayable>)gMusicPlayer;
-    UIScrollView *sv = gLyricScroll;
-    double cur;
+    double cur = 0.0;
     NSInteger i, n, idx = -1;
-    UILabel *hit = nil;
+    UIView *box = gLyricBar;
+    UILabel *la = gLyricA, *lb = gLyricB;
+    CGFloat cw, h, half, y, wa, wb;
+    NSString *sa, *sb;
+    UIFont *fa, *fb;
+    BOOL two;
 
-    if (!sv || !gLyricOn) {
+    if (!box || !gLyricOn || !gLyricVisible) {
         [gLyricTimer invalidate];
         gLyricTimer = nil;
         return;
@@ -11579,7 +11665,6 @@ static UIImage *ACNELogoImage(void)
     n = (NSInteger)gLyricLines.count;
     if (!n) return;
 
-    cur = 0.0;
     if (p) {
         @try { cur = [p currentTime]; } @catch (NSException *e) { cur = 0.0; }
     }
@@ -11591,23 +11676,55 @@ static UIImage *ACNELogoImage(void)
     if (idx == gLyricHi) return;
     gLyricHi = idx;
 
-    for (UIView *v in sv.subviews) {
-        if (![v isKindOfClass:[UILabel class]]) continue;
+    if (!la || !lb) return;
 
-        UILabel *l = (UILabel *)v;
-        BOOL on = ((l.tag - 500) == idx);
+    cw = box.bounds.size.width;
+    h = box.bounds.size.height;
+    y = (h - 20.0) / 2.0;
+    half = (cw - 12.0) / 2.0;
 
-        l.textColor = on ? [UIColor colorWithWhite:1.0 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.42];
-        l.font = on ? [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold]
-                    : [UIFont systemFontOfSize:12.5];
-        if (on) hit = l;
+    sa = ((idx >= 0 && idx < n) ? gLyricLines[idx][@"s"] : @"");
+    sb = ((idx + 1 >= 0 && idx + 1 < n) ? gLyricLines[idx + 1][@"s"] : @"");
+
+    fa = [UIFont boldSystemFontOfSize:13.5];
+    fb = [UIFont systemFontOfSize:13.0];
+    wa = sa.length ? [sa sizeWithAttributes:@{NSFontAttributeName: fa}].width : 0.0;
+    wb = sb.length ? [sb sizeWithAttributes:@{NSFontAttributeName: fb}].width : 0.0;
+    two = (sb.length > 0 && wa <= half && wb <= half);
+
+    la.text = sa;
+    la.font = fa;
+
+    if (two) {
+        la.frame = CGRectMake(0, y, half, 20.0);
+        la.textAlignment = NSTextAlignmentRight;
+        lb.hidden = NO;
+        lb.text = sb;
+        lb.font = fb;
+        lb.frame = CGRectMake(cw - half, y, half, 20.0);
+        lb.textAlignment = NSTextAlignmentLeft;
+    } else {
+        la.frame = CGRectMake(0, y, cw, 20.0);
+        la.textAlignment = NSTextAlignmentCenter;
+        lb.hidden = YES;
+        lb.text = @"";
     }
-    if (hit) [sv scrollRectToVisible:CGRectInset(hit.frame, 0, -90) animated:YES];
 }
 
 - (void)onMusicClose
 {
     UIView *card = gMusicCard;
+
+    [gLyricTimer invalidate];
+    gLyricTimer = nil;
+    gLyricOn = NO;
+    gLyricVisible = NO;
+    gLyricHi = -1;
+    gLyricLines = nil;
+    [gLyricBar removeFromSuperview];
+    gLyricBar = nil;
+    [gMusicProgTimer invalidate];
+    gMusicProgTimer = nil;
 
     [self closeTopSheet];
 
@@ -11670,6 +11787,15 @@ static UIImage *ACNELogoImage(void)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.7", @"d": @"2026-12-12",
+          @"log": @"「歌词」右边加了「显示」按钮，专门控制那行悬浮歌词开/关\n"
+                  @"「歌词」亮=这首歌歌词已载入，「显示」亮=底部那行字正在显示"},
+        @{@"v": @"1.9.6", @"d": @"2026-12-12",
+          @"log": @"歌词那行文字改成固定在屏幕高度 80% 的位置（下半区，接近底部）\n"
+                  @"不再塞进歌单框里，歌单照常显示；文字层透明、不可点不可选"},
+        @{@"v": @"1.9.5", @"d": @"2026-12-12",
+          @"log": @"歌词改成一行透明文字：左半边当前句、右半边下一句，不可点不可选\n"
+                  @"某句太长时只显示这一句、占满整行，短句恢复两句并排"},
         @{@"v": @"1.9.4", @"d": @"2026-12-12",
           @"log": @"歌词按钮改成开关：点亮=歌词开，再点一下熄灭回歌单\n"
                   @"歌词直接显示在列表框里，按时间自动高亮并滚动"},
