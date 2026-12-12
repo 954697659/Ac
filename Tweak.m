@@ -137,7 +137,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.9";
+static NSString * const kACVersion     = @"1.9.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2533,6 +2533,16 @@ static BOOL ACQQPayVip(NSDictionary *o);
 static UIColor *ACBlue(void)   { return [UIColor colorWithRed:0.29 green:0.55 blue:1.00 alpha:1.0]; }
 static UIColor *ACOrange(void) { return [UIColor colorWithRed:0.97 green:0.66 blue:0.29 alpha:1.0]; }
 static UIColor *ACPurple(void) { return [UIColor colorWithRed:0.60 green:0.47 blue:0.99 alpha:1.0]; }
+static UIImage *ACSym(NSString *nm)
+{
+    if (![nm isKindOfClass:[NSString class]] || !nm.length) return nil;
+
+    if (@available(iOS 13.0, *)) {
+        return [UIImage systemImageNamed:nm];
+    }
+    return nil;
+}
+
 static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.22 green:0.79 blue:0.55 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.96 green:0.36 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 blue:1.00 alpha:1.0]; }
@@ -3083,9 +3093,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         NSArray *names = @[@"gearshape.fill", @"gear", @"slider.horizontal.3"];
 
         for (NSString *nm in names) {
-            if (@available(iOS 13.0, *)) {
-                ic = [UIImage systemImageNamed:nm];
-            }
+            ic = ACSym(nm);
             if (ic) break;
         }
 
@@ -3169,9 +3177,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             NSArray *musIcons = @[@"music.quarternote.3", @"music.note.list", @"music.note"];
 
             for (NSString *nm in musIcons) {
-                if (@available(iOS 13.0, *)) {
-                    mic = [UIImage systemImageNamed:nm];
-                }
+                mic = ACSym(nm);
                 if (mic) break;
             }
 
@@ -6275,7 +6281,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
     b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
 
-    icon = [UIImage systemImageNamed:@"xmark"];
+    icon = ACSym(@"xmark");
     if (icon) {
         [b setImage:icon forState:UIControlStateNormal];
         b.tintColor = [UIColor colorWithWhite:1.0 alpha:0.85];
@@ -7513,7 +7519,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [rb addTarget:self action:@selector(qqRefreshLogin) forControlEvents:UIControlEventTouchUpInside];
         [panel addSubview:rb];
 
-        if (@available(iOS 13.0, *)) ic = [UIImage systemImageNamed:@"arrow.clockwise"];
+        ic = ACSym(@"arrow.clockwise");
         if (ic) {
             [rb setImage:ic forState:UIControlStateNormal];
             rb.tintColor = [UIColor colorWithWhite:1.0 alpha:0.90];
@@ -7559,7 +7565,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [b setTitleColor:([it[0] isEqualToString:@"退出登录"] ? tint : [UIColor colorWithWhite:1.0 alpha:0.94])
                forState:UIControlStateNormal];
 
-        if (@available(iOS 13.0, *)) im = [UIImage systemImageNamed:it[1]];
+        im = ACSym(it[1]);
         if (im) {
             [b setImage:im forState:UIControlStateNormal];
             b.tintColor = tint;
@@ -7570,7 +7576,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [panel addSubview:b];
 
         if (@available(iOS 13.0, *)) {
-            UIImage *ch = [UIImage systemImageNamed:@"chevron.right"];
+            UIImage *ch = ACSym(@"chevron.right");
             UIImageView *cv;
 
             if (ch) {
@@ -10648,17 +10654,10 @@ static const char kNEIconB64[] = "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAMAAADQmBKKAA
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(180, 258, 72, 32), @"下一首", self, @selector(musicNext))];
 
-    {
-        CGFloat sw2 = cw - 82;
-
-        [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 300, sw2, 32),
-                                        ((gMusicSrc == 1) ? @"搜索 网易云"
-                                         : (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲")),
-                                        self, @selector(askMusicSearch))];
-        [card addSubview:ACMusicCtrlBtn(CGRectMake(12 + sw2 + 8, 300, 74, 32),
-                                        ((gMusicSrc == 1) ? @"每日推荐" : @"猜你喜欢"),
-                                        self, @selector(onGuessLike))];
-    }
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 300, cw, 32),
+                                    ((gMusicSrc == 1) ? @"搜索 网易云"
+                                     : (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲")),
+                                    self, @selector(askMusicSearch))];
 
     b = ACMusicCtrlBtn(CGRectMake(12, 340, cw, 30), @"关闭", self, @selector(onMusicClose));
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
@@ -10719,7 +10718,7 @@ static const char kNEIconB64[] = "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAMAAADQmBKKAA
             gQQLoginBtn = nil;
         } else {
             UIButton *ib = [UIButton buttonWithType:UIButtonTypeCustom];
-            UIImage *ic = [UIImage systemImageNamed:@"music.note"];
+            UIImage *ic = ACSym(@"music.note");
 
             ib.frame = CGRectMake(12, 11, 28, 28);
             ib.layer.cornerRadius = 14;
@@ -10792,7 +10791,7 @@ static const char kNEIconB64[] = "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAMAAADQmBKKAA
                 if (src == 1) {
                     UIImage *lgN = ACNELogoImage();
 
-                    ic2 = [UIImage systemImageNamed:@"music.note"];
+                    ic2 = ACSym(@"music.note");
                     if (lgN) {
                         [ob setImage:lgN forState:UIControlStateNormal];
                         ob.imageView.contentMode = UIViewContentModeScaleAspectFit;
@@ -11336,6 +11335,13 @@ static const char kNEIconB64[] = "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAMAAADQmBKKAA
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.1", @"d": @"2026-12-12",
+          @"log": @"把音乐窗底部那个「猜你喜欢 / 每日推荐」按钮删掉，搜索按钮改回占满一行\n"
+                  @"猜你喜欢和每日推荐还在抽屉里，从抽屉点"},
+        @{@"v": @"1.9.0", @"d": @"2026-12-12",
+          @"log": @"修编译告警：所有系统图标取值统一走一个带 iOS 13 版本判断的入口\n"
+                  @"（之前有 3 处没判断版本，Xcode 会报 unguarded-availability）\n"
+                  @"功能没变，只是让编译干净点"},
         @{@"v": @"1.8.9", @"d": @"2026-12-12",
           @"log": @"切到网易云音乐时，默认直接载入「每日推荐」的歌单（以前是载「我喜欢」）\n"
                   @"没登录的话还是先给一份公共推荐，点一下登录也能进"},
@@ -12183,7 +12189,7 @@ completionHandler:^(BOOL ok) {
         l2.frame = CGRectMake(x0 + 29.0, ty + 19.0, textW, 14);
 
         if (@available(iOS 13.0, *)) {
-            UIImage *img = [UIImage systemImageNamed:sym];
+            UIImage *img = ACSym(sym);
 
             if (img) {
                 UIImageView *icon = [[UIImageView alloc] initWithImage:img];
@@ -12231,7 +12237,7 @@ completionHandler:^(BOOL ok) {
     [b.layer insertSublayer:g atIndex:0];
 
     if (@available(iOS 13.0, *)) {
-        UIImage *img = [UIImage systemImageNamed:sym];
+        UIImage *img = ACSym(sym);
 
         if (img) {
             icon = [[UIImageView alloc] initWithImage:img];
