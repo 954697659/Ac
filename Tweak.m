@@ -167,7 +167,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.2.7";
+static NSString * const kACVersion     = @"1.2.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7792,9 +7792,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
 - (void)qqLoadPlaylistSquare
 {
-    NSString *url = @"https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.2"
-                     "&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8"
-                     "&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=0&ein=29";
+    NSString *url = @"https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.2&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=0&ein=29";
 
     [self updateMusicNow:@"正在拉 QQ 歌单…"];
 
@@ -9124,6 +9122,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.2.8", @"d": @"2026-12-12",
+          @"log": @"修 1.2.7 编译不过（expected ';' at end of declaration）：歌单广场那条长地址\n"
+                  @"原来拆成三行、前缀是 @ 后面是纯字符串，混淆脚本只加密了第一段，剩下两段悬空"},
         @{@"v": @"1.2.7", @"d": @"2026-12-12",
           @"log": @"音乐键图标换成参考图那张：绿帽子骷髅戴耳机，做成 37 的圆角封面\n"
                   @"换成图片后去掉了原来的青色圈和描边，只留一点黑色投影"},
