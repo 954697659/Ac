@@ -18,6 +18,12 @@
 #endif
 extern int ptrace(int _request, int _pid, void *_addr, int _data);
 
+/* 只用到 AVAudioPlayer 的两个读数接口，动态创建的对象按协议取用，避免直接 import */
+@protocol ACMusicPlayable <NSObject>
+- (NSTimeInterval)currentTime;
+- (NSTimeInterval)duration;
+@end
+
 /* 前向声明：这些函数在文件里定义得比较靠后，Xcode 16 下 C99 隐式声明会直接报 error */
 static UIColor *ACGreen(void);
 static UIColor *ACPurple(void);
@@ -144,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.2";
+static NSString * const kACVersion     = @"1.9.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1748,6 +1754,10 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)neSearch:(NSString *)kw;
 - (void)neLogout;
 - (void)onMusicPlayer;
+- (void)progTick;
+- (void)onLyrics;
+- (void)lyricTick;
+- (void)lyricsShowWithLines:(NSArray *)lines;
 - (void)onMusicLongPress:(UILongPressGestureRecognizer *)g;
 - (void)onQQLogin;
 - (void)closeQQPanel;
@@ -7001,6 +7011,12 @@ static NSString *gMusicListName = nil;
 static __weak UILabel *gMusicNow = nil;
 static __weak UIButton *gMusicPlayBtn = nil;
 static __weak UIScrollView *gMusicScroll = nil;
+static __weak UIView *gMusicProgFill = nil;
+static NSTimer *gMusicProgTimer = nil;
+static NSArray *gLyricLines = nil;
+static __weak UIScrollView *gLyricScroll = nil;
+static NSTimer *gLyricTimer = nil;
+static NSInteger gLyricHi = -1;
 
 static Class ACMusicPlayerClass(void)
 {
@@ -7087,6 +7103,35 @@ static NSString *ACMusicNowText(void)
 
     t = gMusicTracks[gMusicIndex];
     return [NSString stringWithFormat:@"%@\n%@", t[@"name"], t[@"artist"]];
+}
+
+static NSArray *ACLyricLines(NSString *lrc)
+{
+    NSMutableArray *out = [NSMutableArray array];
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+
+    if (![lrc isKindOfClass:[NSString class]] || !lrc.length) return out;
+
+    for (NSString *raw in [lrc componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:ws];
+        NSString *tag, *text;
+        NSRange close, colon;
+        double mm, ss;
+
+        if (![line hasPrefix:@"["]) continue;
+        close = [line rangeOfString:@"]"];
+        if (close.location == NSNotFound) continue;
+        if (close.location < 2) continue;
+        tag = [line substringWithRange:NSMakeRange(1, close.location - 1)];
+        colon = [tag rangeOfString:@":"];
+        if (colon.location == NSNotFound) continue;
+        mm = [[tag substringToIndex:colon.location] doubleValue];
+        ss = [[tag substringFromIndex:colon.location + 1] doubleValue];
+        text = [[line substringFromIndex:close.location + 1] stringByTrimmingCharactersInSet:ws];
+        if (!text.length) continue;
+        [out addObject:@{@"t": @(mm * 60.0 + ss), @"s": text}];
+    }
+    return out;
 }
 
 static void ACMusicFillRows(UIScrollView *host, id target, SEL action)
@@ -10642,15 +10687,15 @@ static UIImage *ACNELogoImage(void)
     card.layer.shadowRadius = 28;
     card.layer.shadowOffset = CGSizeMake(0, 16);
 
-    now = [self label:@"正在加载…" size:10.5
-                color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
+    now = [self label:@"正在加载…" size:9.5
+                color:[UIColor colorWithWhite:1.0 alpha:0.75] bold:NO];
     now.numberOfLines = 2;
-    now.textAlignment = NSTextAlignmentCenter;
-    now.frame = CGRectMake(12, 50, cw, 34);
+    now.textAlignment = NSTextAlignmentLeft;
+    now.frame = CGRectMake(12, 224, cw - 46, 28);
     [card addSubview:now];
     gMusicNow = now;
 
-    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 88, cw, 164)];
+    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 54, cw, 164)];
     sv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
     sv.layer.cornerRadius = 10;
     sv.alwaysBounceVertical = YES;
@@ -10658,10 +10703,47 @@ static UIImage *ACNELogoImage(void)
     [card addSubview:sv];
     gMusicScroll = sv;
 
-    b = ACMusicCtrlBtn(CGRectMake(12, 258, 72, 32), @"上一首", self, @selector(musicPrev));
+    {
+        UIColor *mtint = (gMusicSrc == 1)
+            ? ((ACNELogged()) ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACGreen())
+            : ((ACQQLogged()) ? ACQQGreen() : ACGreen());
+        UIButton *lb = [UIButton buttonWithType:UIButtonTypeCustom];
+        UIView *pb, *pf;
+
+        lb.frame = CGRectMake(12 + cw - 40, 226, 40, 24);
+        [lb setTitle:@"歌词" forState:UIControlStateNormal];
+        [lb setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+        lb.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightMedium];
+        lb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        lb.layer.cornerRadius = 6;
+        lb.layer.borderWidth = 1.0;
+        lb.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        [lb addTarget:self action:@selector(onLyrics) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:lb];
+
+        pb = [[UIView alloc] initWithFrame:CGRectMake(12, 258, cw, 4)];
+        pb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        pb.layer.cornerRadius = 2;
+        pb.layer.masksToBounds = YES;
+        [card addSubview:pb];
+
+        pf = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 4)];
+        pf.backgroundColor = mtint;
+        [pb addSubview:pf];
+        gMusicProgFill = pf;
+
+        [gMusicProgTimer invalidate];
+        gMusicProgTimer = [NSTimer scheduledTimerWithTimeInterval:0.4
+                                                          target:self
+                                                        selector:@selector(progTick)
+                                                        userInfo:nil
+                                                         repeats:YES];
+    }
+
+    b = ACMusicCtrlBtn(CGRectMake(12, 268, 72, 32), @"上一首", self, @selector(musicPrev));
     [card addSubview:b];
 
-    b = ACMusicCtrlBtn(CGRectMake(96, 258, 72, 32), @"播放", self, @selector(musicToggle));
+    b = ACMusicCtrlBtn(CGRectMake(96, 268, 72, 32), @"播放", self, @selector(musicToggle));
     {
         UIColor *tint = (gMusicSrc == 1)
             ? ((ACNELogged()) ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACGreen())
@@ -10673,14 +10755,14 @@ static UIImage *ACNELogoImage(void)
     [card addSubview:b];
     gMusicPlayBtn = b;
 
-    [card addSubview:ACMusicCtrlBtn(CGRectMake(180, 258, 72, 32), @"下一首", self, @selector(musicNext))];
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(180, 268, 72, 32), @"下一首", self, @selector(musicNext))];
 
-    [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 300, cw, 32),
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 310, cw, 32),
                                     ((gMusicSrc == 1) ? @"搜索 网易云"
                                      : (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲")),
                                     self, @selector(askMusicSearch))];
 
-    b = ACMusicCtrlBtn(CGRectMake(12, 340, cw, 30), @"关闭", self, @selector(onMusicClose));
+    b = ACMusicCtrlBtn(CGRectMake(12, 350, cw, 30), @"关闭", self, @selector(onMusicClose));
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     [card addSubview:b];
 
@@ -11291,6 +11373,181 @@ static UIImage *ACNELogoImage(void)
     [self playMusicAt:(gMusicIndex + 1) % n];
 }
 
+- (void)progTick
+{
+    id<ACMusicPlayable> p = (id<ACMusicPlayable>)gMusicPlayer;
+    UIView *bg = gMusicProgFill ? gMusicProgFill.superview : nil;
+    double cur = 0.0, dur = 0.0, r = 0.0;
+    CGRect f;
+
+    if (!gMusicCard || !bg) {
+        [gMusicProgTimer invalidate];
+        gMusicProgTimer = nil;
+        return;
+    }
+    if (!p) return;
+
+    @try {
+        cur = [p currentTime];
+        dur = [p duration];
+    } @catch (NSException *e) {
+        return;
+    }
+    if (!(dur > 0.0)) return;
+
+    r = cur / dur;
+    if (r < 0.0) r = 0.0;
+    if (r > 1.0) r = 1.0;
+
+    f = bg.bounds;
+    f.origin = CGPointZero;
+    f.size.width = f.size.width * r;
+    gMusicProgFill.frame = f;
+}
+
+- (void)onLyrics
+{
+    NSDictionary *t;
+    NSString *sid;
+    BOOL ne = (gMusicSrc == 1);
+
+    if (gMusicIndex < 0 || gMusicIndex >= (NSInteger)gMusicTracks.count) {
+        [self updateMusicNow:@"先播一首歌再看歌词"];
+        return;
+    }
+    t = gMusicTracks[gMusicIndex];
+    sid = [t[@"id"] description];
+    if (![sid isKindOfClass:[NSString class]] || !sid.length) {
+        [self updateMusicNow:@"这首歌没有歌词"];
+        return;
+    }
+    [self updateMusicNow:@"正在找歌词…"];
+
+    if (ne) {
+        NSString *u = [NSString stringWithFormat:@"https://music.163.com/api/song/lyric?os=pc&id=%@&lv=-1&kv=-1&tv=-1", sid];
+        NSMutableURLRequest *req = ACMusicReq(u, nil);
+
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req
+            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSDictionary *j = ACJSONDict(d);
+            NSDictionary *lrc = [j[@"lrc"] isKindOfClass:[NSDictionary class]] ? j[@"lrc"] : nil;
+            NSString *raw = [lrc[@"lyric"] isKindOfClass:[NSString class]] ? lrc[@"lyric"] : nil;
+            NSArray *ls = ACLyricLines(raw);
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ls.count) [self lyricsShowWithLines:ls];
+                else [self updateMusicNow:@"这首歌没有歌词"];
+            });
+        }] resume];
+    } else {
+        NSString *u = [NSString stringWithFormat:@"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=%@&format=json&nobase64=1", sid];
+        NSMutableURLRequest *req = ACMusicReq(u, nil);
+
+        [req setValue:@"https://y.qq.com/portal/player.html" forHTTPHeaderField:@"Referer"];
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req
+            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSDictionary *j = ACJSONDict(d);
+            NSString *raw = [j[@"lyric"] isKindOfClass:[NSString class]] ? j[@"lyric"] : nil;
+            NSArray *ls = ACLyricLines(raw);
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ls.count) [self lyricsShowWithLines:ls];
+                else [self updateMusicNow:@"这首歌没有歌词"];
+            });
+        }] resume];
+    }
+}
+
+- (void)lyricsShowWithLines:(NSArray *)lines
+{
+    UIView *card;
+    UIScrollView *sv;
+    CGFloat w, cw, y;
+    NSInteger i, n;
+
+    if (!lines.count) return;
+
+    w = MIN(ACScreenBounds().size.width - 56, 264);
+    card = [self subSheetCard:@"歌词" height:316];
+    cw = w - 24;
+
+    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 54, cw, 250)];
+    sv.showsVerticalScrollIndicator = YES;
+    sv.alwaysBounceVertical = YES;
+    [card addSubview:sv];
+    gLyricScroll = sv;
+    gLyricLines = lines;
+    gLyricHi = -1;
+
+    n = (NSInteger)lines.count;
+    y = 8.0;
+    for (i = 0; i < n; i++) {
+        UILabel *l = [self label:lines[i][@"s"] size:12.5
+                           color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+        CGSize sz;
+
+        l.numberOfLines = 0;
+        l.textAlignment = NSTextAlignmentCenter;
+        l.tag = 500 + i;
+        sz = [l sizeThatFits:CGSizeMake(cw - 8, 999.0)];
+        l.frame = CGRectMake(4, y, cw - 8, MAX(sz.height, 16.0) + 10.0);
+        [sv addSubview:l];
+        y += l.frame.size.height;
+    }
+    sv.contentSize = CGSizeMake(cw, y + 8.0);
+
+    [self sheetCloseBtn:card];
+
+    [gLyricTimer invalidate];
+    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.35
+                                                   target:self
+                                                 selector:@selector(lyricTick)
+                                                 userInfo:nil
+                                                  repeats:YES];
+}
+
+- (void)lyricTick
+{
+    id<ACMusicPlayable> p = (id<ACMusicPlayable>)gMusicPlayer;
+    UIScrollView *sv = gLyricScroll;
+    double cur;
+    NSInteger i, n, idx = -1;
+    UILabel *hit = nil;
+
+    if (!sv) {
+        [gLyricTimer invalidate];
+        gLyricTimer = nil;
+        return;
+    }
+    n = (NSInteger)gLyricLines.count;
+    if (!n) return;
+
+    cur = 0.0;
+    if (p) {
+        @try { cur = [p currentTime]; } @catch (NSException *e) { cur = 0.0; }
+    }
+
+    for (i = 0; i < n; i++) {
+        if ([gLyricLines[i][@"t"] doubleValue] <= cur + 0.15) idx = i;
+        else break;
+    }
+    if (idx == gLyricHi) return;
+    gLyricHi = idx;
+
+    for (UIView *v in sv.subviews) {
+        if (![v isKindOfClass:[UILabel class]]) continue;
+
+        UILabel *l = (UILabel *)v;
+        BOOL on = ((l.tag - 500) == idx);
+
+        l.textColor = on ? [UIColor colorWithWhite:1.0 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.42];
+        l.font = on ? [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold]
+                    : [UIFont systemFontOfSize:12.5];
+        if (on) hit = l;
+    }
+    if (hit) [sv scrollRectToVisible:CGRectInset(hit.frame, 0, -90) animated:YES];
+}
+
 - (void)onMusicClose
 {
     UIView *card = gMusicCard;
@@ -11356,6 +11613,9 @@ static UIImage *ACNELogoImage(void)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.3", @"d": @"2026-12-12",
+          @"log": @"音乐窗改版：歌名/歌手挪到列表下方，左对齐\n"
+                  @"下面加播放进度条，右上角加了「歌词」按钮（按时间自动高亮跟滚动）"},
         @{@"v": @"1.9.2", @"d": @"2026-12-12",
           @"log": @"修好编译报错：QQ/网易云图标函数在 1.8.7 删酷狗时被误删，现在补回来\n"
                   @"另外几个配色函数改成先声明后使用，Xcode 16 不再报隐式声明错误"},
