@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.7";
+static NSString * const kACVersion     = @"1.4.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1877,8 +1877,9 @@ static NSString *ACQQAvatarURL(void)
 - (void)onFavReadPage;
 - (void)onFavPanelCloseTap;
 - (void)qqFavPanelClose;
-- (void)qqFavPanelPoll:(NSInteger)step uin:(NSString *)uin;
-- (void)qqFavReadDom:(NSString *)uin;
+- (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin;
+- (void)qqFavParseTitle:(NSString *)title;
+- (NSString *)qqFavScriptSource;
 - (void)qqFavDiagSheet;
 - (void)onQQCollect;
 - (void)onQQPlaylistSquare;
@@ -8072,6 +8073,27 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
         id wvAlloc;
 
         cfg = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("init"));
+
+        /* 把抄列表的脚本塞进页面，页面一有歌就写进标题 */
+        {
+            id ucc = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("userContentController"));
+            Class usC = NSClassFromString(@"WKUserScript");
+
+            if (!usC) usC = NSClassFromString(@"WKUserScript");
+            if (ucc && usC && [ucc respondsToSelector:sel_registerName("addUserScript:")]) {
+                @try {
+                    id us = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(
+                        ((id (*)(id, SEL))objc_msgSend)(usC, sel_registerName("alloc")),
+                        sel_registerName("initWithSource:injectionTime:forMainFrameOnly:"),
+                        [self qqFavScriptSource], (NSInteger)1, YES);
+
+                    if (us) {
+                        ((void (*)(id, SEL, id))objc_msgSend)(ucc, sel_registerName("addUserScript:"), us);
+                    }
+                } @catch (NSException *e) { }
+            }
+        }
+
         wvAlloc = ((id (*)(id, SEL))objc_msgSend)((id)wvC, sel_registerName("alloc"));
         web = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(wvAlloc,
                        sel_registerName("initWithFrame:configuration:"),
@@ -8874,12 +8896,12 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                                     @"关掉", self, @selector(onFavPanelCloseTap))];
 
     [self updateMusicNow:@"网页打开中，等它显示列表…"];
-    [self qqFavPanelPoll:0 uin:uin];
+    [self qqFavTitlePoll:0 uin:uin];
 }
 
 - (void)onFavReadPage
 {
-    [self qqFavPanelPoll:0 uin:ACQQNumUin()];
+    [self qqFavTitlePoll:0 uin:ACQQNumUin()];
 }
 
 - (void)onFavPanelCloseTap
@@ -8908,84 +8930,93 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                    dispatch_get_main_queue(), ^{ gQQFavWeb = nil; });
 }
 
-- (void)qqFavPanelPoll:(NSInteger)step uin:(NSString *)uin
+/* 不再从原生这边调网页脚本（那条路在这台机器上会崩）。
+   改成往页面里塞一段脚本，让它自己把列表拼成一行字写进标题，
+   我们只读 WKWebView 的 title 属性，纯原生读值 */
+- (NSString *)qqFavScriptSource
 {
-    NSString *countJS = @"(function(){return document.querySelectorAll('.songlist__item').length+'';})()";
+    return @"(function(){"
+           @"var n=0;"
+           @"var t=setInterval(function(){"
+           @"n++;"
+           @"var as=document.querySelectorAll('a[href*=\"songDetail/\"],a[href*=\"/song/\"]');"
+           @"if(!as.length){if(n>80){clearInterval(t);}return;}"
+           @"var o=[],i,a,h,m,p,row,sr;"
+           @"for(i=0;i<as.length;i++){"
+           @"a=as[i];h=a.getAttribute('href')||'';m='';"
+           @"p=h.indexOf('songDetail/');"
+           @"if(p>=0){m=h.substring(p+11);}"
+           @"else{p=h.indexOf('/song/');if(p>=0){m=h.substring(p+6);}}"
+           @"m=m.split('?')[0].split('#')[0].split('.html')[0].split('/')[0];"
+           @"row=a;"
+           @"for(var k=0;k<6;k++){if(!row.parentNode){break;}row=row.parentNode;"
+           @"if(row.tagName==='LI'||row.tagName==='TR'){break;}}"
+           @"sr=row.querySelector('.js_singer,.songlist__artist,.singer_name,.songlist__singer');"
+           @"o.push(a.textContent.replace(/\\s+/g,' ').trim()+'|'+(sr?sr.textContent.replace(/\\s+/g,' ').trim():'')+'|'+m);"
+           @"}"
+           @"document.title='ACFAV:'+o.join('~~');"
+           @"clearInterval(t);"
+           @"},500);"
+           @"})();";
+}
 
-    if (!gQQFavWeb) return;
-    if (step >= 22) {
-        ACQQFavNote(@"网页 14 秒内没渲染出列表行");
+- (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin
+{
+    id web = gQQFavWeb;
+    id tt = nil;
+
+    if (!web) return;
+    if (step >= 30) {
+        ACQQFavNote(@"网页 18 秒内没写出列表（标题里没有结果）");
         [self qqFavGiveUp];
         return;
     }
 
-    [self qqWebEval:countJS done:^(id r) {
-        NSInteger n = [r isKindOfClass:[NSString class]] ? [(NSString *)r integerValue] : 0;
+    @try {
+        tt = ((id (*)(id, SEL))objc_msgSend)(web, sel_registerName("title"));
+    } @catch (NSException *e) {
+        tt = nil;
+    }
 
-        /* 关键：一律跳到下一轮 runloop 再做下一步。
-           在 evaluateJavaScript 的回调里接着调 evaluateJavaScript，真机上会把进程打死 */
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (n <= 0) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{ [self qqFavPanelPoll:step + 1 uin:uin]; });
-                return;
-            }
-            if (!gQQFavPanel || gQQFavReading) return;
-            gQQFavReading = YES;
-            [self qqFavReadDom:uin];
-        });
-    }];
+    if ([tt isKindOfClass:[NSString class]] && [(NSString *)tt hasPrefix:@"ACFAV:"]) {
+        [self qqFavParseTitle:(NSString *)tt];
+        return;
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [self qqFavTitlePoll:step + 1 uin:uin]; });
 }
 
-- (void)qqFavReadDom:(NSString *)uin
+- (void)qqFavParseTitle:(NSString *)title
 {
-    NSString *js =
-        @"(function(){var o=[],it=document.querySelectorAll('.songlist__item'),i,n,a,l,h,m;"
-        @"for(i=0;i<it.length;i++){n=it[i].querySelector('.songlist__songname_txt');"
-        @"a=it[i].querySelector('.songlist__artist');"
-        @"l=it[i].querySelector('a[href*=\"songDetail/\"]');m='';"
-        @"if(l){h=l.getAttribute('href')||'';m=h.split('songDetail/')[1]||'';m=m.split('?')[0];}"
-        @"o.push((n?n.textContent:'').trim()+'|'+(a?a.textContent:'').trim()+'|'+m);}"
-        @"return o.join('\\n');})()";
+    NSMutableArray *rows = [NSMutableArray array];
+    NSString *body = [title substringFromIndex:6];
+    NSArray *items = [body componentsSeparatedByString:@"~~"];
+    NSString *it;
 
-    [self qqWebEval:js done:^(id r) {
-        NSString *txt = [r isKindOfClass:[NSString class]] ? [(NSString *)r copy] : nil;
-        NSMutableArray *rows = [NSMutableArray array];
+    for (it in items) {
+        NSArray *f = [it componentsSeparatedByString:@"|"];
+        NSString *nm = f.count > 0 ? [f[0] stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+        NSString *ar = f.count > 1 ? [f[1] stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+        NSString *mid = f.count > 2 ? f[2] : @"";
 
-        if (txt.length) {
-            NSArray *lines = [txt componentsSeparatedByString:@"\n"];
-            NSString *ln;
+        if (!nm.length) continue;
+        if (!mid.length) mid = nm;
+        if (!ar.length) ar = @"未知歌手";
+        [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar, @"vip": @NO, @"src": @"qq"}];
+        if (rows.count >= 120) break;
+    }
 
-            for (ln in lines) {
-                NSArray *f = [ln componentsSeparatedByString:@"|"];
-                NSString *nm = f.count > 0 ? [f[0] stringByTrimmingCharactersInSet:
-                                [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-                NSString *ar = f.count > 1 ? [f[1] stringByTrimmingCharactersInSet:
-                                [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-                NSString *mid = f.count > 2 ? f[2] : @"";
+    if (!rows.count) {
+        ACQQFavNote(@"标题里没解析出歌名");
+        [self qqFavGiveUp];
+        return;
+    }
 
-                if (!nm.length) continue;
-                if (!mid.length) mid = nm;
-                if (!ar.length) ar = @"未知歌手";
-                [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar,
-                                  @"vip": @NO, @"src": @"qq"}];
-                if (rows.count >= 120) break;
-            }
-        }
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            gQQFavReading = NO;
-
-            if (!rows.count) {
-                ACQQFavNote(@"网页有列表行，但没抄到歌名");
-                [self qqFavGiveUp];
-                return;
-            }
-
-            [self qqFavApplyRows:rows];
-            [self qqFavPanelClose];
-        });
-    }];
+    [self qqFavApplyRows:rows];
+    [self qqFavPanelClose];
 }
 
 - (void)qqFavApplyRows:(NSArray *)rows
@@ -9917,6 +9948,10 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.8", @"d": @"2026-12-12",
+          @"log": @"彻底不走「原生调网页脚本」这条路了：改成打开页面前注入一段脚本，让它自己把歌名/歌手/歌曲ID拼好写进网页标题\n"
+                  @"原生这边只读网页的 title 属性，纯取值、不执行脚本，之前两次闪退的点都绕开了\n"
+                  @"顺带认两种页面结构：新版列表和老版门户的表格都认"},
         @{@"v": @"1.4.7", @"d": @"2026-12-12",
           @"log": @"闪退原因：在 evaluateJavaScript 的回调里又调了一次 evaluateJavaScript，真机直接崩\n"
                   @"现在每一步都排到下一轮执行；拆网页前先 stopLoading，引用延后 0.6 秒放掉"},
