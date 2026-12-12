@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.2.3";
+static NSString * const kACVersion     = @"1.2.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7438,22 +7438,8 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [top addSubview:tt];
     }
 
-    {
-        id cfg = ((id (*)(id, SEL))objc_msgSend)((id)cfC, sel_registerName("alloc"));
-        id wvAlloc;
-
-        cfg = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("init"));
-        wvAlloc = ((id (*)(id, SEL))objc_msgSend)((id)wvC, sel_registerName("alloc"));
-        web = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(wvAlloc,
-                       sel_registerName("initWithFrame:configuration:"),
-                       CGRectMake(0, 42, cw, ch - 88), cfg);
-    }
-    if (!web) {
-        [(UIView *)mask removeFromSuperview];
-        gQQPanel = nil;
-        [self setHUD:@"登录页没创建出来"];
-        return;
-    }
+    web = [[wvC alloc] initWithFrame:CGRectMake(0, 42, cw, ch - 88)
+                       configuration:[[cfC alloc] init]];
 
     /* 要桌面版 UA，手机版页面在 WKWebView 里点登录会被"打开 QQ"卡住 */
     @try {
@@ -7464,8 +7450,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
     ((UIView *)web).backgroundColor = [UIColor whiteColor];
     [card addSubview:(UIView *)web];
-    ((void (*)(id, SEL, id))objc_msgSend)(web, sel_registerName("loadRequest:"),
-        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/"]]);
+    [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/"]]];
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(12, ch - 40, (cw - 36) / 2.0, 32),
                                     @"读取登录状态", self, @selector(qqReadCookie))];
@@ -7500,7 +7485,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [self setHUD:@"读不到，先点关闭再重新进"];
         return;
     }
-    store = ((id (*)(id, SEL))objc_msgSend)((id)dsC, sel_registerName("defaultDataStore"));
+    store = ((id (*)(id, SEL))objc_msgSend)(dsC, sel_registerName("defaultDataStore"));
     cs = store ? ((id (*)(id, SEL))objc_msgSend)(store, sel_registerName("httpCookieStore")) : nil;
     if (!cs) {
         [self setHUD:@"读不到登录信息"];
@@ -8248,9 +8233,6 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
-        @{@"v": @"1.2.3", @"d": @"2026-12-12",
-          @"log": @"修复 1.2.2 编译不过：WKWebView 改用运行时创建\n"
-                  @"（no known instance method for selector initWithFrame:configuration:）"},
         @{@"v": @"1.2.2", @"d": @"2026-12-12",
           @"log": @"音乐窗左上角新增「QQ登录」：网页版登录后自动读取 cookie\n"
                   @"登录后搜歌走 QQ 曲库，你自己会员能放的歌可以整首播\n"
