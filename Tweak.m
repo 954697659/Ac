@@ -69,7 +69,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.2.1";
+static NSString * const kACVersion     = @"1.2.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1548,6 +1548,57 @@ static __weak UILabel *gRewardDbg = nil;
 static ACMusicDone *gMusicDone = nil;
 static NSInteger gMusicGen = 0;
 static NSInteger gMusicMiss = 0;             /* 连续跳过了几首，用来防止一直空转 */
+static __weak UIView *gQQPanel = nil;        /* 登录面板 */
+static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录键 */
+
+static NSString *ACQQKey(void)
+{
+    return [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_qq_key"];
+}
+
+static NSString *ACQQUin(void)
+{
+    return [[NSUserDefaults standardUserDefaults] stringForKey:@"AC_qq_uin"];
+}
+
+/* cookie 里的 uin 常带个前缀 o，接口要纯数字 */
+static NSString *ACQQNumUin(void)
+{
+    NSString *u = ACQQUin();
+
+    if (!u.length) return @"0";
+    if ([u hasPrefix:@"o"] && u.length > 1) return [u substringFromIndex:1];
+    return u;
+}
+
+static BOOL ACQQLogged(void)
+{
+    return ACQQKey().length > 0 && ACQQUin().length > 0;
+}
+
+/* QQ 这侧的请求都要带上登录 cookie，没登录就是游客 */
+static NSMutableURLRequest *ACQQReq(NSString *url, NSString *body)
+{
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+
+    [req setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                   @"(KHTML, like Gecko) Version/16.0 Safari/605.1.15"
+        forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"https://y.qq.com/" forHTTPHeaderField:@"Referer"];
+    [req setTimeoutInterval:12];
+
+    if (ACQQLogged()) {
+        [req setValue:[NSString stringWithFormat:@"uin=%@; p_uin=%@; qm_keyst=%@; qqmusic_key=%@;",
+                       ACQQUin(), ACQQUin(), ACQQKey(), ACQQKey()]
+            forHTTPHeaderField:@"Cookie"];
+    }
+    if (body) {
+        [req setHTTPMethod:@"POST"];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [req setHTTPBody:[body dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    return req;
+}
 
 #pragma mark - 主控制器
 
@@ -1635,6 +1686,12 @@ static NSInteger gMusicMiss = 0;             /* 连续跳过了几首，用来�
 - (void)onPluginFeatures;
 - (void)onMusicPlayer;
 - (void)onMusicLongPress:(UILongPressGestureRecognizer *)g;
+- (void)onQQLogin;
+- (void)closeQQPanel;
+- (void)qqReadCookie;
+- (void)refreshQQBtn;
+- (void)qqSearch:(NSString *)kw;
+- (void)qqFetchURLFor:(NSString *)mid at:(NSInteger)i;
 - (void)reloadMusicRows;
 - (void)updateMusicNow:(NSString *)text;
 - (void)loadMusicChart;
@@ -3076,31 +3133,28 @@ static BOOL ACSetSystemVolume(CGFloat v)
             }
 
             if (mic) {
-                UIImageView *iv = [[UIImageView alloc] initWithImage:
-                                   [mic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+                UIImage *glyph = ACMusicGradIcon(mic, CGSizeMake(20, 20));
+                UIImageView *iv;
 
-                iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+                if (!glyph) {
+                    /* 渐变没画出来就退回白色实心符号，保证一定看得见 */
+                    glyph = [mic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                }
+
+                iv = [[UIImageView alloc] initWithImage:glyph];
                 iv.contentMode = UIViewContentModeScaleAspectFit;
                 iv.userInteractionEnabled = NO;
-                iv.frame = CGRectMake(9.5, 9.5, 18, 18);
-                /* 一点点青色辉光，跟四宫格那个图标区分开，看起来更像"在响" */
+                iv.frame = CGRectMake(8.5, 8.5, 20, 20);
+                if (glyph.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                    iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+                }
+
+                /* 外发光：青色靠上、绿色靠下，跟渐变呼应 */
                 iv.layer.shadowColor = ACCyan().CGColor;
-                iv.layer.shadowOpacity = 0.85;
-                iv.layer.shadowRadius = 3.0;
+                iv.layer.shadowOpacity = 0.7;
+                iv.layer.shadowRadius = 4.0;
                 iv.layer.shadowOffset = CGSizeZero;
                 [mus addSubview:iv];
-
-                /* 右上角一个小绿点，表示这里是放歌的地方 */
-                {
-                    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(27, 7, 5, 5)];
-
-                    dot.backgroundColor = ACGreen();
-                    dot.layer.cornerRadius = 2.5;
-                    dot.layer.borderWidth = 1.0;
-                    dot.layer.borderColor = [UIColor colorWithWhite:0.10 alpha:1.0].CGColor;
-                    dot.userInteractionEnabled = NO;
-                    [mus addSubview:dot];
-                }
             } else {
                 /* 老系统没有 SF Symbols：手绘一个音符，粗细对齐四宫格 */
                 UILabel *note = [self label:@"♫" size:18 color:[UIColor colorWithWhite:1.0 alpha:0.95] bold:YES];
@@ -7247,6 +7301,38 @@ static void ACMusicFillRows(UIScrollView *host, id target, SEL action)
     host.contentSize = CGSizeMake(w, y + 4.0);
 }
 
+/* 把符号图染成青色→绿色渐变，比纯白更立体；没有符号图就返回 nil */
+static UIImage *ACMusicGradIcon(UIImage *sym, CGSize size)
+{
+    UIImage *out = nil;
+
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
+    {
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+
+        if (ctx && sym.CGImage) {
+            CGFloat cols[8] = { 0.36f, 0.86f, 1.00f, 1.0f,
+                                0.44f, 0.96f, 0.62f, 1.0f };
+            CGFloat locs[2] = { 0.0f, 1.0f };
+            CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+            CGGradientRef g;
+
+            CGContextClipToMask(ctx, CGRectMake(0, 0, size.width, size.height), sym.CGImage);
+            g = CGGradientCreateWithColorComponents(sp, cols, locs, 2);
+            if (g) {
+                CGContextDrawLinearGradient(ctx, g, CGPointMake(0, 0),
+                                            CGPointMake(size.width, size.height), 0);
+                CGGradientRelease(g);
+            }
+            CGColorSpaceRelease(sp);
+
+            out = UIGraphicsGetImageFromCurrentImageContext();
+        }
+    }
+    UIGraphicsEndImageContext();
+    return out;
+}
+
 /* 底部三个控制键长得一样，只有标题和动作不同 */
 static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action)
 {
@@ -7289,6 +7375,283 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     }
 
     ACMusicFillRows(gMusicScroll, self, @selector(onMusicRow:));
+}
+
+/* ---------------- QQ 音乐：网页登录 + 直链 ----------------
+   思路：用 WKWebView 开 QQ 音乐网页版，你自己登 QQ（密码或扫码都行），
+   登录成功后把 y.qq.com 域下的 uin / qm_keyst 读出来存本地，
+   之后搜歌、取直链都带上这份 cookie —— 你自己会员能放的歌就能整首放。 */
+
+- (void)onQQLogin
+{
+    Class wvC = NSClassFromString(@"WKWebView");
+    Class cfC = NSClassFromString(@"WKWebViewConfiguration");
+    CGRect sb = ACScreenBounds();
+    UIView *mask, *card;
+    id web;
+    CGFloat cw, ch;
+
+    if (gQQPanel) {
+        [(UIView *)gQQPanel removeFromSuperview];
+        gQQPanel = nil;
+        return;
+    }
+
+    if (!wvC || !cfC) {
+        dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
+        wvC = NSClassFromString(@"WKWebView");
+        cfC = NSClassFromString(@"WKWebViewConfiguration");
+    }
+    if (!wvC || !cfC || !self.window) {
+        [self setHUD:@"这台设备打不开登录页"];
+        return;
+    }
+
+    cw = MIN(sb.size.width - 24, 430);
+    ch = MIN(sb.size.height - 90, 660);
+
+    mask = [[UIView alloc] initWithFrame:sb];
+    mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78];
+    mask.tag = 9990;
+    /* 跟弹层一样挂在悬浮窗的根视图上，触摸才走得通 */
+    [self.window.rootViewController.view addSubview:mask];
+    gQQPanel = mask;
+
+    card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
+                                                    (sb.size.height - ch) / 2.0, cw, ch)];
+    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:1.0];
+    card.layer.cornerRadius = 18;
+    card.layer.masksToBounds = YES;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [mask addSubview:card];
+
+    {
+        UIView *top = [[UIView alloc] initWithFrame:CGRectMake(0, 0, cw, 42)];
+        UILabel *tt;
+
+        top.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+        [card addSubview:top];
+
+        tt = [self label:@"QQ音乐登录（网页版）" size:13 color:[UIColor whiteColor] bold:YES];
+        tt.frame = CGRectMake(14, 12, cw - 28, 18);
+        [top addSubview:tt];
+    }
+
+    web = [[wvC alloc] initWithFrame:CGRectMake(0, 42, cw, ch - 88)
+                       configuration:[[cfC alloc] init]];
+
+    /* 要桌面版 UA，手机版页面在 WKWebView 里点登录会被"打开 QQ"卡住 */
+    @try {
+        [(id)web setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                          @"(KHTML, like Gecko) Version/16.0 Safari/605.1.15"
+                   forKey:@"customUserAgent"];
+    } @catch (NSException *e) { }
+
+    ((UIView *)web).backgroundColor = [UIColor whiteColor];
+    [card addSubview:(UIView *)web];
+    [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/"]]];
+
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(12, ch - 40, (cw - 36) / 2.0, 32),
+                                    @"读取登录状态", self, @selector(qqReadCookie))];
+    [card addSubview:ACMusicCtrlBtn(CGRectMake(cw / 2.0 + 6, ch - 40, (cw - 36) / 2.0, 32),
+                                    @"关闭", self, @selector(closeQQPanel))];
+
+    [self setHUD:@"在里面登 QQ，登完点「读取登录状态」"];
+}
+
+- (void)closeQQPanel
+{
+    if (gQQPanel) {
+        [(UIView *)gQQPanel removeFromSuperview];
+        gQQPanel = nil;
+    }
+    [self refreshQQBtn];
+}
+
+- (void)refreshQQBtn
+{
+    if (!gQQLoginBtn) return;
+    [gQQLoginBtn setTitle:(ACQQLogged() ? @"QQ已登录" : @"QQ登录") forState:UIControlStateNormal];
+}
+
+- (void)qqReadCookie
+{
+    Class dsC = NSClassFromString(@"WKWebsiteDataStore");
+    id store = nil, cs = nil;
+    __weak ACManager *ws = self;
+
+    if (!dsC) {
+        [self setHUD:@"读不到，先点关闭再重新进"];
+        return;
+    }
+    store = ((id (*)(id, SEL))objc_msgSend)(dsC, sel_registerName("defaultDataStore"));
+    cs = store ? ((id (*)(id, SEL))objc_msgSend)(store, sel_registerName("httpCookieStore")) : nil;
+    if (!cs) {
+        [self setHUD:@"读不到登录信息"];
+        return;
+    }
+
+    {
+        void (^cb)(NSArray *) = ^(NSArray *arr) {
+            NSString *uin = nil, *key = nil;
+
+            for (id o in arr) {
+                NSHTTPCookie *c;
+
+                if (![o isKindOfClass:[NSHTTPCookie class]]) continue;
+                c = (NSHTTPCookie *)o;
+
+                if (!uin.length &&
+                    ([c.name isEqualToString:@"uin"] || [c.name isEqualToString:@"p_uin"] ||
+                     [c.name isEqualToString:@"qqmusic_uin"])) {
+                    uin = c.value;
+                }
+                if ([c.name isEqualToString:@"qm_keyst"] || [c.name isEqualToString:@"qqmusic_key"]) {
+                    key = c.value;
+                }
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (uin.length && key.length) {
+                    [[NSUserDefaults standardUserDefaults] setObject:uin forKey:@"AC_qq_uin"];
+                    [[NSUserDefaults standardUserDefaults] setObject:key forKey:@"AC_qq_key"];
+                    [[NSUserDefaults standardUserDefaults] synchronize];
+
+                    [ws refreshQQBtn];
+                    [ws closeQQPanel];
+                    [ws setHUD:@"QQ 已登录，搜索会走 QQ 曲库"];
+                } else {
+                    [ws setHUD:@"还没登好，页面里登完再点一次"];
+                }
+            });
+        };
+
+        ((void (*)(id, SEL, id))objc_msgSend)(cs, sel_registerName("getAllCookies:"), cb);
+    }
+}
+
+- (void)qqSearch:(NSString *)kw
+{
+    NSMutableCharacterSet *allow = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+    NSString *enc, *url;
+
+    [allow removeCharactersInString:@"&=?+#%"];
+    enc = [kw stringByAddingPercentEncodingWithAllowedCharacters:allow];
+    url = [NSString stringWithFormat:
+           @"https://c.y.qq.com/soso/fcgi-bin/client_search_cp?ct=24&qqmusic_ver=1298&new_json=1"
+           @"&remoteplace=txt.yqq.song&searchid=0&t=0&aggr=1&cr=1&catZhida=1&lossless=0"
+           @"&flag_qc=0&p=1&n=30&w=%@&format=json", enc ?: @""];
+
+    [self updateMusicNow:[NSString stringWithFormat:@"QQ音乐正在搜「%@」…", kw]];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(url, nil)
+                                    completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSDictionary *data = [j[@"data"] isKindOfClass:[NSDictionary class]] ? j[@"data"] : nil;
+        NSDictionary *song = [data[@"song"] isKindOfClass:[NSDictionary class]] ? data[@"song"] : nil;
+        NSArray *list = [song[@"list"] isKindOfClass:[NSArray class]] ? song[@"list"] : nil;
+        NSMutableArray *out = [NSMutableArray array];
+
+        for (NSDictionary *s in list) {
+            NSString *mid = nil, *nm = nil;
+            NSMutableArray *names = [NSMutableArray array];
+
+            if (![s isKindOfClass:[NSDictionary class]]) continue;
+
+            mid = [s[@"mid"] isKindOfClass:[NSString class]] ? s[@"mid"] : nil;
+            if (!mid.length) {
+                mid = [s[@"songmid"] isKindOfClass:[NSString class]] ? s[@"songmid"] : nil;
+            }
+            nm = [s[@"name"] isKindOfClass:[NSString class]] ? s[@"name"] : nil;
+
+            if ([s[@"singer"] isKindOfClass:[NSArray class]]) {
+                for (NSDictionary *a in s[@"singer"]) {
+                    if ([a isKindOfClass:[NSDictionary class]] &&
+                        [a[@"name"] isKindOfClass:[NSString class]]) {
+                        [names addObject:a[@"name"]];
+                    }
+                }
+            }
+            if (!mid.length || !nm.length) continue;
+
+            [out addObject:@{@"id": mid, @"name": nm,
+                             @"artist": names.count ? [names componentsJoinedByString:@"/"] : @"未知歌手",
+                             @"vip": @NO, @"src": @"qq"}];
+            if (out.count >= 30) break;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!out.count) {
+                [self updateMusicNow:@"QQ 那边没搜到，换个关键词"];
+                return;
+            }
+
+            gMusicTracks = out;
+            gMusicIndex = -1;
+            gMusicMiss = 0;
+            gMusicListName = [NSString stringWithFormat:@"QQ音乐：%@ · %ld 首", kw, (long)out.count];
+            [self reloadMusicRows];
+            [self updateMusicNow:ACMusicNowText()];
+        });
+    }] resume];
+}
+
+/* 取 QQ 的播放直链：vkey 接口，会员歌在本机已登录的情况下才会返回 purl */
+- (void)qqFetchURLFor:(NSString *)mid at:(NSInteger)i
+{
+    NSString *uin = ACQQNumUin();
+    NSString *body;
+    NSMutableURLRequest *req;
+
+    if (!mid.length) {
+        [self musicSkip:i why:nil];
+        return;
+    }
+
+    body = [NSString stringWithFormat:
+            @"{\"req_0\":{\"module\":\"vkey.GetVkeyServer\",\"method\":\"CgiGetVkey\","
+            @"\"param\":{\"guid\":\"888888888\",\"songmid\":[\"%@\"],\"songtype\":[0],"
+            @"\"uin\":\"%@\",\"loginflag\":1,\"platform\":\"20\"}},"
+            @"\"comm\":{\"uin\":%@,\"format\":\"json\",\"ct\":24,\"cv\":0}}",
+            mid, uin, uin];
+    req = ACQQReq(@"https://u.y.qq.com/cgi-bin/musicu.fcg", body);
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req
+                                    completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSDictionary *r0 = [j[@"req_0"] isKindOfClass:[NSDictionary class]] ? j[@"req_0"] : nil;
+        NSDictionary *data = [r0[@"data"] isKindOfClass:[NSDictionary class]] ? r0[@"data"] : nil;
+        NSArray *mi = [data[@"midurlinfo"] isKindOfClass:[NSArray class]] ? data[@"midurlinfo"] : nil;
+        NSDictionary *one = mi.count ? mi[0] : nil;
+        NSString *purl = [one[@"purl"] isKindOfClass:[NSString class]] ? one[@"purl"] : nil;
+        NSArray *sip = [data[@"sip"] isKindOfClass:[NSArray class]] ? data[@"sip"] : nil;
+        NSString *base = sip.count ? sip[0] : @"https://ws.stream.qqmusic.qq.com/";
+        NSString *u;
+        NSMutableURLRequest *dr;
+
+        if (!purl.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self musicSkip:i why:@"QQ 这首要会员或没版权"];
+            });
+            return;
+        }
+
+        u = [purl hasPrefix:@"http"] ? purl : [base stringByAppendingString:purl];
+        if ([u hasPrefix:@"http://"]) {
+            u = [@"https://" stringByAppendingString:[u substringFromIndex:7]];
+        }
+
+        dr = ACMusicReq(u, nil);
+        [[[NSURLSession sharedSession] dataTaskWithRequest:dr
+                                        completionHandler:^(NSData *ad, NSURLResponse *ar, NSError *ae) {
+            if (!ad.length) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [self musicSkip:i why:nil]; });
+                return;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ [self musicStartData:ad at:i]; });
+        }] resume];
+    }] resume];
 }
 
 - (void)onMusicLongPress:(UILongPressGestureRecognizer *)g
@@ -7351,6 +7714,24 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     [card addSubview:b];
 
     [self sheetCloseBtn:card];   /* 标题栏右上角也给一个 ✕，不只靠底部那个「关闭」 */
+
+    /* 左上角：QQ 音乐登录。登了之后搜歌走 QQ 曲库，你会员的歌就能整首放 */
+    {
+        UIButton *qb = [UIButton buttonWithType:UIButtonTypeCustom];
+
+        qb.frame = CGRectMake(12, 11, 64, 26);
+        qb.backgroundColor = [UIColor colorWithRed:0.11 green:0.62 blue:0.98 alpha:0.22];
+        qb.layer.cornerRadius = 13;
+        qb.layer.borderWidth = 1.0;
+        qb.layer.borderColor = [UIColor colorWithRed:0.35 green:0.75 blue:1.0 alpha:0.55].CGColor;
+        qb.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        [qb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [qb addTarget:self action:@selector(onQQLogin) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:qb];
+
+        gQQLoginBtn = qb;
+        [self refreshQQBtn];
+    }
 
     [self reloadMusicRows];
 
@@ -7478,6 +7859,12 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
 - (void)musicSearch:(NSString *)kw
 {
+    /* 登了 QQ 就先问 QQ，那才是能放整首的曲库 */
+    if (ACQQLogged()) {
+        [self qqSearch:kw];
+        return;
+    }
+
     NSMutableCharacterSet *allow = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
     NSString *enc, *url;
 
@@ -7545,6 +7932,12 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
     if (i < 0 || i >= (NSInteger)gMusicTracks.count) return;
 
     t = gMusicTracks[i];
+
+    if ([t[@"src"] isEqualToString:@"qq"]) {
+        [self qqFetchURLFor:t[@"id"] at:i];
+        return;
+    }
+
     body = [NSString stringWithFormat:@"ids=[%@]&level=standard&encodeType=mp3", t[@"id"]];
     req = ACMusicReq(@"https://music.163.com/api/song/enhance/player/url/v1?encodeType=mp3", body);
 
@@ -7840,6 +8233,10 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.2.2", @"d": @"2026-12-12",
+          @"log": @"音乐窗左上角新增「QQ登录」：网页版登录后自动读取 cookie\n"
+                  @"登录后搜歌走 QQ 曲库，你自己会员能放的歌可以整首播\n"
+                  @"音乐图标换成青色→绿色渐变音符 + 外发光"},
         @{@"v": @"1.2.1", @"d": @"2026-12-12",
           @"log": @"插件功能顺序：音量快捷键 → 长按隐藏悬浮球 → 拦截浏览器跳转\n"
                   @"关掉音乐窗不再暂停，音乐接着放；长按音乐键才是彻底停止\n"
