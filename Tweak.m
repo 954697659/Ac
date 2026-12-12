@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.3";
+static NSString * const kACVersion     = @"1.9.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1758,6 +1758,8 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)onLyrics;
 - (void)lyricTick;
 - (void)lyricsShowWithLines:(NSArray *)lines;
+- (void)lyricStyle:(BOOL)on;
+- (void)lyricOff;
 - (void)onMusicLongPress:(UILongPressGestureRecognizer *)g;
 - (void)onQQLogin;
 - (void)closeQQPanel;
@@ -7017,6 +7019,8 @@ static NSArray *gLyricLines = nil;
 static __weak UIScrollView *gLyricScroll = nil;
 static NSTimer *gLyricTimer = nil;
 static NSInteger gLyricHi = -1;
+static __weak UIButton *gLyricBtn = nil;
+static BOOL gLyricOn = NO;
 
 static Class ACMusicPlayerClass(void)
 {
@@ -10720,6 +10724,7 @@ static UIImage *ACNELogoImage(void)
         lb.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
         [lb addTarget:self action:@selector(onLyrics) forControlEvents:UIControlEventTouchUpInside];
         [card addSubview:lb];
+        gLyricBtn = lb;
 
         pb = [[UIView alloc] initWithFrame:CGRectMake(12, 258, cw, 4)];
         pb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
@@ -10731,6 +10736,12 @@ static UIImage *ACNELogoImage(void)
         pf.backgroundColor = mtint;
         [pb addSubview:pf];
         gMusicProgFill = pf;
+
+        gLyricOn = NO;
+        gLyricHi = -1;
+        gLyricLines = nil;
+        [gLyricTimer invalidate];
+        gLyricTimer = nil;
 
         [gMusicProgTimer invalidate];
         gMusicProgTimer = [NSTimer scheduledTimerWithTimeInterval:0.4
@@ -11132,6 +11143,14 @@ static UIImage *ACNELogoImage(void)
     }
 
     gMusicIndex = i;
+    if (gLyricOn) {
+        gLyricOn = NO;
+        gLyricHi = -1;
+        gLyricLines = nil;
+        [gLyricTimer invalidate];
+        gLyricTimer = nil;
+        [self lyricStyle:NO];
+    }
     [self reloadMusicRows];
     [self updateMusicNow:@"加载中…"];
     [self musicFetchURLFor:i];
@@ -11411,6 +11430,11 @@ static UIImage *ACNELogoImage(void)
     NSString *sid;
     BOOL ne = (gMusicSrc == 1);
 
+    if (gLyricOn) {
+        [self lyricOff];
+        return;
+    }
+
     if (gMusicIndex < 0 || gMusicIndex >= (NSInteger)gMusicTracks.count) {
         [self updateMusicNow:@"先播一首歌再看歌词"];
         return;
@@ -11458,48 +11482,81 @@ static UIImage *ACNELogoImage(void)
     }
 }
 
+- (void)lyricStyle:(BOOL)on
+{
+    UIColor *mtint = (gMusicSrc == 1)
+        ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0]
+        : ACQQGreen();
+    UIButton *b = gLyricBtn;
+
+    if (!b) return;
+
+    if (on) {
+        b.backgroundColor = [mtint colorWithAlphaComponent:0.55];
+        b.layer.borderColor = [mtint colorWithAlphaComponent:0.95].CGColor;
+        b.layer.shadowColor = mtint.CGColor;
+        b.layer.shadowOpacity = 0.9;
+        b.layer.shadowRadius = 8;
+        b.layer.shadowOffset = CGSizeZero;
+        [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    } else {
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        b.layer.shadowOpacity = 0.0;
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+    }
+}
+
+- (void)lyricOff
+{
+    gLyricOn = NO;
+    gLyricHi = -1;
+    gLyricLines = nil;
+
+    [gLyricTimer invalidate];
+    gLyricTimer = nil;
+
+    [self lyricStyle:NO];
+    if (gMusicScroll) gMusicScroll.contentOffset = CGPointZero;
+    [self reloadMusicRows];
+}
+
 - (void)lyricsShowWithLines:(NSArray *)lines
 {
-    UIView *card;
-    UIScrollView *sv;
-    CGFloat w, cw, y;
+    UIScrollView *sv = gMusicScroll;
+    CGFloat cw, y;
     NSInteger i, n;
 
-    if (!lines.count) return;
+    if (!sv || !lines.count) return;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self subSheetCard:@"歌词" height:316];
-    cw = w - 24;
+    for (UIView *v in [sv.subviews copy]) [v removeFromSuperview];
 
-    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 54, cw, 250)];
-    sv.showsVerticalScrollIndicator = YES;
-    sv.alwaysBounceVertical = YES;
-    [card addSubview:sv];
-    gLyricScroll = sv;
+    cw = sv.bounds.size.width;
     gLyricLines = lines;
     gLyricHi = -1;
+    gLyricOn = YES;
+    [self lyricStyle:YES];
 
     n = (NSInteger)lines.count;
-    y = 8.0;
+    y = 6.0;
     for (i = 0; i < n; i++) {
-        UILabel *l = [self label:lines[i][@"s"] size:12.5
+        UILabel *l = [self label:lines[i][@"s"] size:11.5
                            color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
         CGSize sz;
 
         l.numberOfLines = 0;
         l.textAlignment = NSTextAlignmentCenter;
         l.tag = 500 + i;
-        sz = [l sizeThatFits:CGSizeMake(cw - 8, 999.0)];
-        l.frame = CGRectMake(4, y, cw - 8, MAX(sz.height, 16.0) + 10.0);
+        sz = [l sizeThatFits:CGSizeMake(cw - 15, 999.0)];
+        l.frame = CGRectMake(6, y, cw - 12, MAX(sz.height, 15.0) + 8.0);
         [sv addSubview:l];
         y += l.frame.size.height;
     }
     sv.contentSize = CGSizeMake(cw, y + 8.0);
-
-    [self sheetCloseBtn:card];
+    sv.contentOffset = CGPointZero;
 
     [gLyricTimer invalidate];
-    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.35
+    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.3
                                                    target:self
                                                  selector:@selector(lyricTick)
                                                  userInfo:nil
@@ -11514,7 +11571,7 @@ static UIImage *ACNELogoImage(void)
     NSInteger i, n, idx = -1;
     UILabel *hit = nil;
 
-    if (!sv) {
+    if (!sv || !gLyricOn) {
         [gLyricTimer invalidate];
         gLyricTimer = nil;
         return;
@@ -11613,6 +11670,9 @@ static UIImage *ACNELogoImage(void)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.4", @"d": @"2026-12-12",
+          @"log": @"歌词按钮改成开关：点亮=歌词开，再点一下熄灭回歌单\n"
+                  @"歌词直接显示在列表框里，按时间自动高亮并滚动"},
         @{@"v": @"1.9.3", @"d": @"2026-12-12",
           @"log": @"音乐窗改版：歌名/歌手挪到列表下方，左对齐\n"
                   @"下面加播放进度条，右上角加了「歌词」按钮（按时间自动高亮跟滚动）"},
