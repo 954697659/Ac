@@ -220,7 +220,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.6";
+static NSString * const kACVersion     = @"1.3.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -757,6 +757,160 @@ static NSString *ACDurText(double d)
 
 #pragma mark - 点击注入（免越狱可行通道）
 
+static SEL ACSelOf(NSString *s)
+{
+    return NSSelectorFromString(s);
+}
+
+static BOOL ACResp(id o, SEL s)
+{
+    return (o != nil && [o respondsToSelector:s]);
+}
+
+static void ACTouchSetWindow(UITouch *t, UIWindow *w)
+{
+    SEL s;
+
+    if (!t || !w) return;
+    s = ACSelOf(@"_setWindow:");
+    if (ACResp(t, s)) @try { ((void (*)(id, SEL, id))objc_msgSend)(t, s, w); } @catch (NSException *e) { }
+    ACSetKey(t, @"window", w);
+}
+
+static void ACTouchSetView(UITouch *t, UIView *v)
+{
+    SEL s;
+
+    if (!t || !v) return;
+    s = ACSelOf(@"_setView:");
+    if (ACResp(t, s)) @try { ((void (*)(id, SEL, id))objc_msgSend)(t, s, v); } @catch (NSException *e) { }
+    s = ACSelOf(@"_setIsFirstTouchForView:");
+    if (ACResp(t, s)) @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(t, s, YES); } @catch (NSException *e) { }
+    ACSetKey(t, @"view", v);
+}
+
+static void ACTouchSetPoint(UITouch *t, CGPoint p)
+{
+    SEL s;
+    NSValue *loc = [NSValue valueWithCGPoint:p];
+
+    if (!t) return;
+    s = ACSelOf(@"_setLocationInWindow:resetPrevious:");
+    if (ACResp(t, s)) @try { ((void (*)(id, SEL, CGPoint, BOOL))objc_msgSend)(t, s, p, YES); } @catch (NSException *e) { }
+    ACSetKey(t, @"locationInWindow", loc);
+    ACSetKey(t, @"previousLocationInWindow", loc);
+}
+
+static void ACTouchSetPhase(UITouch *t, UITouchPhase ph)
+{
+    SEL s;
+
+    if (!t) return;
+    s = ACSelOf(@"_setPhase:");
+    if (ACResp(t, s)) @try { ((void (*)(id, SEL, long long))objc_msgSend)(t, s, (long long)ph); } @catch (NSException *e) { }
+    ACSetKey(t, @"phase", @(ph));
+    ACSetKey(t, @"tapCount", @(1));
+    ACSetKey(t, @"timestamp", @([NSProcessInfo processInfo].systemUptime));
+}
+
+static UIEvent *ACTouchEventNew(void)
+{
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL s = ACSelOf(@"_touchesEvent");
+    UIEvent *ev = nil;
+
+    if (app && [app respondsToSelector:s]) {
+        @try { ev = ((id (*)(id, SEL))objc_msgSend)(app, s); } @catch (NSException *e) { ev = nil; }
+    }
+    if (![ev isKindOfClass:[UIEvent class]]) ev = [[UIEvent alloc] init];
+    return ev;
+}
+
+static void ACTouchEventAdd(UIEvent *ev, UITouch *t)
+{
+    SEL s = ACSelOf(@"_addTouch:forDelayedDelivery:");
+    NSSet *set = [NSSet setWithObject:t];
+
+    if (!ev || !t) return;
+    if ([ev respondsToSelector:s]) {
+        @try { ((void (*)(id, SEL, id, BOOL))objc_msgSend)(ev, s, t, NO); } @catch (NSException *e) { }
+    }
+    ACSetKey(ev, @"touches", set);
+    ACSetKey(ev, @"_touches", set);
+}
+
+/* 把合成触摸真正送进窗口的触摸/手势管线；失败再逐级降级 */
+static void ACTouchDeliver(UIEvent *ev, UIWindow *win, UIView *hit, NSSet *set, BOOL began)
+{
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL sSend = ACSelOf(@"_sendTouchesForEvent:");
+
+    if (ev && win) ACSetKey(ev, @"hitTestWindow", win);
+
+    if (win && ev && [win respondsToSelector:sSend]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(win, sSend, ev);
+            return;
+        } @catch (NSException *e) { }
+    }
+    if (win && ev) {
+        @try { [win sendEvent:ev]; return; } @catch (NSException *e) { }
+    }
+    if (app && ev) {
+        @try { [app sendEvent:ev]; return; } @catch (NSException *e) { }
+    }
+    if (hit) {
+        @try {
+            if (began) [hit touchesBegan:set withEvent:ev];
+            else [hit touchesEnded:set withEvent:ev];
+        } @catch (NSException *e) { }
+    }
+}
+
+/* 系统级合成点击：走窗口触摸管线，手势识别器也能收到 */
+static void ACSysTap(UIWindow *win, UIView *hit, CGPoint p, int hold, BOOL directToo, void (^done)(void))
+{
+    UITouch *t;
+    UIEvent *ev;
+    NSSet *set;
+
+    if (!done) done = ^{};
+    if (!win || !hit) { done(); return; }
+
+    if (hold < 20) hold = 20;
+    if (hold > 600) hold = 600;
+
+    t = [[UITouch alloc] init];
+    ev = ACTouchEventNew();
+    ACTouchSetWindow(t, win);
+    ACTouchSetView(t, hit);
+    ACTouchSetPoint(t, p);
+    ACTouchSetPhase(t, UITouchPhaseBegan);
+    ACTouchEventAdd(ev, t);
+    set = [NSSet setWithObject:t];
+
+    ACTouchDeliver(ev, win, hit, set, YES);
+
+    if (directToo) {
+        @try { [hit touchesBegan:set withEvent:ev]; } @catch (NSException *e) { }
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)hold * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+        ACTouchSetPhase(t, UITouchPhaseEnded);
+        ACTouchEventAdd(ev, t);
+        ACTouchDeliver(ev, win, hit, set, NO);
+
+        if (directToo) {
+            @try { [hit touchesEnded:set withEvent:ev]; } @catch (NSException *e) { }
+            if (hit.superview) {
+                @try { [hit.superview touchesEnded:set withEvent:ev]; } @catch (NSException *e) { }
+            }
+        }
+        done();
+    });
+}
+
 static void ACInjectTouchDownUp(UIWindow *win, UIView *hit, CGPoint p, int hold, void (^done)(void))
 {
     UITouch *t;
@@ -1028,7 +1182,7 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
         }
     }
 
-    if (ctrl) {
+    if (ctrl && ctrl.allTargets.count > 0) {
         @try { [ctrl sendActionsForControlEvents:UIControlEventTouchDown]; } @catch (NSException *e) { }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)hold * NSEC_PER_MSEC),
                        dispatch_get_main_queue(), ^{
@@ -1038,15 +1192,7 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
         return;
     }
 
-    if (ACHasGesture(hit)) {
-        ACSendTapEventsAsync(win, hit, p, ^(BOOL ok) {
-            if (ok) done();
-            else ACInjectTouchDownUp(win, hit, p, hold, done);
-        });
-        return;
-    }
-
-    ACInjectTouchDownUp(win, hit, p, hold, done);
+    ACSysTap(win, hit, p, hold, !ACHasGesture(hit), done);
 }
 
 static void ACInjectTapWait(CGPoint p, int holdMs)
@@ -12238,8 +12384,8 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     la = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, cw / 2.0 - 3.0, 22.0)];
     la.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
     la.font = [UIFont boldSystemFontOfSize:13.0];
-    la.textAlignment = NSTextAlignmentRight;
-    la.lineBreakMode = NSLineBreakByTruncatingHead;
+    la.textAlignment = NSTextAlignmentLeft;
+    la.lineBreakMode = NSLineBreakByTruncatingTail;
     la.numberOfLines = 1;
     la.backgroundColor = [UIColor clearColor];
     la.userInteractionEnabled = NO;
@@ -12310,7 +12456,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     UIView *box = gLyricBar;
     UILabel *la = gLyricA, *lb = gLyricB, *fa2 = gLyricA2, *fb2 = gLyricB2;
     CALayer *mkA = gLyricMaskA, *mkB = gLyricMaskB;
-    CGFloat cw, h, y, lw;
+    CGFloat cw, h, y, gap, maxSide, wa, wb, x;
     BOOL needText = NO;
     NSAttributedString *ta, *ta2, *tb, *tb2;
     NSString *sa, *sb;
@@ -12365,14 +12511,11 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
     cw = box.bounds.size.width;
-    lw = cw / 2.0 - 3.0;
+    gap = 26.0;
+    maxSide = (cw - gap) / 2.0;
+    if (maxSide < 24.0) maxSide = 24.0;
     ft = [UIFont boldSystemFontOfSize:13.0];
     tint = ACLyricTint();
-
-    la.frame = CGRectMake(0, y, lw, 20.0);
-    fa2.frame = la.frame;
-    lb.frame = CGRectMake(cw / 2.0 + 3.0, y, lw, 20.0);
-    fb2.frame = lb.frame;
 
     la.layer.shadowColor = tint.CGColor;
     lb.layer.shadowColor = tint.CGColor;
@@ -12382,16 +12525,16 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     tb = nil;
     tb2 = nil;
 
-    if (pair != gLyricPair || fabs(lw - gLyricLW) > 0.5) {
+    if (pair != gLyricPair || fabs(cw - gLyricLW) > 0.5) {
         sa = ((pair < n) ? gLyricLines[pair][@"s"] : @"");
         sb = ((pair + 1 < n) ? gLyricLines[pair + 1][@"s"] : @"");
 
         ta = ACKaraokeText(sa, ft, [UIColor whiteColor], [UIColor whiteColor],
-                           NSTextAlignmentRight, NSLineBreakByTruncatingHead, -1.4, tint, 1.0);
+                           NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -1.4, tint, 1.0);
         tb = ACKaraokeText(sb, ft, [UIColor whiteColor], [UIColor whiteColor],
                            NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -1.4, tint, 1.0);
         ta2 = ACKaraokeText(sa, ft, tint, tint,
-                            NSTextAlignmentRight, NSLineBreakByTruncatingHead, -1.4, tint, 1.0);
+                            NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -1.4, tint, 1.0);
         tb2 = ACKaraokeText(sb, ft, tint, tint,
                             NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -1.4, tint, 1.0);
 
@@ -12404,18 +12547,29 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     }
 
     if (needText) {
-        gLyricLW = lw;
-        gLyricAw = ACLyricTextW(ta, lw);
-        gLyricBw = ACLyricTextW(tb, lw);
+        gLyricLW = cw;
+        gLyricAw = ACLyricTextW(ta, maxSide);
+        gLyricBw = ACLyricTextW(tb, maxSide);
     }
+
+    wa = gLyricAw;
+    wb = gLyricBw;
+
+    x = (cw - (wa + wb + gap)) / 2.0;
+    if (x < 0.0) x = 0.0;
+
+    la.frame = CGRectMake(x, y, wa + 1.5, 20.0);
+    fa2.frame = la.frame;
+    lb.frame = CGRectMake(x + wa + 1.5 + gap, y, wb + 1.5, 20.0);
+    fb2.frame = lb.frame;
 
     pa = ACLyricProg(gLyricLines, pair, cur);
     pb = ACLyricProg(gLyricLines, pair + 1, cur);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    mkA.frame = CGRectMake(lw - gLyricAw, 0.0, gLyricAw * pa, 20.0);
-    mkB.frame = CGRectMake(0.0, 0.0, gLyricBw * pb, 20.0);
+    mkA.frame = CGRectMake(0.0, 0.0, wa * pa, 20.0);
+    mkB.frame = CGRectMake(0.0, 0.0, wb * pb, 20.0);
     [CATransaction commit];
 
     if (pair != gLyricPair) {
