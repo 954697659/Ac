@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.5.3";
+static NSString * const kACVersion     = @"1.5.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1652,6 +1652,9 @@ static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录�
 static UIView *gQQFavPanel = nil;   /* 读「我喜欢」的网页窗 */
 static id gQQFavWeb = nil;
 static BOOL gQQFavReading = NO;   /* 正在抄列表，别重入 */
+static NSMutableArray *gQQFavAccum = nil;   /* 翻页累积下来的歌 */
+static NSInteger gQQFavPage = 0;
+static BOOL gQQFavScrolled = NO;
 static id gQQHiddenWV = nil;
 static BOOL gQQFavWebTried = NO;
 static NSInteger gQQCookieCount = 0;
@@ -1879,6 +1882,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin;
 - (NSMutableArray *)qqFavRowsFromLinks:(NSString *)body uin:(NSString *)uin;
+- (void)qqFavNextPage:(NSInteger)page uin:(NSString *)uin;
+- (void)qqFavFinish;
 - (NSString *)qqFavScriptSource;
 - (void)qqFavDiagSheet;
 - (void)onQQCollect;
@@ -8788,8 +8793,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 /* 在隐藏的 WKWebView 里跑 JS 请求：登录 cookie 是现成的，跟网页版一条路 */
 - (void)qqWebEval:(NSString *)js done:(void (^)(id r))done
 {
-    id wv = gQQHiddenWV;
+    id wv = gQQFavWeb;
 
+    if (!wv) wv = gQQHiddenWV;
     if (!wv || !js.length) {
         if (done) done(nil);
         return;
@@ -8842,6 +8848,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     [self.window.rootViewController.view addSubview:mask];
     gQQFavPanel = mask;
     gQQFavReading = NO;
+    gQQFavAccum = nil;
+    gQQFavPage = 0;
+    gQQFavScrolled = NO;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
@@ -9013,8 +9022,20 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                 NSMutableArray *rows = [self qqFavRowsFromLinks:[txt substringFromIndex:4] uin:uin];
 
                 if (rows.count) {
-                    [self qqFavApplyRows:rows];
-                    [self qqFavPanelClose];
+                    if (!gQQFavAccum) gQQFavAccum = [NSMutableArray array];
+                    {
+                        NSMutableSet *have = [NSMutableSet set];
+                        NSDictionary *old1;
+
+                        for (old1 in gQQFavAccum) [have addObject:old1[@"id"]];
+                        for (old1 in rows) {
+                            if ([have containsObject:old1[@"id"]]) continue;
+                            [have addObject:old1[@"id"]];
+                            [gQQFavAccum addObject:old1];
+                        }
+                    }
+
+                    [self qqFavNextPage:gQQFavPage + 1 uin:uin];
                     return;
                 }
             } else if ([txt hasPrefix:@"TXT:"]) {
@@ -9030,6 +9051,65 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                            dispatch_get_main_queue(), ^{ [self qqFavTitlePoll:step + 1 uin:uin]; });
         });
     }];
+}
+
+/* 点「下一页」再抄一遍；没有下一页就把累积的交出去 */
+- (void)qqFavNextPage:(NSInteger)page uin:(NSString *)uin
+{
+    NSString *js =
+        @"(function(){"
+        @"var n=document.querySelector('.js_page_next,.pager_next,.nextPage,.mod_page_nav .next,"
+        @"a[title=\"下一页\"],.page_next');"
+        @"if(!n){return '0';}"
+        @"try{n.click();return '1';}catch(e){return '0';}"
+        @"})()";
+
+    if (page > 6) {
+        [self qqFavFinish];
+        return;
+    }
+
+    [self qqWebEval:js done:^(id r) {
+        NSString *v = [r isKindOfClass:[NSString class]] ? r : @"";
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gQQFavPanel) return;
+
+            if (![v isEqualToString:@"1"]) {
+                /* 没有下一页：可能只是懒加载，滚到底再看一次 */
+                if (!gQQFavScrolled) {
+                    gQQFavScrolled = YES;
+                    [self qqWebEval:@"(function(){window.scrollTo(0,document.body.scrollHeight);return '1';})()"
+                               done:^(id x) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)),
+                                           dispatch_get_main_queue(), ^{
+                                [self qqFavTitlePoll:0 uin:uin];
+                            });
+                        });
+                    }];
+                    return;
+                }
+                [self qqFavFinish];
+                return;
+            }
+            gQQFavPage = page;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self qqFavTitlePoll:0 uin:uin];
+            });
+        });
+    }];
+}
+
+- (void)qqFavFinish
+{
+    if (gQQFavAccum.count) {
+        [self qqFavApplyRows:[gQQFavAccum copy]];
+        [self qqFavPanelClose];
+        return;
+    }
+    [self qqFavGiveUp];
 }
 
 /* 链接串 → 行：歌名从链接文字来，mid 从 href 里抠，歌手从整行文字里猜 */
@@ -10098,6 +10178,12 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.5.5", @"d": @"2026-12-12",
+          @"log": @"补一个保底：没有「下一页」按钮时，先滚到页面底部等 1.4 秒再读一次，防止列表是懒加载的"},
+        @{@"v": @"1.5.4", @"d": @"2026-12-12",
+          @"log": @"找到「22 次都没读到链接」的真因：发脚本时用的是那个已经不存在的后台网页，等于一直在对空对象说话\n"
+                  @"现在脚本发给当前显示的这个网页，应该能读到内容了\n"
+                  @"同时补上翻页：抄完一页自动点下一页，最多 6 页，最后一次性交出去"},
         @{@"v": @"1.5.3", @"d": @"2026-12-12",
           @"log": @"注入脚本那次没起作用（标题被页面自己改回去了），改成直接读页面的链接元素\n"
                   @"读不到链接就把页面正文前 600 字带回诊断卡，能看清页面到底是哪种结构\n"
