@@ -137,7 +137,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.2";
+static NSString * const kACVersion     = @"1.8.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1530,6 +1530,7 @@ static NSInteger gQQFavPage = 0;
 static BOOL gQQFavScrolled = NO;
 static BOOL gQQFavApiSent = NO;
 static NSInteger gQQVip = -1;
+static NSInteger gNEVip = -1;
 static NSTimeInterval gQQVipAt = 0;
 static UILabel *gQQVipPill = nil;
 static NSString *gQQVipName = nil;
@@ -1733,6 +1734,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)neReadCookie;
 - (void)closeNEPanel;
 - (void)neFetchAccount:(BOOL)openFav;
+- (void)neFetchVip;
 - (void)neLoadFav;
 - (void)neLoadPlaylists;
 - (void)neLoadDiss:(NSString *)pid title:(NSString *)title;
@@ -1759,6 +1761,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)onQQAvatarTap;
 - (void)closeQQDrawerTap:(UITapGestureRecognizer *)g;
 - (void)onQQFav;
+- (void)onQQGuessLikeRow;
 - (void)qqLoadFav;
 - (void)qqFavAltWithUin:(NSString *)uin;
 - (void)qqFavStage:(NSInteger)stage uin:(NSString *)uin;
@@ -7418,7 +7421,9 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
         head.backgroundColor = ((gMusicSrc == 1)
             ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:0.26]
-            : [ACQQGreen() colorWithAlphaComponent:0.26]);
+            : ((gMusicSrc == 2)
+               ? [UIColor colorWithRed:0.13 green:0.55 blue:0.95 alpha:0.26]
+               : [ACQQGreen() colorWithAlphaComponent:0.26]));
         head.userInteractionEnabled = NO;
         head.layer.cornerRadius = 22;
         head.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
@@ -7483,6 +7488,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         }
 
         if (ACQQLogged() && gMusicSrc != 1 && !nick.length) [self qqFetchNick];
+        if (gMusicSrc == 1 && ACNELogged() && gNEVip < 0) [self neFetchVip];
         if (ACQQLogged() && (gQQVip < 0 ||
             [[NSDate date] timeIntervalSince1970] - gQQVipAt > 600)) [self qqFetchVip];
 
@@ -7530,12 +7536,13 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [panel addSubview:line];
     }
 
-    items = @[@[@"我喜欢", @"heart.fill", @"onQQFav", @[@1.0, @0.36, @0.48]],
+    items = @[@[@"猜你喜欢", @"sparkles", @"onQQGuessLikeRow", @[@0.62, @0.50, @1.0]],
+              @[@"我喜欢", @"heart.fill", @"onQQFav", @[@1.0, @0.36, @0.48]],
               @[@"歌单", @"music.note.list", @"onQQPlaylistSquare", @[@1.0, @0.70, @0.26]],
               @[@"历史播放", @"clock.fill", @"onQQHistory", @[@0.31, @0.66, @1.0]],
               @[@"退出登录", @"rectangle.portrait.and.arrow.right", @"onQQLogout", @[@1.0, @0.43, @0.43]]];
 
-    y = 110;
+    y = 104;
     for (NSArray *it in items) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
         NSArray *rgb = it[3];
@@ -7544,7 +7551,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
                                          blue:[rgb[2] floatValue] alpha:1.0];
         UIImage *im = nil;
 
-        b.frame = CGRectMake(10, y, dw - 20, 44);
+        b.frame = CGRectMake(10, y, dw - 20, 42);
         b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
         b.layer.cornerRadius = 12;
         b.layer.borderWidth = 1.0;
@@ -7574,12 +7581,12 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
                 cv = [[UIImageView alloc] initWithImage:ch];
                 cv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.22];
                 cv.contentMode = UIViewContentModeScaleAspectFit;
-                cv.frame = CGRectMake(dw - 28, y + 15, 9, 14);
+                cv.frame = CGRectMake(dw - 28, y + 14, 9, 14);
                 [panel addSubview:cv];
             }
         }
 
-        y += 52;
+        y += 48;
     }
 
     {
@@ -7597,6 +7604,12 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         panel.frame = f;
         scrim.alpha = 1.0;
     }];
+}
+
+- (void)onQQGuessLikeRow
+{
+    [self closeQQDrawer];
+    [self onGuessLike];
 }
 
 - (void)onQQFav
@@ -9459,22 +9472,40 @@ static NSInteger ACQQVipGuess(id o)
 
     if (!pl || !gQQNickLabel) return;
 
-    if (gQQVip < 0) {
+    if (gMusicSrc == 1) {
+        if (!ACNELogged() || gNEVip < 0) {
+            pl.hidden = YES;
+            return;
+        }
+        pl.hidden = NO;
+        pl.text = gNEVip ? @"黑胶VIP" : @"非VIP";
+        if (gNEVip) {
+            pl.backgroundColor = [UIColor colorWithRed:0.12 green:0.12 blue:0.14 alpha:0.95];
+            pl.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.58 alpha:1.0];
+        } else {
+            pl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+            pl.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
+        }
+    } else if (gMusicSrc == 2) {
         pl.hidden = YES;
         return;
-    }
-
-    pl.hidden = NO;
-    pl.text = gQQVip ? (gQQVipName.length ? gQQVipName : @"VIP") : @"非VIP";
-    if (!gQQVip) {
-        pl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-        pl.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
-    } else if ([pl.text rangeOfString:@"超级会员"].location != NSNotFound) {
-        pl.backgroundColor = [UIColor colorWithRed:0.98 green:0.72 blue:0.24 alpha:0.95];
-        pl.textColor = [UIColor colorWithRed:0.20 green:0.12 blue:0.02 alpha:1.0];
     } else {
-        pl.backgroundColor = [ACQQGreen() colorWithAlphaComponent:0.92];
-        pl.textColor = [UIColor whiteColor];
+        if (gQQVip < 0) {
+            pl.hidden = YES;
+            return;
+        }
+        pl.hidden = NO;
+        pl.text = gQQVip ? (gQQVipName.length ? gQQVipName : @"VIP") : @"非VIP";
+        if (!gQQVip) {
+            pl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+            pl.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
+        } else if ([pl.text rangeOfString:@"超级会员"].location != NSNotFound) {
+            pl.backgroundColor = [UIColor colorWithRed:0.98 green:0.72 blue:0.24 alpha:0.95];
+            pl.textColor = [UIColor colorWithRed:0.20 green:0.12 blue:0.02 alpha:1.0];
+        } else {
+            pl.backgroundColor = [ACQQGreen() colorWithAlphaComponent:0.92];
+            pl.textColor = [UIColor whiteColor];
+        }
     }
 
     {
@@ -10013,16 +10044,26 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     }
 
     [self setHUD:(src == 1 ? @"已切到网易云音乐" : (src == 2 ? @"已切到酷狗音乐" : @"已切回 QQ音乐"))];
+
+    {
+        NSMutableArray *old = gMusicTracks;
+
+        gMusicTracks = [NSMutableArray array];
+        gMusicIndex = -1;
+        gMusicMiss = 0;
+        gMusicListName = nil;
+        [old removeAllObjects];
+    }
+
+    gMusicNow = nil;
+    gMusicPlayBtn = nil;
+    gMusicScroll = nil;
+    gQQAvatar = nil;
+    gQQNickLabel = nil;
+    gQQVipPill = nil;
+
     [self closeTopSheet];
     [self onMusicPlayer];
-
-    if (src == 1) {
-        if (ACNELogged()) [self neLoadFav];
-    } else if (src == 2) {
-        [self kgLoadHot];
-    } else if (ACQQLogged()) {
-        [self qqLoadFav];
-    }
 }
 
 - (void)closeNEPanel
@@ -10198,6 +10239,12 @@ static NSDictionary *ACNETrack(NSDictionary *s)
             gNEUid = uid;
             gNENick = nick;
             gNEAvatar = av;
+            if (acc[@"vipType"] || pf[@"vipType"]) {
+                NSInteger vt = [acc[@"vipType"] integerValue];
+
+                if (!vt) vt = [pf[@"vipType"] integerValue];
+                gNEVip = (vt > 0) ? 1 : 0;
+            }
             {
                 NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
 
@@ -10209,6 +10256,34 @@ static NSDictionary *ACNETrack(NSDictionary *s)
             [self closeQQDrawer];
             if (openFav) [self neLoadFav];
         });
+    }] resume];
+}
+
+- (void)neFetchVip
+{
+    if (!ACNELogged()) {
+        gNEVip = -1;
+        [self qqLayoutVipPill];
+        return;
+    }
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACMusicReq(@"https://music.163.com/api/nuser/account/get", nil)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSDictionary *acc = [j[@"account"] isKindOfClass:[NSDictionary class]] ? j[@"account"] : nil;
+        NSDictionary *pf = [j[@"profile"] isKindOfClass:[NSDictionary class]] ? j[@"profile"] : nil;
+
+        if (!acc && !pf) return;
+
+        {
+            NSInteger vt = [acc[@"vipType"] integerValue];
+
+            if (!vt) vt = [pf[@"vipType"] integerValue];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                gNEVip = (vt > 0) ? 1 : 0;
+                [self qqLayoutVipPill];
+            });
+        }
     }] resume];
 }
 
@@ -10399,6 +10474,7 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     gNEAvatar = nil;
     gNEFavId = nil;
     gNEDiss = nil;
+    gNEVip = -1;
 
     [self closeQQDrawer];
     [self setHUD:@"已退出网易云登录"];
@@ -10708,7 +10784,7 @@ static NSMutableArray *ACKGRows(NSDictionary *j)
     card.layer.shadowRadius = 28;
     card.layer.shadowOffset = CGSizeMake(0, 16);
 
-    now = [self label:@"正在加载热歌榜…" size:10.5
+    now = [self label:@"正在加载…" size:10.5
                 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
     now.numberOfLines = 2;
     now.textAlignment = NSTextAlignmentCenter;
@@ -10730,8 +10806,10 @@ static NSMutableArray *ACKGRows(NSDictionary *j)
     b = ACMusicCtrlBtn(CGRectMake(96, 258, 72, 32), @"播放", self, @selector(musicToggle));
     {
         UIColor *tint = (gMusicSrc == 1)
-            ? ((ACNELogged()) ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACGreen())
-            : ((ACQQLogged()) ? ACQQGreen() : ACGreen());
+            ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0]
+            : ((gMusicSrc == 2)
+               ? [UIColor colorWithRed:0.13 green:0.55 blue:0.95 alpha:1.0]
+               : ((ACQQLogged()) ? ACQQGreen() : ACGreen()));
 
         b.backgroundColor = [tint colorWithAlphaComponent:0.26];
         b.layer.borderColor = [tint colorWithAlphaComponent:0.55].CGColor;
@@ -10965,6 +11043,12 @@ static NSMutableArray *ACKGRows(NSDictionary *j)
         [self updateMusicNow:ACMusicNowText()];
     } else if (gMusicSrc == 2) {
         [self kgLoadHot];
+    } else if (gMusicSrc == 1) {
+        if (ACNELogged()) {
+            [self neLoadFav];
+        } else {
+            [self neGuessLike];
+        }
     } else if (ACQQLogged()) {
         [self qqLoadChart];
     } else {
@@ -11473,6 +11557,19 @@ static NSMutableArray *ACKGRows(NSDictionary *j)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.8.5", @"d": @"2026-12-12",
+          @"log": @"修切换源没换「播放器」的问题：\n"
+                  @"① 换源时清掉上一家的歌单，直接载入新源的列表（酷狗载热歌、网易云载我喜欢/推荐）\n"
+                  @"② 抽屉顶部配色跟着源变：QQ 绿 / 网易云 红 / 酷狗 蓝\n"
+                  @"③ 中间「播放」按钮也按源配色，不再是永远 QQ 绿"},
+        @{@"v": @"1.8.4", @"d": @"2026-12-12",
+          @"log": @"修掉网易云也显示 QQ 绿钻的问题\n"
+                  @"现在按源显示：QQ 显示绿钻/超级会员、网易云显示黑胶VIP（深底金字）、酷狗不显示\n"
+                  @"网易云的会员状态从账号接口的 vipType 读，打开抽屉时自动查一次"},
+        @{@"v": @"1.8.3", @"d": @"2026-12-12",
+          @"log": @"抽屉最上面加了「猜你喜欢」（紫色星星图标）\n"
+                  @"点了就按当前播放源拉它的推荐：QQ 走电台接口、网易云走个性化推荐、酷狗按热门风格取\n"
+                  @"五行按钮高度收紧了一点，不然和底部提示语撞上"},
         @{@"v": @"1.8.2", @"d": @"2026-12-12",
           @"log": @"三个图标视觉大小统一：圆形的 QQ 满格，方形的网易云/酷狗缩到 90% 居中\n"
                   @"（方形和圆形一样宽时，方形看着更大，所以缩一点才齐）"},
