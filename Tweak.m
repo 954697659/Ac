@@ -137,7 +137,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.5";
+static NSString * const kACVersion     = @"1.6.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1750,6 +1750,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin;
 - (NSMutableArray *)qqFavRowsFromLinks:(NSString *)body uin:(NSString *)uin;
 static NSInteger ACQQVipGuess(id o);
+- (void)qqVipProbePlay;
 - (void)qqFetchVip;
 - (void)qqLayoutVipPill;
 - (void)qqFavAuthTry:(void (^)(BOOL ok))done;
@@ -7354,7 +7355,8 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         }
 
         if (ACQQLogged() && !nick.length) [self qqFetchNick];
-        if (ACQQLogged() && gQQVip < 0) [self qqFetchVip];
+        if (ACQQLogged() && (gQQVip < 0 ||
+            [[NSDate date] timeIntervalSince1970] - gQQVipAt > 600)) [self qqFetchVip];
 
         sub = [self label:[NSString stringWithFormat:@"QQ %@ · 已登录", ACQQNumUin()] size:9
                     color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
@@ -9067,6 +9069,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     gMusicListName = [NSString stringWithFormat:@"我喜欢 · %ld 首", (long)rows.count];
     [self reloadMusicRows];
     [self updateMusicNow:ACMusicNowText()];
+    if (gQQVip < 0) [self qqVipProbePlay];
 }
 
 static NSInteger ACQQVipGuess(id o)
@@ -9202,7 +9205,58 @@ static NSInteger ACQQVipGuess(id o)
                 if (nm.length) gQQVipName = nm;
                 gQQVipAt = [[NSDate date] timeIntervalSince1970];
                 [self qqLayoutVipPill];
+                return;
             }
+            [self qqVipProbePlay];
+        });
+    }] resume];
+}
+
+- (void)qqVipProbePlay
+{
+    NSString *mid = nil;
+    NSString *uin = ACQQNumUin();
+    NSString *key = ACQQKey();
+    NSString *body;
+
+    for (NSDictionary *t in gMusicTracks) {
+        if ([t[@"vip"] boolValue] && [t[@"id"] isKindOfClass:[NSString class]] && [t[@"id"] length]) {
+            mid = t[@"id"];
+            break;
+        }
+    }
+    if (!mid.length || !uin.length || !key.length) return;
+
+    body = [NSString stringWithFormat:
+            @"{\"req_0\":{\"module\":\"vkey.GetVkeyServer\",\"method\":\"CgiGetVkey\","
+            @"\"param\":{\"guid\":\"888888888\",\"songmid\":[\"%@\"],\"songtype\":[0],"
+            @"\"uin\":\"%@\",\"loginflag\":1,\"platform\":\"20\"}},"
+            @"\"comm\":{\"uin\":\"o%@\",\"format\":\"json\",\"ct\":24,\"cv\":0,\"authst\":\"%@\"}}",
+            mid, uin, uin, key];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(@"https://u.y.qq.com/cgi-bin/musicu.fcg", body)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        id root = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
+        NSString *purl = nil;
+        NSInteger v = -1;
+
+        if ([root isKindOfClass:[NSDictionary class]]) {
+            id info = root[@"req_0"][@"data"][@"midurlinfo"];
+
+            if ([info isKindOfClass:[NSArray class]] && [info count]) {
+                id p = info[0][@"purl"];
+
+                purl = [p isKindOfClass:[NSString class]] ? p : @"";
+                v = purl.length ? 1 : 0;
+            }
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (v < 0) return;
+            gQQVip = v;
+            if (!gQQVipName.length && v) gQQVipName = @"绿钻";
+            gQQVipAt = [[NSDate date] timeIntervalSince1970];
+            [self qqLayoutVipPill];
         });
     }] resume];
 }
@@ -10136,6 +10190,10 @@ static NSInteger ACQQVipGuess(id o)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.6.6", @"d": @"2026-12-12",
+          @"log": @"会员标志一直不显示，是因为那个会员信息接口拿不到结果时什么都不回\n"
+                  @"现在改成实测：拿一首确实要会员的歌去要播放地址，要得到就是会员，要不到就不是\n"
+                  @"牌子显示「绿钻」或「非VIP」，开抽屉时 10 分钟刷一次"},
         @{@"v": @"1.6.5", @"d": @"2026-12-12",
           @"log": @"上一版修错了地方：抽屉里「歌单」走的不是那条我改的接口，是另一条\n"
                   @"这次两条都补上了分页参数，并且认得了接口返回的新字段名\n"
