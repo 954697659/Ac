@@ -18,6 +18,62 @@
 #endif
 extern int ptrace(int _request, int _pid, void *_addr, int _data);
 
+/* 手动触点优先：实时监测真实手指触摸，触摸期间暂停注入，绝不抢触点 */
+static volatile int gUserTouchCnt = 0;
+static volatile CFAbsoluteTime gUserTouchMark = 0.0;
+static IMP gAppSendEventImp = NULL;
+
+static BOOL ACUserBusy(void)
+{
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+
+    if (gUserTouchCnt > 0) {
+        if (now - gUserTouchMark > 2.0) {
+            gUserTouchCnt = 0;
+            return NO;
+        }
+        return YES;
+    }
+    if (now < gUserTouchMark + 0.10) return YES;
+    return NO;
+}
+
+static void ACAppSendEvent(id obj, SEL cmd, UIEvent *ev)
+{
+    @try {
+        NSSet *ts = [ev allTouches];
+
+        if (ts.count) {
+            for (UITouch *t in ts) {
+                UITouchPhase ph = t.phase;
+
+                if (ph == UITouchPhaseBegan) {
+                    gUserTouchCnt++;
+                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
+                } else if (ph == UITouchPhaseMoved || ph == UITouchPhaseStationary) {
+                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
+                } else if (ph == UITouchPhaseEnded || ph == UITouchPhaseCancelled) {
+                    if (gUserTouchCnt > 0) gUserTouchCnt--;
+                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
+                }
+            }
+        }
+    } @catch (NSException *e) { }
+
+    if (gAppSendEventImp) ((void (*)(id, SEL, UIEvent *))gAppSendEventImp)(obj, cmd, ev);
+}
+
+static void ACInstallTouchWatch(void)
+{
+    Method m;
+
+    if (gAppSendEventImp) return;
+    m = class_getInstanceMethod([UIApplication class], sel_registerName("sendEvent:"));
+    if (!m) return;
+    gAppSendEventImp = method_setImplementation(m, (IMP)ACAppSendEvent);
+}
+
+
 /* 只用到 AVAudioPlayer 的两个读数接口，动态创建的对象按协议取用，避免直接 import */
 @protocol ACMusicPlayable <NSObject>
 - (NSTimeInterval)currentTime;
@@ -150,7 +206,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.2.7";
+static NSString * const kACVersion     = @"1.2.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -806,61 +862,6 @@ static void ACInjectTapWait(CGPoint p, int holdMs)
         waited += 50.0;
         if (waited > limitMs) break;
     }
-}
-
-/* 手动触点优先：实时监测真实手指触摸，触摸期间暂停注入，绝不抢触点 */
-static volatile int gUserTouchCnt = 0;
-static volatile CFAbsoluteTime gUserTouchMark = 0.0;
-static IMP gAppSendEventImp = NULL;
-
-static BOOL ACUserBusy(void)
-{
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-
-    if (gUserTouchCnt > 0) {
-        if (now - gUserTouchMark > 2.0) {
-            gUserTouchCnt = 0;
-            return NO;
-        }
-        return YES;
-    }
-    if (now < gUserTouchMark + 0.10) return YES;
-    return NO;
-}
-
-static void ACAppSendEvent(id self, SEL _cmd, UIEvent *ev)
-{
-    @try {
-        NSSet *ts = [ev allTouches];
-
-        if (ts.count) {
-            for (UITouch *t in ts) {
-                UITouchPhase ph = t.phase;
-
-                if (ph == UITouchPhaseBegan) {
-                    gUserTouchCnt++;
-                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
-                } else if (ph == UITouchPhaseMoved || ph == UITouchPhaseStationary) {
-                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
-                } else if (ph == UITouchPhaseEnded || ph == UITouchPhaseCancelled) {
-                    if (gUserTouchCnt > 0) gUserTouchCnt--;
-                    gUserTouchMark = CFAbsoluteTimeGetCurrent();
-                }
-            }
-        }
-    } @catch (NSException *e) { }
-
-    if (gAppSendEventImp) ((void (*)(id, SEL, UIEvent *))gAppSendEventImp)(self, _cmd, ev);
-}
-
-static void ACInstallTouchWatch(void)
-{
-    Method m;
-
-    if (gAppSendEventImp) return;
-    m = class_getInstanceMethod([UIApplication class], sel_registerName("sendEvent:"));
-    if (!m) return;
-    gAppSendEventImp = method_setImplementation(m, (IMP)ACAppSendEvent);
 }
 
 static void ACDoClick(CGPoint p)
@@ -11651,7 +11652,11 @@ static UIImage *ACNELogoImage(void)
 
     if (!gLyricList) return;
 
-    for (UIView *v in [gLyricList.subviews copy]) [v removeFromSuperview];
+    {
+        NSArray *old = [gLyricList.subviews copy];
+
+        for (UIView *v in old) [v removeFromSuperview];
+    }
 
     gLyricListLabels = [NSMutableArray array];
     gLyricListHi = -99;
@@ -12100,10 +12105,10 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
 
     if (pair != gLyricPair && !gLyricFading) {
         UIColor *tint = ACLyricTint();
-        NSAttributedString *ta = ACNeonText(sa, ft, [UIColor whiteColor], NSTextAlignmentLeft, -2.6, tint);
-        NSAttributedString *tb = ACNeonText(sb, ft, [UIColor whiteColor], NSTextAlignmentRight, -2.6, tint);
-        NSAttributedString *ta2 = ACNeonText(sa, ft, tint, NSTextAlignmentLeft, -2.6, tint);
-        NSAttributedString *tb2 = ACNeonText(sb, ft, tint, NSTextAlignmentRight, -2.6, tint);
+        NSAttributedString *ta = ACNeonText(sa, ft, [UIColor whiteColor], NSTextAlignmentLeft, -1.4, tint);
+        NSAttributedString *tb = ACNeonText(sb, ft, [UIColor whiteColor], NSTextAlignmentRight, -1.4, tint);
+        NSAttributedString *ta2 = ACNeonText(sa, ft, tint, NSTextAlignmentLeft, -1.4, tint);
+        NSAttributedString *tb2 = ACNeonText(sb, ft, tint, NSTextAlignmentRight, -1.4, tint);
         BOOL first = (gLyricPair == -99);
 
         gLyricPair = pair;
