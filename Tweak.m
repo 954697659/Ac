@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.5.8";
+static NSString * const kACVersion     = @"1.6.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1656,6 +1656,9 @@ static NSMutableArray *gQQFavAccum = nil;   /* 翻页累积下来的歌 */
 static NSInteger gQQFavPage = 0;
 static BOOL gQQFavScrolled = NO;
 static BOOL gQQFavApiSent = NO;
+static NSInteger gQQVip = -1;   /* -1 不知道 / 0 不是会员 / 1 是会员 */
+static NSTimeInterval gQQVipAt = 0;
+static UILabel *gQQVipPill = nil;
 static id gQQHiddenWV = nil;
 static BOOL gQQFavWebTried = NO;
 static NSInteger gQQCookieCount = 0;
@@ -1883,6 +1886,9 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavDomRead:(NSInteger)step uin:(NSString *)uin;
 - (NSMutableArray *)qqFavRowsFromLinks:(NSString *)body uin:(NSString *)uin;
+static NSInteger ACQQVipGuess(id o);
+- (void)qqFetchVip;
+- (void)qqLayoutVipPill;
 - (void)qqFavAuthTry:(void (^)(BOOL ok))done;
 - (void)qqFavApiStart:(NSString *)uin;
 - (void)qqFavApiPoll:(NSInteger)step uin:(NSString *)uin;
@@ -7493,9 +7499,9 @@ static void ACMusicFillRows(UIScrollView *host, id target, SEL action)
         b.titleLabel.font = [UIFont systemFontOfSize:11];
 
         if ([t[@"vip"] boolValue]) {
-            /* 会员专享：灰一点，后面挂个标记，别让人以为点了能整首放 */
-            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.42] forState:UIControlStateNormal];
-            [b setTitle:[NSString stringWithFormat:@"%ld. %@ · %@（会员）", (long)(i + 1), t[@"name"], t[@"artist"]]
+            /* 会员歌：歌名后面直接跟一个标记，别让人以为点了能整首放 */
+            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.62] forState:UIControlStateNormal];
+            [b setTitle:[NSString stringWithFormat:@"%ld. %@  VIP · %@", (long)(i + 1), t[@"name"], t[@"artist"]]
                forState:UIControlStateNormal];
         } else {
             [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -7776,8 +7782,24 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         [panel addSubview:t];
         gQQNickLabel = t;
 
+        /* 名字后面挂一个绿色的小牌子：是不是 QQ 音乐会员 */
+        {
+            UILabel *pl = [[UILabel alloc] initWithFrame:CGRectMake(60, 22, 34, 14)];
+
+            pl.tag = 9132;
+            pl.font = [UIFont systemFontOfSize:8 weight:UIFontWeightBold];
+            pl.textAlignment = NSTextAlignmentCenter;
+            pl.layer.cornerRadius = 7;
+            pl.layer.masksToBounds = YES;
+            pl.hidden = YES;
+            [panel addSubview:pl];
+            gQQVipPill = pl;
+            [self qqLayoutVipPill];
+        }
+
         /* 名字还没拉到就去问一次，拿到后当场替换这一行 */
         if (ACQQLogged() && !nick.length) [self qqFetchNick];
+        if (ACQQLogged() && gQQVip < 0) [self qqFetchVip];
 
         sub = [self label:[NSString stringWithFormat:@"QQ %@ · 已登录", ACQQNumUin()] size:9
                     color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
@@ -9194,9 +9216,23 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
             }
             if (![ar isKindOfClass:[NSString class]] || !ar.length) ar = @"未知歌手";
 
+            BOOL vip = NO;
+            id fee = o[@"fee"];
+            id isv = o[@"isvip"];
+            id pay = o[@"pay"];
+
+            if ([fee isKindOfClass:[NSNumber class]]) {
+                NSInteger f = [fee integerValue];
+
+                if (f == 1 || f == 4) vip = YES;
+            }
+            if ([isv isKindOfClass:[NSNumber class]] && [isv integerValue] == 1) vip = YES;
+            if ([pay isKindOfClass:[NSDictionary class]] && [pay[@"payplay"] integerValue] == 1) vip = YES;
+
             if (name.length > 60) name = [name substringToIndex:60];
             if (ar.length > 24) ar = [ar substringToIndex:24];
-            [rows addObject:@{@"id": mid, @"name": name, @"artist": ar, @"vip": @NO, @"src": @"qq"}];
+            [rows addObject:@{@"id": mid, @"name": name, @"artist": ar,
+                              @"vip": @(vip), @"src": @"qq"}];
             if (rows.count >= 200) break;
         }
     }
@@ -9376,7 +9412,8 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
         if ([seen containsObject:mid]) continue;
         [seen addObject:mid];
-        [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar, @"vip": @NO, @"src": @"qq"}];
+        [rows addObject:@{@"id": mid, @"name": nm, @"artist": ar,
+                          @"vip": @([line rangeOfString:@"VIP"].location != NSNotFound), @"src": @"qq"}];
         if (rows.count >= 150) break;
     }
 
@@ -9469,9 +9506,138 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     [self updateMusicNow:ACMusicNowText()];
 }
 
+/* 在返回的 JSON 里找会员痕迹：只看带 vip 的键，值大于 0 就算会员 */
+static NSInteger ACQQVipGuess(id o)
+{
+    static NSString *strong[] = { @"isvip", @"vipflag", @"vipstatus", @"is_vip",
+                                  @"vipopen", @"isopenvip", @"vip_open" };
+    NSInteger hit = -1;
+
+    if ([o isKindOfClass:[NSDictionary class]]) {
+        id k;
+
+        for (k in (NSDictionary *)o) {
+            NSString *lk = [(NSString *)k lowercaseString];
+            id v = ((NSDictionary *)o)[k];
+
+            if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) {
+                NSString *sv = [v isKindOfClass:[NSNumber class]] ? [(NSNumber *)v stringValue] : v;
+                BOOL on = ([sv isEqualToString:@"1"] || [sv hasPrefix:@"1"] || [sv isEqualToString:@"true"]);
+                BOOL off = ([sv isEqualToString:@"0"] || [sv isEqualToString:@"false"]);
+                NSUInteger x;
+
+                if ([lk rangeOfString:@"vip"].location != NSNotFound) {
+                    if (on) return 1;
+                    for (x = 0; x < sizeof(strong) / sizeof(strong[0]); x++) {
+                        if ([lk isEqualToString:strong[x]]) { if (off) hit = 0; break; }
+                    }
+                }
+            } else if ([v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSArray class]]) {
+                NSInteger sub = ACQQVipGuess(v);
+
+                if (sub == 1) return 1;
+                if (sub == 0 && hit < 0) hit = 0;
+            }
+        }
+        return hit;
+    }
+
+    if ([o isKindOfClass:[NSArray class]]) {
+        id v;
+
+        for (v in (NSArray *)o) {
+            NSInteger sub = ACQQVipGuess(v);
+
+            if (sub == 1) return 1;
+            if (sub == 0 && hit < 0) hit = 0;
+        }
+    }
+    return hit;
+}
+
 /* 一次性正路：musicu + authst（qm_keyst）。
    之前六条接口都只带了 cookie，没在 comm 里带 authst，服务器按匿名处理，
    于是每条都 code 0 但歌 0 首 —— 这是那个「曲 0」最可能的原因 */
+/* 「VIP / 非VIP」小牌子贴着名字右边，名字变了要跟着挪 */
+- (void)qqLayoutVipPill
+{
+    UILabel *pl = gQQVipPill;
+    NSString *nm;
+    CGFloat x;
+
+    if (!pl || !gQQNickLabel) return;
+
+    if (gQQVip < 0) {
+        pl.hidden = YES;
+        return;
+    }
+
+    pl.hidden = NO;
+    pl.text = gQQVip ? @"VIP" : @"非VIP";
+    pl.backgroundColor = gQQVip ? [ACQQGreen() colorWithAlphaComponent:0.92]
+                                : [UIColor colorWithWhite:1.0 alpha:0.14];
+    pl.textColor = gQQVip ? [UIColor whiteColor] : [UIColor colorWithWhite:1.0 alpha:0.62];
+
+    {
+        CGSize sz = [pl.text sizeWithAttributes:@{NSFontAttributeName: pl.font}];
+
+        pl.frame = CGRectMake(0, 22, MAX(24, sz.width + 10), 14);
+    }
+
+    nm = gQQNickLabel.text ?: @"";
+    {
+        CGSize ns = [nm sizeWithAttributes:@{NSFontAttributeName: gQQNickLabel.font}];
+        CGFloat cap = gQQNickLabel.frame.size.width - 8;
+
+        if (ns.width > cap) ns.width = cap;
+        x = gQQNickLabel.frame.origin.x + ns.width + 6;
+        if (x + pl.frame.size.width > gQQNickLabel.frame.origin.x + gQQNickLabel.frame.size.width) {
+            x = gQQNickLabel.frame.origin.x + gQQNickLabel.frame.size.width - pl.frame.size.width;
+        }
+        pl.frame = CGRectMake(x, 22, pl.frame.size.width, 14);
+    }
+}
+
+/* 问一次「我是不是绿钻会员」：musicu 的会员信息口，带登录密钥 */
+- (void)qqFetchVip
+{
+    NSString *uin = ACQQNumUin();
+    NSString *key = ACQQKey();
+    NSString *body;
+
+    if (!uin.length || !key.length) return;
+
+    body = [NSString stringWithFormat:
+            @"{\"comm\":{\"ct\":24,\"cv\":0,\"format\":\"json\",\"uin\":\"o%@\",\"authst\":\"%@\"},"
+            @"\"req_1\":{\"module\":\"music.vip.VipInfoServer\",\"method\":\"GetVipInfo\","
+            @"\"param\":{\"uin\":\"o%@\"}},"
+            @"\"req_2\":{\"module\":\"music.UserInfo.userInfoServer\",\"method\":\"GetLoginUserInfo\","
+            @"\"param\":{\"uin\":\"o%@\"}}}",
+            uin, key, uin, uin];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(@"https://u.y.qq.com/cgi-bin/musicu.fcg", body)
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSString *t = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+        NSInteger v = -1;
+
+        if (t.length) {
+            id root = [NSJSONSerialization JSONObjectWithData:[t dataUsingEncoding:NSUTF8StringEncoding]
+                                                      options:0 error:NULL];
+            v = ACQQVipGuess(root);
+            if (v < 0 && [t rangeOfString:@"绿钻"].location != NSNotFound) v = 1;
+            if (v < 0 && [t rangeOfString:@"黄钻"].location != NSNotFound) v = 1;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (v >= 0) {
+                gQQVip = v;
+                gQQVipAt = [[NSDate date] timeIntervalSince1970];
+                [self qqLayoutVipPill];
+            }
+        });
+    }] resume];
+}
+
 - (void)qqFavAuthTry:(void (^)(BOOL ok))done
 {
     NSString *uin = ACQQNumUin();
@@ -10430,6 +10596,12 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.6.0", @"d": @"2026-12-12",
+          @"log": @"抽屉里名字后面挂了个小牌子：绿底 VIP 就是你的号有 QQ 音乐会员，灰底「非VIP」就是没有\n"
+                  @"开抽屉时会去问一次，没问到就不显示，不会乱标"},
+        @{@"v": @"1.5.9", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」现在能全拉到了\n"
+                  @"顺手把会员歌标出来：歌名后面跟一个 VIP，比如「我不难过  VIP · 孙燕姿」"},
         @{@"v": @"1.5.8", @"d": @"2026-12-12",
           @"log": @"补上一条真正的正路：请求里带上 authst（登录密钥）。\n"
                   @"之前所有接口只带了 cookie、没在请求体里带 authst，服务器就当匿名处理，所以每条都「成功但 0 首」\n"
