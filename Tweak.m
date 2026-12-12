@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.8";
+static NSString * const kACVersion     = @"1.9.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7148,6 +7148,29 @@ static NSArray *ACLyricLines(NSString *lrc)
     return out;
 }
 
+static NSAttributedString *ACNeonText(NSString *s, UIFont *f, UIColor *fill,
+                                     NSTextAlignment align, CGFloat stroke, CGFloat alpha)
+{
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    NSMutableDictionary *a = [NSMutableDictionary dictionary];
+    UIColor *neon = [UIColor colorWithRed:0.30 green:1.0 blue:0.55 alpha:alpha];
+
+    if (![s isKindOfClass:[NSString class]]) s = @"";
+    if (!f) f = [UIFont systemFontOfSize:13.0];
+    if (!fill) fill = [UIColor whiteColor];
+
+    ps.alignment = align;
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+
+    a[NSFontAttributeName] = f;
+    a[NSForegroundColorAttributeName] = fill;
+    a[NSStrokeColorAttributeName] = neon;
+    a[NSStrokeWidthAttributeName] = @(stroke);
+    a[NSParagraphStyleAttributeName] = ps;
+
+    return [[NSAttributedString alloc] initWithString:s attributes:a];
+}
+
 static void ACMusicFillRows(UIScrollView *host, id target, SEL action)
 {
     CGFloat w, y;
@@ -11629,6 +11652,11 @@ static UIImage *ACNELogoImage(void)
     la.numberOfLines = 1;
     la.backgroundColor = [UIColor clearColor];
     la.userInteractionEnabled = NO;
+    la.layer.shadowColor = [UIColor colorWithRed:0.30 green:1.0 blue:0.55 alpha:1.0].CGColor;
+    la.layer.shadowRadius = 6.0;
+    la.layer.shadowOpacity = 0.9;
+    la.layer.shadowOffset = CGSizeZero;
+    la.layer.masksToBounds = NO;
     [box addSubview:la];
     gLyricA = la;
 
@@ -11639,6 +11667,11 @@ static UIImage *ACNELogoImage(void)
     lb.numberOfLines = 1;
     lb.backgroundColor = [UIColor clearColor];
     lb.userInteractionEnabled = NO;
+    lb.layer.shadowColor = [UIColor colorWithRed:0.30 green:1.0 blue:0.55 alpha:1.0].CGColor;
+    lb.layer.shadowRadius = 5.0;
+    lb.layer.shadowOpacity = 0.65;
+    lb.layer.shadowOffset = CGSizeZero;
+    lb.layer.masksToBounds = NO;
     [box addSubview:lb];
     gLyricB = lb;
 
@@ -11703,22 +11736,17 @@ static UIImage *ACNELogoImage(void)
     wb = sb.length ? [sb sizeWithAttributes:@{NSFontAttributeName: fb}].width : 0.0;
     two = (sb.length > 0 && wa <= half && wb <= half);
 
-    la.text = sa;
-    la.font = fa;
-
     if (two) {
         la.frame = CGRectMake(0, y, half, 20.0);
-        la.textAlignment = NSTextAlignmentRight;
         lb.hidden = NO;
-        lb.text = sb;
-        lb.font = fb;
         lb.frame = CGRectMake(cw - half, y, half, 20.0);
-        lb.textAlignment = NSTextAlignmentLeft;
+        la.attributedText = ACNeonText(sa, fa, [UIColor whiteColor], NSTextAlignmentRight, -2.8, 1.0);
+        lb.attributedText = ACNeonText(sb, fb, [UIColor colorWithWhite:1.0 alpha:0.82], NSTextAlignmentLeft, -1.9, 0.7);
     } else {
         la.frame = CGRectMake(0, y, cw, 20.0);
-        la.textAlignment = NSTextAlignmentCenter;
+        la.attributedText = ACNeonText(sa, fa, [UIColor whiteColor], NSTextAlignmentCenter, -2.8, 1.0);
         lb.hidden = YES;
-        lb.text = @"";
+        lb.attributedText = nil;
     }
 }
 
@@ -11790,6 +11818,8 @@ static UIImage *ACNELogoImage(void)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.9", @"d": @"2026-12-12",
+          @"log": @"歌词那行加了绿色荧光描边：白字 + 荧光绿描边 + 绿光晕，下一句淡一点"},
         @{@"v": @"1.9.8", @"d": @"2026-12-12",
           @"log": @"歌词行挪到屏幕高度 90%，居中\n"
                   @"切歌不再关歌词，自动换成新歌的歌词；关掉播放窗甚至关掉主面板，那行歌词还在"},
