@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.3.9";
+static NSString * const kACVersion     = @"1.4.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -1649,7 +1649,9 @@ static __weak UIView *gQQScrim = nil;        /* 抽屉后面的遮罩 */
 static NSMutableArray *gQQDissList = nil;    /* 我的歌单（含收藏） */
 static NSMutableArray *gQQHistory = nil;     /* 播放历史 */
 static __weak UIButton *gQQLoginBtn = nil;   /* 音乐窗左上角那个登录键 */
-static id gQQHiddenWV = nil;     /* 藏起来的 WKWebView：借它已登录的 cookie 去请求 */
+static id gQQHiddenWV = nil;
+static BOOL gQQFavWebTried = NO;   /* 网页那条路本轮试过没有，防打转 */
+static NSString *gQQFavWhy = nil;   /* 接口最后给的 code，失败时显示出来 */     /* 藏起来的 WKWebView：借它已登录的 cookie 去请求 */
 
 static NSString *ACQQKey(void)
 {
@@ -1691,6 +1693,23 @@ static BOOL ACQQLogged(void)
 }
 
 /* QQ 这侧的请求都要带上登录 cookie，没登录就是游客 */
+/* 现读的 Cookie 头（网页内核里那套，原样照抄，不加工 uin 格式） */
+static NSString *gQQCookieLive = nil;
+static NSTimeInterval gQQCookieAt = 0.0;
+
+static NSString *ACQQCookieHeader(void)
+{
+    if (gQQCookieLive.length && (CFAbsoluteTimeGetCurrent() - gQQCookieAt) < 180.0) {
+        return gQQCookieLive;
+    }
+    if (ACQQLogged()) {
+        /* 兜底：用登录时存下的 key。QQ 的 uin cookie 认 o 前缀这写法 */
+        return [NSString stringWithFormat:@"uin=o%@; p_uin=o%@; qm_keyst=%@; qqmusic_key=%@;",
+                ACQQNumUin(), ACQQNumUin(), ACQQKey(), ACQQKey()];
+    }
+    return nil;
+}
+
 static NSMutableURLRequest *ACQQReq(NSString *url, NSString *body)
 {
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
@@ -1701,10 +1720,8 @@ static NSMutableURLRequest *ACQQReq(NSString *url, NSString *body)
     [req setValue:@"https://y.qq.com/" forHTTPHeaderField:@"Referer"];
     [req setTimeoutInterval:12];
 
-    if (ACQQLogged()) {
-        [req setValue:[NSString stringWithFormat:@"uin=%@; p_uin=%@; qm_keyst=%@; qqmusic_key=%@;",
-                       ACQQUin(), ACQQUin(), ACQQKey(), ACQQKey()]
-            forHTTPHeaderField:@"Cookie"];
+    if (ACQQCookieHeader().length) {
+        [req setValue:ACQQCookieHeader() forHTTPHeaderField:@"Cookie"];
     }
     if (body) {
         [req setHTTPMethod:@"POST"];
@@ -1847,9 +1864,11 @@ static NSString *ACQQAvatarURL(void)
 - (void)qqFavAltWithUin:(NSString *)uin;
 - (void)qqFavStage:(NSInteger)stage uin:(NSString *)uin;
 - (void)qqWebEval:(NSString *)js done:(void (^)(id r))done;
+- (void)qqReadLiveCookies:(void (^)(BOOL ok))done;
 - (void)qqFavViaWeb:(NSString *)uin;
 - (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin;
 - (void)qqFavApplyRows:(NSArray *)rows;
+- (void)qqFavGiveUp;
 - (void)onQQCollect;
 - (void)onQQPlaylistSquare;
 - (void)qqLoadPlaylistSquare;
@@ -7854,8 +7873,13 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
         return;
     }
 
-    /* 先借登录网页的 cookie 去请求（跟网页版一条路），不成再走接口三段 */
-    [self qqFavViaWeb:uin];
+    gQQFavWebTried = NO;
+    gQQFavWhy = nil;
+    [self updateMusicNow:@"正在读登录凭证…"];
+    [self qqReadLiveCookies:^(BOOL ok) {
+        /* 读到的直接用；读不到就用登录时存下的那份 */
+        [self qqFavStage:1 uin:uin];
+    }];
 }
 - (void)onQQCollect
 {
@@ -8554,6 +8578,80 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     [self qqFavStage:1 uin:uin];
 }
 
+/* 登录 key 会轮换：每次拉「我喜欢」前，先从网页内核的 cookie 存储现读一份新的 */
+- (void)qqReadLiveCookies:(void (^)(BOOL ok))done
+{
+    Class storeC = NSClassFromString(@"WKWebsiteDataStore");
+    id store = nil, jar = nil;
+
+    if (!storeC) {
+        dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
+        storeC = NSClassFromString(@"WKWebsiteDataStore");
+    }
+    if (storeC && [storeC respondsToSelector:sel_registerName("defaultDataStore")]) {
+        store = ((id (*)(id, SEL))objc_msgSend)(storeC, sel_registerName("defaultDataStore"));
+    }
+    if (!store || ![store respondsToSelector:sel_registerName("httpCookieStore")]) {
+        if (done) done(NO);
+        return;
+    }
+    jar = ((id (*)(id, SEL))objc_msgSend)(store, sel_registerName("httpCookieStore"));
+    if (!jar || ![jar respondsToSelector:sel_registerName("getAllCookies:")]) {
+        if (done) done(NO);
+        return;
+    }
+
+    ((void (*)(id, SEL, id))objc_msgSend)(jar, sel_registerName("getAllCookies:"),
+        ^(NSArray *cookies) {
+        NSString *uin = nil, *key = nil, *musicKey = nil, *pSkey = nil;
+        NSMutableArray *pairs = [NSMutableArray array];
+        id c;
+
+        for (c in cookies) {
+            if (![c respondsToSelector:sel_registerName("name")]) continue;
+            {
+                NSString *n = ((id (*)(id, SEL))objc_msgSend)(c, sel_registerName("name"));
+                NSString *v = ((id (*)(id, SEL))objc_msgSend)(c, sel_registerName("value"));
+                NSString *dom = [c respondsToSelector:sel_registerName("domain")]
+                              ? ((id (*)(id, SEL))objc_msgSend)(c, sel_registerName("domain")) : @"";
+
+                if (![n isKindOfClass:[NSString class]] || ![v isKindOfClass:[NSString class]]) continue;
+                if ([dom rangeOfString:@"qq.com"].location == NSNotFound) continue;
+                if (!v.length) continue;
+
+                if ([n isEqualToString:@"uin"]) uin = v;
+                else if ([n isEqualToString:@"qm_keyst"]) key = v;
+                else if ([n isEqualToString:@"qqmusic_key"]) musicKey = v;
+                else if ([n isEqualToString:@"p_skey"]) pSkey = v;
+                [pairs addObject:[NSString stringWithFormat:@"%@=%@", n, v]];
+            }
+        }
+
+        /* 把真 key 落盘，别的地方也能用上 */
+        if (key.length) {
+            [[NSUserDefaults standardUserDefaults] setObject:key forKey:@"AC_qq_key"];
+        }
+        if (uin.length) {
+            NSString *num = uin;
+            if ([num hasPrefix:@"o"]) num = [num substringFromIndex:1];
+            if (num.length) [[NSUserDefaults standardUserDefaults] setObject:num forKey:@"AC_qq_uin"];
+        }
+        if (pSkey.length) {
+            [[NSUserDefaults standardUserDefaults] setObject:pSkey forKey:@"AC_qq_pskey"];
+        }
+
+        if (key.length || musicKey.length) {
+            gQQCookieLive = [pairs componentsJoinedByString:@"; "];
+            gQQCookieAt = CFAbsoluteTimeGetCurrent();
+            if (done) done(YES);
+            return;
+        }
+
+        gQQCookieLive = nil;
+        if (done) done(NO);
+    });
+}
+
 /* 在隐藏的 WKWebView 里跑 JS 请求：登录 cookie 是现成的，跟网页版一条路 */
 - (void)qqWebEval:(NSString *)js done:(void (^)(id r))done
 {
@@ -8587,8 +8685,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
         cfC = NSClassFromString(@"WKWebViewConfiguration");
     }
     if (!wvC || !cfC || !root) {
-        [self updateMusicNow:@"调不起网页内核，改走接口"];
-        [self qqFavStage:1 uin:uin];
+        [self qqFavGiveUp];
         return;
     }
 
@@ -8602,8 +8699,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                 sel_registerName("initWithFrame:configuration:"),
                 CGRectMake(-1200, -1200, 320, 480), cfg);
         if (!wv) {
-            [self updateMusicNow:@"网页内核没建起来，改走接口"];
-            [self qqFavStage:1 uin:uin];
+            [self qqFavGiveUp];
             return;
         }
         gQQHiddenWV = wv;
@@ -8622,8 +8718,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 - (void)qqFavWebPoll:(NSInteger)step uin:(NSString *)uin
 {
     if (step >= 40) {
-        [self updateMusicNow:@"网页那条路也没拿到，改走接口"];
-        [self qqFavStage:1 uin:uin];
+        [self qqFavGiveUp];
         return;
     }
 
@@ -8683,7 +8778,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
             }
 
             if ([txt hasPrefix:@"ERR:"]) {
-                [self qqFavStage:1 uin:uin];
+                [self qqFavGiveUp];
                 return;
             }
 
@@ -8694,10 +8789,20 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                 if (rows.count) {
                     [self qqFavApplyRows:rows];
                 } else {
-                    [self qqFavStage:1 uin:uin];
+                    [self qqFavGiveUp];
                 }
             }
         }];
+    }
+}
+
+- (void)qqFavGiveUp
+{
+    if (gQQFavWhy.length) {
+        [self updateMusicNow:[NSString stringWithFormat:
+            @"「我喜欢」没拉到（%@）\n点右上角头像重新登录一次再试", gQQFavWhy]];
+    } else {
+        [self updateMusicNow:@"「我喜欢」没拉到：多半是登录 key 过期，点右上角刷新登录再点一次"];
     }
 }
 
@@ -8753,7 +8858,12 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
             uin, (long)ACQQGTK(), ACQQNumUin()];
         [self updateMusicNow:@"再试最后一条路…"];
     } else {
-        [self updateMusicNow:@"「我喜欢」没拉到：多半是登录 key 过期，点右上角刷新登录再点一次"];
+        if (!gQQFavWebTried) {
+            gQQFavWebTried = YES;
+            [self qqFavViaWeb:uin];
+            return;
+        }
+        [self qqFavGiveUp];
         return;
     }
 
@@ -8764,6 +8874,18 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!rows.count) {
+                id code = [j objectForKey:@"code"];
+
+                if (![code isKindOfClass:[NSNumber class]]) {
+                    NSDictionary *r1 = [j objectForKey:@"req_1"];
+
+                    code = [r1 isKindOfClass:[NSDictionary class]] ? [r1 objectForKey:@"code"] : nil;
+                }
+                if ([code isKindOfClass:[NSNumber class]]) {
+                    gQQFavWhy = [NSString stringWithFormat:@"接口 %ld", (long)[code integerValue]];
+                } else if (!gQQFavWhy.length) {
+                    gQQFavWhy = (e ? @"网络没通" : @"返回是空的");
+                }
                 [self qqFavStage:stage + 1 uin:uin];
                 return;
             }
@@ -9554,6 +9676,10 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.0", @"d": @"2026-12-12",
+          @"log": @"「我喜欢」每次拉之前，先从网页登录的 cookie 里现读一份最新的登录凭证（key 会轮换，之前用的是登录那一刻存下的旧值）\n"
+                  @"Cookie 原样照抄网页里那套，uin 不再是去掉 o 的写法\n"
+                  @"网页那条路不通时退回三段接口，并把接口返回的 code 显示在提示里，方便定位"},
         @{@"v": @"1.3.9", @"d": @"2026-12-12",
           @"log": @"「我喜欢」改用登录网页的会话去拉：藏一个 WKWebView 停在 y.qq.com，在里面跑同一个请求，等于网页版点开列表那样\n"
                   @"网页这条路拿不到时才退回原来那三段接口\n"
