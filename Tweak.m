@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#include <mach/mach_time.h>
 #import <unistd.h>
 #import <stdlib.h>
 #import <math.h>
@@ -219,7 +220,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.5";
+static NSString * const kACVersion     = @"1.3.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -803,6 +804,174 @@ static void ACInjectTouchDownUp(UIWindow *win, UIView *hit, CGPoint p, int hold,
     });
 }
 
+/* ===================== 点击引擎：UIKit 注入 / 系统 HID 注入可切换 =====================
+   部分注入环境（TrollStore / 全能签）里 UIEvent 投递会被系统丢掉，
+   这类机器可切到系统 HID 通道，由 IOHIDEventSystemClient 直接投递触点。 */
+
+static NSInteger gClickMode = 0;   /* 0 = UIKit 注入，1 = 系统 HID */
+
+typedef CFTypeRef (*ACHIDDigitizerFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t,
+                                      uint32_t, uint32_t, uint32_t, double, double,
+                                      double, double, double, uint8_t, uint8_t, uint32_t);
+typedef CFTypeRef (*ACHIDFingerFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t,
+                                   uint32_t, double, double, double, double,
+                                   double, uint8_t, uint8_t, uint32_t);
+typedef void (*ACHIDAppendFn)(CFTypeRef, CFTypeRef, uint32_t);
+typedef void (*ACHIDDispatchFn)(void *, CFTypeRef);
+typedef CFTypeRef (*ACHIDCreateTypeFn)(CFAllocatorRef, int, CFDictionaryRef);
+typedef CFTypeRef (*ACHIDCreateFn)(CFAllocatorRef);
+
+typedef struct {
+    ACHIDDigitizerFn  digitizer;
+    ACHIDFingerFn     finger;
+    ACHIDAppendFn     append;
+    ACHIDDispatchFn   dispatch;
+    ACHIDCreateTypeFn clientType;
+    ACHIDCreateFn     clientPlain;
+} ACHIDApi;
+
+static ACHIDApi *ACHIDApiGet(void)
+{
+    static ACHIDApi api;
+    static BOOL tried = NO;
+    static BOOL ok = NO;
+    void *h;
+
+    if (tried) return ok ? &api : NULL;
+    tried = YES;
+    memset(&api, 0, sizeof(api));
+
+    h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    if (!h) h = dlopen("/System/Library/PrivateFrameworks/IOKit.framework/IOKit", RTLD_LAZY);
+
+    api.digitizer   = (ACHIDDigitizerFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventCreateDigitizerEvent");
+    api.finger      = (ACHIDFingerFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventCreateDigitizerFingerEvent");
+    api.append      = (ACHIDAppendFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventAppendEvent");
+    api.dispatch    = (ACHIDDispatchFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventSystemClientDispatchEvent");
+    api.clientType  = (ACHIDCreateTypeFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventSystemClientCreateWithType");
+    api.clientPlain = (ACHIDCreateFn)dlsym(h ? h : RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
+
+    ok = (api.digitizer && api.finger && api.append && api.dispatch &&
+          (api.clientType || api.clientPlain));
+    return ok ? &api : NULL;
+}
+
+static void *ACHIDClient(void)
+{
+    static void *client = NULL;
+    static BOOL tried = NO;
+    ACHIDApi *api;
+
+    if (tried) return client;
+    tried = YES;
+
+    api = ACHIDApiGet();
+    if (!api) return NULL;
+
+    if (api->clientType) client = (void *)api->clientType(kCFAllocatorDefault, 1, NULL);
+    if (!client && api->clientPlain) client = (void *)api->clientPlain(kCFAllocatorDefault);
+    return client;
+}
+
+static BOOL ACHIDReady(void)
+{
+    return (ACHIDClient() != NULL);
+}
+
+static void ACHIDSendTouch(void *client, CGPoint p, BOOL down)
+{
+    ACHIDApi *api = ACHIDApiGet();
+    CFTypeRef hand, fin;
+    CGSize sz;
+    uint64_t ts;
+    uint32_t mask;
+    double x, y;
+    uint8_t on = down ? 1 : 0;
+
+    if (!api || !client) return;
+
+    sz = [UIScreen mainScreen].bounds.size;
+    if (sz.width < 1.0 || sz.height < 1.0) return;
+
+    x = p.x / sz.width;
+    y = p.y / sz.height;
+    if (x < 0.0) x = 0.0;
+    if (x > 1.0) x = 1.0;
+    if (y < 0.0) y = 0.0;
+    if (y > 1.0) y = 1.0;
+
+    mask = down ? 7 : 0;          /* Range | Touch | Position */
+    ts = mach_absolute_time();
+
+    fin = api->finger(kCFAllocatorDefault, ts, 1, 1, mask, x, y, 0.0,
+                      down ? 0.55 : 0.0, 0.0, on, on, 0);
+    hand = api->digitizer(kCFAllocatorDefault, ts, 3, 0, 0, mask, 0, x, y, 0.0,
+                          down ? 0.55 : 0.0, 0.0, on, on, 0);
+
+    if (hand && fin) api->append(hand, fin, 0);
+    if (hand) api->dispatch(client, hand);
+    if (hand) CFRelease(hand);
+    if (fin) CFRelease(fin);
+}
+
+static void ACHIDTap(CGPoint p, int holdMs, void (^done)(void))
+{
+    void *client = ACHIDClient();
+    int hold = holdMs > 0 ? holdMs : 35;
+
+    if (!done) done = ^{};
+    if (!client) {
+        done();
+        return;
+    }
+    if (hold > 600) hold = 600;
+
+    ACHIDSendTouch(client, p, YES);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)hold * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+        ACHIDSendTouch(client, p, NO);
+        done();
+    });
+}
+
+static void ACHIDSwipe(CGPoint from, CGPoint to, int durMs, void (^done)(void))
+{
+    void *client = ACHIDClient();
+    int steps = 10;
+    int i;
+    double gap;
+
+    if (!done) done = ^{};
+    if (!client) {
+        done();
+        return;
+    }
+    if (durMs < 60) durMs = 60;
+    if (durMs > 2000) durMs = 2000;
+
+    gap = (double)durMs / (double)steps;
+
+    ACHIDSendTouch(client, from, YES);
+
+    for (i = 1; i <= steps; i++) {
+        CGPoint p = CGPointMake(from.x + (to.x - from.x) * (double)i / (double)steps,
+                                from.y + (to.y - from.y) * (double)i / (double)steps);
+        BOOL last = (i == steps);
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gap * (double)i * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), ^{
+            ACHIDSendTouch(client, p, YES);
+            if (last) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)),
+                               dispatch_get_main_queue(), ^{
+                    ACHIDSendTouch(client, p, NO);
+                    done();
+                });
+            }
+        });
+    }
+}
+
 static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void));
 static void ACInjectTapAsync(CGPoint p, int holdMs, void (^done)(void));
 static void ACInjectTapDefer(CGPoint p, int holdMs, int left, void (^done)(void));
@@ -840,6 +1009,11 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
     if (!done) done = ^{};
 
     if (hold > 600) hold = 600;
+
+    if (gClickMode == 1) {
+        ACHIDTap(p, hold, done);
+        return;
+    }
 
     hit = ACHitViewAt(p, &win);
     if (!win || !hit) {
@@ -945,6 +1119,11 @@ static void ACInjectSwipeAsync(CGPoint from, CGPoint to, int durMs, void (^done)
 
         [sv setContentOffset:target animated:NO];
         done();
+        return;
+    }
+
+    if (gClickMode == 1) {
+        ACHIDSwipe(from, to, durMs, done);
         return;
     }
 
@@ -2079,6 +2258,9 @@ static BOOL ACQQPayVip(NSDictionary *o);
 {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
 
+    gClickMode        = [ud objectForKey:@"AC_click_mode"] ? [ud integerForKey:@"AC_click_mode"] : 0;
+    if (gClickMode != 1) gClickMode = 0;
+
     gBlockBrowserJump = [ud objectForKey:@"AC_block_url"] ? [ud boolForKey:@"AC_block_url"] : NO;
     gScreenGuard      = [ud objectForKey:@"AC_guard"]     ? [ud boolForKey:@"AC_guard"]     : NO;
 
@@ -2155,6 +2337,10 @@ static BOOL ACQQPayVip(NSDictionary *o);
     gScreenGuard = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_guard"]
         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"AC_guard"] : NO;
     [[NSUserDefaults standardUserDefaults] setBool:gScreenGuard forKey:@"AC_guard"];
+
+    gClickMode = [[NSUserDefaults standardUserDefaults] objectForKey:@"AC_click_mode"]
+        ? [[NSUserDefaults standardUserDefaults] integerForKey:@"AC_click_mode"] : 0;
+    if (gClickMode != 1) gClickMode = 0;
 
     if (![[NSUserDefaults standardUserDefaults] boolForKey:@"AC_fresh_off_v1"]) {
         gBlockBrowserJump = NO;
@@ -6995,6 +7181,21 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
         return;
     }
 
+    if (tag == 405) {
+        if (sw.on && !ACHIDReady()) {
+            sw.on = NO;
+            gClickMode = 0;
+            [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:@"AC_click_mode"];
+            [self setHUD:@"这台机器用不了 HID，已留在 UIKit"];
+            return;
+        }
+        gClickMode = sw.on ? 1 : 0;
+        [[NSUserDefaults standardUserDefaults] setInteger:gClickMode forKey:@"AC_click_mode"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        [self setHUD:(gClickMode == 1 ? @"点击引擎：系统 HID" : @"点击引擎：UIKit 注入")];
+        return;
+    }
+
     gBlockBrowserJump = sw.on;
     [[NSUserDefaults standardUserDefaults] setBool:sw.on forKey:@"AC_block_url"];
     [self setHUD:(sw.on ? @"已拦截浏览器跳转" : @"已放行浏览器跳转")];
@@ -7096,7 +7297,7 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
 
-    card = [self subSheetCard:@"插件功能" height:280];
+    card = [self subSheetCard:@"插件功能" height:322];
 
     y = 58;
 
@@ -7114,6 +7315,11 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
                   title:@"拦截浏览器跳转"
                     sub:@"不跳 Safari / App Store"
                      on:gBlockBrowserJump rowTag:401];
+
+    y = [self switchRowC:card y:y width:w
+                  title:@"HID 点击引擎"
+                    sub:@"关＝UIKit 注入 · 开＝系统 HID 通道"
+                     on:(gClickMode == 1) rowTag:405];
 
     y = [self subSheetRow:card y:y + 4 width:w
                     title:@"关闭" sub:nil
