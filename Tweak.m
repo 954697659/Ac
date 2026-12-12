@@ -222,7 +222,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.0";
+static NSString * const kACVersion     = @"1.3.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7483,6 +7483,41 @@ static NSMutableArray *gGuessAcc = nil;
 static NSMutableSet *gGuessSeen = nil;
 static NSInteger gMusicIndex = -1;
 static id gMusicPlayer = nil;
+
+/* 播放器方法统一动态调用：AVFoundation 里 play / currentTime / duration 同名方法有多份声明，
+   直接写 [p play] 会报 "multiple methods named 'play' found"，走 msgSend 绕开编译期查找 */
+static void ACPlayerVoid(id p, NSString *name)
+{
+    SEL s;
+
+    if (!p) return;
+    s = NSSelectorFromString(name);
+    if (![p respondsToSelector:s]) return;
+    @try { ((void (*)(id, SEL))objc_msgSend)(p, s); } @catch (NSException *e) { }
+}
+
+static double ACPlayerNum(id p, NSString *name)
+{
+    SEL s;
+
+    if (!p) return 0.0;
+    s = NSSelectorFromString(name);
+    if (![p respondsToSelector:s]) return 0.0;
+    @try {
+        double (*fp)(id, SEL) = (double (*)(id, SEL))objc_msgSend;
+        return fp(p, s);
+    } @catch (NSException *e) { return 0.0; }
+}
+
+static void ACPlayerSeek(id p, double t)
+{
+    SEL s;
+
+    if (!p) return;
+    s = NSSelectorFromString(@"setCurrentTime:");
+    if (![p respondsToSelector:s]) return;
+    @try { ((void (*)(id, SEL, double))objc_msgSend)(p, s, t); } @catch (NSException *e) { }
+}
 static NSString *gMusicListName = nil;
 static __weak UILabel *gMusicNow = nil;
 static __weak UIButton *gMusicPlayBtn = nil;
@@ -12102,7 +12137,7 @@ static UIImage *ACNELogoImage(void)
         [p setNumberOfLoops:0];
         [p setVolume:0.9];
         [p setDelegate:gMusicDone];
-        [p play];
+        ACPlayerVoid(p, @"play");
     } @catch (NSException *ex) {
         [self updateMusicNow:@"播放失败"];
         return;
@@ -12173,8 +12208,8 @@ static UIImage *ACNELogoImage(void)
     @try { playing = [(id<ACVolPlayerProto>)gMusicPlayer isPlaying]; } @catch (NSException *e) { }
 
     @try {
-        if (playing) [gMusicPlayer pause];
-        else [gMusicPlayer play];
+        if (playing) ACPlayerVoid(gMusicPlayer, @"pause");
+        else ACPlayerVoid(gMusicPlayer, @"play");
     } @catch (NSException *e) { }
 
     [self updateMusicNow:ACMusicNowText()];
@@ -12208,8 +12243,8 @@ static UIImage *ACNELogoImage(void)
 
     @try { [(id<ACVolPlayerProto>)p setVolume:0.0]; } @catch (NSException *e) { }
     @try { [(id<ACVolPlayerProto>)p setDelegate:nil]; } @catch (NSException *e) { }
-    @try { [(id<ACVolPlayerProto>)p pause]; } @catch (NSException *e) { }
-    @try { [p stop]; } @catch (NSException *e) { }
+    ACPlayerVoid(p, @"pause");
+    ACPlayerVoid(p, @"stop");
 
     if (p) {
         NSInteger k;
@@ -12217,8 +12252,8 @@ static UIImage *ACNELogoImage(void)
         for (k = 1; k <= 2; k++) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * k * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                @try { [(id<ACVolPlayerProto>)p pause]; } @catch (NSException *e) { }
-                @try { [p stop]; } @catch (NSException *e) { }
+                ACPlayerVoid(p, @"pause");
+                ACPlayerVoid(p, @"stop");
             });
         }
     }
@@ -12252,7 +12287,7 @@ static UIImage *ACNELogoImage(void)
 
     if (!p || !bg || !g) return;
 
-    @try { dur = [p duration]; } @catch (NSException *e) { return; }
+    dur = ACPlayerNum(p, @"duration");
     if (!(dur > 0.0)) return;
 
     bw = bg.bounds.size.width;
@@ -12261,7 +12296,7 @@ static UIImage *ACNELogoImage(void)
     if (r < 0.0) r = 0.0;
     if (r > 1.0) r = 1.0;
 
-    @try { [p setCurrentTime:dur * (double)r]; } @catch (NSException *e) { }
+    ACPlayerSeek(p, dur * (double)r);
 
     f = bg.bounds;
     f.origin = CGPointZero;
@@ -12302,12 +12337,8 @@ static UIImage *ACNELogoImage(void)
     }
     if (!p) return;
 
-    @try {
-        cur = [p currentTime];
-        dur = [p duration];
-    } @catch (NSException *e) {
-        return;
-    }
+    cur = ACPlayerNum(p, @"currentTime");
+    dur = ACPlayerNum(p, @"duration");
     if (!(dur > 0.0)) return;
 
     r = cur / dur;
@@ -12905,7 +12936,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     if (!n) return;
 
     if (p) {
-        @try { cur = [p currentTime]; } @catch (NSException *e) { cur = 0.0; }
+        cur = ACPlayerNum(p, @"currentTime");
     }
 
     for (i = 0; i < n; i++) {
@@ -15385,7 +15416,7 @@ completionHandler:^(BOOL ok) {
     [p setNumberOfLoops:-1];
     [p setVolume:0.0f];
     [p prepareToPlay];
-    [p play];
+    ACPlayerVoid(p, @"play");
     _volPlayer = (id)p;
     return YES;
 }
@@ -15394,7 +15425,7 @@ completionHandler:^(BOOL ok) {
 {
     if (!_volPlayer) return;
 
-    [(id<ACVolPlayerProto>)_volPlayer stop];
+    ACPlayerVoid(_volPlayer, @"stop");
     _volPlayer = nil;
 }
 
