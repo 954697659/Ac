@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.5.9";
+static NSString * const kACVersion     = @"1.6.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2792,6 +2792,33 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
 @end
 
+/* 统一弹窗卡片：与主面板同款玻璃（深底 62% + 顶部 15%→5%→0 反光 + 细白描边） */
+static void ACGlassify(UIView *v, CGFloat r)
+{
+    CAGradientLayer *g;
+
+    if (!v) return;
+
+    v.backgroundColor = [UIColor colorWithRed:0.031 green:0.043 blue:0.063 alpha:0.62];
+    v.layer.cornerRadius = r;
+    v.layer.borderWidth = 1.0;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.11].CGColor;
+
+    g = [CAGradientLayer layer];
+    g.name = @"acGlass";
+    g.frame = v.bounds;
+    g.cornerRadius = r;
+    g.masksToBounds = YES;
+    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
+                 (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
+                 (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    g.locations = @[@0.0, @0.40, @1.0];
+    g.startPoint = CGPointMake(0.5, 0.0);
+    g.endPoint = CGPointMake(0.5, 1.0);
+    g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    [v.layer insertSublayer:g atIndex:0];
+}
+
 @implementation ACManager {
     UIView        *_ball;
     UIImageView   *_ballIcon;
@@ -3945,33 +3972,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [v.layer insertSublayer:g atIndex:0];
     }
     return v;
-}
-
-/* 统一弹窗卡片：与主面板同款玻璃（深底 62% + 顶部 15%→5%→0 反光 + 细白描边） */
-- (void)glassify:(UIView *)v radius:(CGFloat)r
-{
-    CAGradientLayer *g;
-
-    if (!v) return;
-
-    v.backgroundColor = [UIColor colorWithRed:0.031 green:0.043 blue:0.063 alpha:0.62];
-    v.layer.cornerRadius = r;
-    v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.11].CGColor;
-
-    g = [CAGradientLayer layer];
-    g.name = @"acGlass";
-    g.frame = v.bounds;
-    g.cornerRadius = r;
-    g.masksToBounds = YES;
-    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
-                 (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                 (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-    g.locations = @[@0.0, @0.40, @1.0];
-    g.startPoint = CGPointMake(0.5, 0.0);
-    g.endPoint = CGPointMake(0.5, 1.0);
-    g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-    [v.layer insertSublayer:g atIndex:0];
 }
 
 - (UIView *)gradBadge:(CGRect)f text:(NSString *)txt color:(UIColor *)c
@@ -6050,7 +6050,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     w = MIN(sb.size.width - 76, 236);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     card.center = [self sheetCenterForSize:card.frame.size];
-    [self glassify:card radius:16];
+    ACGlassify(card, 16);
     card.tag = 8888;
     [root addSubview:card];
 
@@ -7373,7 +7373,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     w = MIN(sb.size.width - 56, 264);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
     card.center = [self sheetCenterForSize:card.frame.size];
-    [self glassify:card radius:22];
+    ACGlassify(card, 22);
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.38;
     card.layer.shadowRadius = 28;
@@ -8776,7 +8776,7 @@ static UIButton *ACMusicCtrlBtn(CGRect x, NSString *title, id target, SEL action
 
     panel = [[UIView alloc] initWithFrame:CGRectMake(-dw, 0, dw, card.bounds.size.height)];
 
-    [self glassify:panel radius:22];
+    ACGlassify(panel, 22);
     panel.layer.masksToBounds = YES;
     [card addSubview:panel];
     gQQDrawer = panel;
@@ -9248,7 +9248,7 @@ static NSMutableArray *ACQQRadioRows(NSDictionary *j)
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
-    [self glassify:card radius:22];
+    ACGlassify(card, 22);
     card.layer.masksToBounds = YES;
     [mask addSubview:card];
 
@@ -10312,7 +10312,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
-    [self glassify:card radius:22];
+    ACGlassify(card, 22);
     card.layer.masksToBounds = YES;
     [mask addSubview:card];
 
@@ -11570,7 +11570,7 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
                                                     (sb.size.height - ch) / 2.0, cw, ch)];
-    [self glassify:card radius:22];
+    ACGlassify(card, 22);
     card.layer.masksToBounds = YES;
     [mask addSubview:card];
 
@@ -13733,6 +13733,14 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.6.0", @"d": @"2026-12-13",
+          @"log": @"右上三键改玻璃交通灯色：分享=绿、加号=黄、收起=红，同色半透底 + 同色描边 + 白图标\n"
+                  @"面板标题与顶栏按钮对齐到同一水平中线，并整窗水平居中\n"
+                  @"右侧竖条 / 底部横条两个拖拽提示线隐藏，拖拽热区保留，仍可改宽高\n"
+                  @"所有弹窗卡片改主面板同款玻璃：深底 62% + 顶部反光 + 细白描边 + 圆角\n"
+                  @"弹窗遮罩调淡（普通 0.36、叠层 0.22、网页弹窗 0.55），玻璃能透出后面内容\n"
+                  @"面板外壳：仿玻璃零真模糊、4:3 横向、39pt 玻璃悬浮球、顶栏 SF Symbol 图标\n"
+                  @"修复：缩放/拉伸回原位，拉伸后顶栏跟随宽度重排"},
         @{@"v": @"1.5.0", @"d": @"2026-12-13",
           @"log": @"面板改仿玻璃：去掉真模糊，换半透明底 + 顶部反光 + 1px 描边（不再每帧抓背景做模糊）\n"
                   @"面板改 4:3 横向，默认 360×270，圆角 28，投影走 shadowPath 不重算\n"
@@ -15095,7 +15103,7 @@ completionHandler:^(BOOL ok) {
     if (y0 < 40) y0 = 40;
 
     _swCard = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    [self glassify:_swCard radius:20];
+    ACGlassify(_swCard, 20);
     _swCard.layer.shadowColor = [UIColor blackColor].CGColor;
     _swCard.layer.shadowOpacity = 0.38;
     _swCard.layer.shadowRadius = 26;
@@ -15321,7 +15329,7 @@ completionHandler:^(BOOL ok) {
     if (y0 < 40) y0 = 40;
 
     _tapCard = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    [self glassify:_tapCard radius:20];
+    ACGlassify(_tapCard, 20);
     _tapCard.layer.shadowColor = [UIColor blackColor].CGColor;
     _tapCard.layer.shadowOpacity = 0.38;
     _tapCard.layer.shadowRadius = 26;
@@ -15820,7 +15828,7 @@ completionHandler:^(BOOL ok) {
     if (y0 < 40) y0 = 40;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    [self glassify:card radius:20];
+    ACGlassify(card, 20);
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.38;
     card.layer.shadowRadius = 26;
@@ -16833,7 +16841,7 @@ static NSString *ACAuthDeviceID(void)
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                             UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     card.center = CGPointMake(_mask.bounds.size.width / 2.0, _mask.bounds.size.height / 2.0 - 24.0);
-    [self glassify:card radius:16.0];
+    ACGlassify(card, 16.0);
     [_mask addSubview:card];
 
     title = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, 260, 24)];
