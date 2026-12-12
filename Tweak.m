@@ -161,7 +161,7 @@ static UIImage *ACBallIcon(void)
 /* 版本规则：三段式，每次改动补丁位 +1，满 9 进位
    1.0.0 → 1.0.1 → … → 1.0.9 → 1.1.0 → 1.1.1 …
    改完记得同步 kACVersion 与设置页里的更新日志 */
-static NSString * const kACVersion     = @"1.4.8";
+static NSString * const kACVersion     = @"1.4.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -8887,8 +8887,10 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     [card addSubview:(UIView *)web];
     gQQFavWeb = web;
 
+    /* 先开一个极轻的同域空页（几乎没资源），在它里面直接问接口；
+       不顺再换成「我喜欢」那个网页去抄列表 */
     ((void (*)(id, SEL, id))objc_msgSend)(web, sel_registerName("loadRequest:"),
-        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/n/ryqq/profile/like/song"]]);
+        [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://u.y.qq.com/cgi-bin/musicu.fcg"]]);
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(12, ch - 40, (cw - 36) / 2.0, 32),
                                     @"读这一页", self, @selector(onFavReadPage))];
@@ -8935,29 +8937,66 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
    我们只读 WKWebView 的 title 属性，纯原生读值 */
 - (NSString *)qqFavScriptSource
 {
-    return @"(function(){"
-           @"var n=0;"
-           @"var t=setInterval(function(){"
-           @"n++;"
-           @"var as=document.querySelectorAll('a[href*=\"songDetail/\"],a[href*=\"/song/\"]');"
-           @"if(!as.length){if(n>80){clearInterval(t);}return;}"
-           @"var o=[],i,a,h,m,p,row,sr;"
-           @"for(i=0;i<as.length;i++){"
-           @"a=as[i];h=a.getAttribute('href')||'';m='';"
-           @"p=h.indexOf('songDetail/');"
-           @"if(p>=0){m=h.substring(p+11);}"
-           @"else{p=h.indexOf('/song/');if(p>=0){m=h.substring(p+6);}}"
-           @"m=m.split('?')[0].split('#')[0].split('.html')[0].split('/')[0];"
-           @"row=a;"
-           @"for(var k=0;k<6;k++){if(!row.parentNode){break;}row=row.parentNode;"
-           @"if(row.tagName==='LI'||row.tagName==='TR'){break;}}"
-           @"sr=row.querySelector('.js_singer,.songlist__artist,.singer_name,.songlist__singer');"
-           @"o.push(a.textContent.replace(/\\s+/g,' ').trim()+'|'+(sr?sr.textContent.replace(/\\s+/g,' ').trim():'')+'|'+m);"
-           @"}"
-           @"document.title='ACFAV:'+o.join('~~');"
-           @"clearInterval(t);"
-           @"},500);"
-           @"})();";
+    NSString *uin = ACQQNumUin();
+
+    if (!uin.length) uin = @"0";
+
+    return [NSString stringWithFormat:
+        @"(function(){"
+        @"var H=location.host;"
+        @"function ok(v){if(!v){return;}document.title='ACFAV:'+v;}"
+        @"function pick(j){"
+        @"var best=null;"
+        @"function walk(n,d){"
+        @"if(!n||d>8||best){return;}"
+        @"if(Object.prototype.toString.call(n)==='[object Array]'){"
+        @"if(n.length){var e0=n[0];"
+        @"if(e0&&typeof e0==='object'&&(e0.mid||e0.songmid)&&(e0.name||e0.title||e0.songname)){best=n;return;}}"
+        @"var i;for(i=0;i<n.length;i++){walk(n[i],d+1);}"
+        @"}else if(typeof n==='object'){var k;"
+        @"for(k in n){if(Object.prototype.hasOwnProperty.call(n,k)){walk(n[k],d+1);}}}"
+        @"}"
+        @"walk(j,0);"
+        @"if(!best){return '';}"
+        @"var o=[],i,e,nm,md,ar;"
+        @"for(i=0;i<best.length&&i<150;i++){"
+        @"e=best[i];nm=e.name||e.title||e.songname||'';md=e.mid||e.songmid||'';ar='';"
+        @"if(e.singer&&e.singer.length&&e.singer[0]&&e.singer[0].name){ar=e.singer[0].name;}"
+        @"else if(typeof e.singer==='string'){ar=e.singer;}"
+        @"if(nm){o.push(nm+'|'+ar+'|'+md);}}"
+        @"return o.join('~~');"
+        @"}"
+        @"if(H.indexOf('u.y.qq.com')>=0){"
+        @"var b={comm:{ct:24,cv:0,uin:'%@'},req_1:{module:'music.srfDissInfo.DissInfo',method:'CgiGetDiss',"
+        @"param:{disstid:%@,dirid:201,tag:0,order:0,song_begin:0,song_num:100,onlysonglist:0,uin:'%@'}}};"
+        @"try{fetch('/cgi-bin/musicu.fcg',{method:'POST',credentials:'include',"
+        @"headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})"
+        @".then(function(r){return r.text();})"
+        @".then(function(t){var j=null;try{j=JSON.parse(t);}catch(er){j=null;}ok(pick(j));})"
+        @".catch(function(){});}catch(er){}"
+        @"return;}"
+        @"var n=0;"
+        @"var tm=setInterval(function(){"
+        @"n++;"
+        @"var as=document.querySelectorAll('a[href*=\"songDetail/\"],a[href*=\"/song/\"]');"
+        @"if(!as.length){if(n>80){clearInterval(tm);}return;}"
+        @"var o=[],i,a,h,m,p,row,sr,k;"
+        @"for(i=0;i<as.length&&i<150;i++){"
+        @"a=as[i];h=a.getAttribute('href')||'';m='';"
+        @"p=h.indexOf('songDetail/');"
+        @"if(p>=0){m=h.substring(p+11);}else{p=h.indexOf('/song/');if(p>=0){m=h.substring(p+6);}}"
+        @"m=m.split('?')[0].split('#')[0].split('.html')[0].split('/')[0];"
+        @"row=a;"
+        @"for(k=0;k<6;k++){if(!row.parentNode){break;}row=row.parentNode;"
+        @"if(row.tagName==='LI'||row.tagName==='TR'){break;}}"
+        @"sr=row.querySelector('.js_singer,.songlist__artist,.singer_name,.songlist__singer');"
+        @"o.push(a.textContent.replace(/\\s+/g,' ').trim()+'|'+(sr?sr.textContent.replace(/\\s+/g,' ').trim():'')+'|'+m);"
+        @"}"
+        @"ok(o.join('~~'));"
+        @"clearInterval(tm);"
+        @"},500);"
+        @"})();",
+        uin, uin, uin];
 }
 
 - (void)qqFavTitlePoll:(NSInteger)step uin:(NSString *)uin
@@ -8966,7 +9005,16 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     id tt = nil;
 
     if (!web) return;
-    if (step >= 30) {
+    if (step == 10 && gQQFavWeb) {
+        /* 接口那边没结果，换成列表页，让脚本从页面里抄 */
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(gQQFavWeb, sel_registerName("loadRequest:"),
+                [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://y.qq.com/n/ryqq/profile/like/song"]]);
+        } @catch (NSException *e) { }
+        [self updateMusicNow:@"换个页面再读一次…"];
+    }
+
+    if (step >= 34) {
         ACQQFavNote(@"网页 18 秒内没写出列表（标题里没有结果）");
         [self qqFavGiveUp];
         return;
@@ -9948,6 +9996,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.4.9", @"d": @"2026-12-12",
+          @"log": @"先不加载那个很重的网页：开一个几乎没资源的同域空页，在页面里直接问接口（同域不会被跨域挡）\n"
+                  @"接口没结果再自动换成「我喜欢」页去抄，两条路都写在注入脚本里，原生只读标题"},
         @{@"v": @"1.4.8", @"d": @"2026-12-12",
           @"log": @"彻底不走「原生调网页脚本」这条路了：改成打开页面前注入一段脚本，让它自己把歌名/歌手/歌曲ID拼好写进网页标题\n"
                   @"原生这边只读网页的 title 属性，纯取值、不执行脚本，之前两次闪退的点都绕开了\n"
