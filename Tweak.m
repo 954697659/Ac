@@ -7355,6 +7355,13 @@ static NSMutableArray *gLyricListLabels = nil;
 static NSInteger gLyricListHi = -99;
 static __weak UILabel *gLyricA = nil;
 static __weak UILabel *gLyricB = nil;
+static __weak UILabel *gLyricA2 = nil;
+static __weak UILabel *gLyricB2 = nil;
+static __weak CALayer *gLyricMaskA = nil;
+static __weak CALayer *gLyricMaskB = nil;
+static CGFloat gLyricAw = 0.0;
+static CGFloat gLyricBw = 0.0;
+static CGFloat gLyricLW = 0.0;
 static NSInteger gLyricPair = -99;
 static BOOL gLyricOn = NO;
 
@@ -11977,6 +11984,13 @@ static UIImage *ACNELogoImage(void)
     gLyricPair = -99;
     gLyricFading = NO;
     gLyricB = nil;
+    gLyricA2 = nil;
+    gLyricB2 = nil;
+    gLyricMaskA = nil;
+    gLyricMaskB = nil;
+    gLyricAw = 0.0;
+    gLyricBw = 0.0;
+    gLyricLW = 0.0;
 
     [gLyricTimer invalidate];
     gLyricTimer = nil;
@@ -12129,6 +12143,13 @@ static UIImage *ACNELogoImage(void)
     gLyricPair = -99;
     gLyricFading = NO;
     gLyricB = nil;
+    gLyricA2 = nil;
+    gLyricB2 = nil;
+    gLyricMaskA = nil;
+    gLyricMaskB = nil;
+    gLyricAw = 0.0;
+    gLyricBw = 0.0;
+    gLyricLW = 0.0;
 
     [gLyricTimer invalidate];
     gLyricTimer = nil;
@@ -12160,11 +12181,27 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     return r;
 }
 
+static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
+{
+    CGRect r;
+    CGFloat w;
+
+    if (!a || maxW < 1.0) return 0.0;
+    r = [a boundingRectWithSize:CGSizeMake(maxW, 20.0)
+                        options:NSStringDrawingUsesLineFragmentOrigin
+                        context:nil];
+    w = r.size.width;
+    if (w > maxW) w = maxW;
+    if (w < 1.0) w = 0.0;
+    return w;
+}
+
 - (void)lyricsShowWithLines:(NSArray *)lines
 {
     UIView *root = self.window.rootViewController.view;
     UIView *box;
-    UILabel *la, *lb;
+    UILabel *la, *lb, *fa2, *fb2;
+    CALayer *mkA, *mkB;
     CGFloat cw, y;
 
     if (!root || !lines.count) return;
@@ -12180,6 +12217,9 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     gLyricFading = NO;
     gLyricOn = YES;
     gLyricVisible = gLyricWant;
+    gLyricAw = 0.0;
+    gLyricBw = 0.0;
+    gLyricLW = 0.0;
     [self glowBtn:gLyricBtn on:YES];
     [self glowBtn:gLyricShowBtn on:gLyricVisible];
     [self syncLyricColorBtn];
@@ -12211,6 +12251,19 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     [box addSubview:la];
     gLyricA = la;
 
+    fa2 = [[UILabel alloc] initWithFrame:la.frame];
+    fa2.backgroundColor = [UIColor clearColor];
+    fa2.numberOfLines = 1;
+    fa2.userInteractionEnabled = NO;
+    [box addSubview:fa2];
+    gLyricA2 = fa2;
+
+    mkA = [CALayer layer];
+    mkA.backgroundColor = [UIColor blackColor].CGColor;
+    mkA.frame = CGRectZero;
+    fa2.layer.mask = mkA;
+    gLyricMaskA = mkA;
+
     lb = [[UILabel alloc] initWithFrame:CGRectMake(cw / 2.0 + 3.0, 0, cw / 2.0 - 3.0, 22.0)];
     lb.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
     lb.font = [UIFont boldSystemFontOfSize:13.0];
@@ -12227,8 +12280,21 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     [box addSubview:lb];
     gLyricB = lb;
 
+    fb2 = [[UILabel alloc] initWithFrame:lb.frame];
+    fb2.backgroundColor = [UIColor clearColor];
+    fb2.numberOfLines = 1;
+    fb2.userInteractionEnabled = NO;
+    [box addSubview:fb2];
+    gLyricB2 = fb2;
+
+    mkB = [CALayer layer];
+    mkB.backgroundColor = [UIColor blackColor].CGColor;
+    mkB.frame = CGRectZero;
+    fb2.layer.mask = mkB;
+    gLyricMaskB = mkB;
+
     [gLyricTimer invalidate];
-    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.09
+    gLyricTimer = [NSTimer scheduledTimerWithTimeInterval:0.03
                                                    target:self
                                                  selector:@selector(lyricTick)
                                                  userInfo:nil
@@ -12242,8 +12308,11 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     double cur = 0.0, pa = 0.0, pb = 0.0;
     NSInteger i, n, idx = -1, pair;
     UIView *box = gLyricBar;
-    UILabel *la = gLyricA, *lb = gLyricB;
-    CGFloat cw, h, y;
+    UILabel *la = gLyricA, *lb = gLyricB, *fa2 = gLyricA2, *fb2 = gLyricB2;
+    CALayer *mkA = gLyricMaskA, *mkB = gLyricMaskB;
+    CGFloat cw, h, y, lw;
+    BOOL needText = NO;
+    NSAttributedString *ta, *ta2, *tb, *tb2;
     NSString *sa, *sb;
     UIFont *ft;
     UIColor *tint;
@@ -12272,7 +12341,7 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     [self lyricListMark:idx];
 
     if (!box || !gLyricVisible) return;
-    if (!la || !lb) return;
+    if (!la || !lb || !fa2 || !fb2 || !mkA || !mkB) return;
 
     {
         UIView *rt = box.superview;
@@ -12296,40 +12365,77 @@ static double ACLyricProg(NSArray *lines, NSInteger i, double cur)
     h = box.bounds.size.height;
     y = (h - 20.0) / 2.0;
     cw = box.bounds.size.width;
+    lw = cw / 2.0 - 3.0;
     ft = [UIFont boldSystemFontOfSize:13.0];
     tint = ACLyricTint();
 
-    la.frame = CGRectMake(0, y, cw / 2.0 - 3.0, 20.0);
-    lb.frame = CGRectMake(cw / 2.0 + 3.0, y, cw / 2.0 - 3.0, 20.0);
-
-    sa = ((pair < n) ? gLyricLines[pair][@"s"] : @"");
-    sb = ((pair + 1 < n) ? gLyricLines[pair + 1][@"s"] : @"");
-
-    pa = ACLyricProg(gLyricLines, pair, cur);
-    pb = ACLyricProg(gLyricLines, pair + 1, cur);
+    la.frame = CGRectMake(0, y, lw, 20.0);
+    fa2.frame = la.frame;
+    lb.frame = CGRectMake(cw / 2.0 + 3.0, y, lw, 20.0);
+    fb2.frame = lb.frame;
 
     la.layer.shadowColor = tint.CGColor;
     lb.layer.shadowColor = tint.CGColor;
 
-    la.attributedText = ACKaraokeText(sa, ft, [UIColor whiteColor], tint,
-                                      NSTextAlignmentRight, NSLineBreakByTruncatingHead,
-                                      -1.4, tint, pa);
-    lb.attributedText = ACKaraokeText(sb, ft, [UIColor whiteColor], tint,
-                                      NSTextAlignmentLeft, NSLineBreakByTruncatingTail,
-                                      -1.4, tint, pb);
+    ta = nil;
+    ta2 = nil;
+    tb = nil;
+    tb2 = nil;
+
+    if (pair != gLyricPair || fabs(lw - gLyricLW) > 0.5) {
+        sa = ((pair < n) ? gLyricLines[pair][@"s"] : @"");
+        sb = ((pair + 1 < n) ? gLyricLines[pair + 1][@"s"] : @"");
+
+        ta = ACKaraokeText(sa, ft, [UIColor whiteColor], [UIColor whiteColor],
+                           NSTextAlignmentRight, NSLineBreakByTruncatingHead, -1.4, tint, 1.0);
+        tb = ACKaraokeText(sb, ft, [UIColor whiteColor], [UIColor whiteColor],
+                           NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -1.4, tint, 1.0);
+        ta2 = ACKaraokeText(sa, ft, tint, tint,
+                            NSTextAlignmentRight, NSLineBreakByTruncatingHead, -1.4, tint, 1.0);
+        tb2 = ACKaraokeText(sb, ft, tint, tint,
+                            NSTextAlignmentLeft, NSLineBreakByTruncatingTail, -1.4, tint, 1.0);
+
+        la.attributedText = ta;
+        lb.attributedText = tb;
+        fa2.attributedText = ta2;
+        fb2.attributedText = tb2;
+
+        needText = YES;
+    }
+
+    if (needText) {
+        gLyricLW = lw;
+        gLyricAw = ACLyricTextW(ta, lw);
+        gLyricBw = ACLyricTextW(tb, lw);
+    }
+
+    pa = ACLyricProg(gLyricLines, pair, cur);
+    pb = ACLyricProg(gLyricLines, pair + 1, cur);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mkA.frame = CGRectMake(lw - gLyricAw, 0.0, gLyricAw * pa, 20.0);
+    mkB.frame = CGRectMake(0.0, 0.0, gLyricBw * pb, 20.0);
+    [CATransaction commit];
 
     if (pair != gLyricPair) {
         if (gLyricPair == -99) {
             la.alpha = 1.0;
+            fa2.alpha = 1.0;
             lb.alpha = 1.0;
+            fb2.alpha = 1.0;
         } else {
             la.alpha = 0.0;
+            fa2.alpha = 0.0;
             lb.alpha = 0.0;
-            [UIView animateWithDuration:0.22 delay:0.0
+            fb2.alpha = 0.0;
+            [UIView animateWithDuration:0.20 delay:0.0
                                 options:UIViewAnimationOptionCurveEaseOut
                              animations:^{
                 la.alpha = 1.0;
+                fa2.alpha = 1.0;
                 lb.alpha = 1.0;
+                fb2.alpha = 1.0;
             } completion:nil];
         }
         gLyricPair = pair;
