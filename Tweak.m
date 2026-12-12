@@ -221,7 +221,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.3.6";
+static NSString * const kACVersion     = @"1.3.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -760,10 +760,15 @@ static BOOL ACResp(id o, SEL s)
 
 static BOOL gTapDebug = NO;        /* 每次点击后在 HUD 显示命中结果，排障用 */
 static void (^gTapHUDBlock)(NSString *) = nil;
+static NSString *gTapLastInfo = nil;   /* 最近一次点击走了哪条通道，测试面板用 */
+static NSString *gTapLastHit = nil;    /* 最近一次点击命中的视图类名 */
 
 static void ACTapDebugShow(NSString *info)
 {
-    if (!gTapDebug || !info) return;
+    if (!info) return;
+
+    gTapLastInfo = info;
+    if (!gTapDebug) return;
     if (gTapHUDBlock) {
         @try { gTapHUDBlock(info); } @catch (NSException *e) { }
     }
@@ -1344,19 +1349,25 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
 
     /* 只走系统 HID 通道 */
     if (gClickMode == 1 && ACHIDReady()) {
+        gTapLastInfo = @"点击：系统 HID 通道";
         ACHIDTap(p, hold, done);
         return;
     }
 
     hit = ACHitViewAt(p, &win);
     if (!win || !hit) {
+        gTapLastHit = @"没命中视图";
         if (ACHIDReady()) {
+            gTapLastInfo = @"点击：系统 HID 通道";
             ACHIDTap(p, hold, done);
             return;
         }
+        gTapLastInfo = @"点击：这条位置没有任何视图";
         done();
         return;
     }
+
+    gTapLastHit = NSStringFromClass([hit class]);
 
     for (v = hit; v; v = v.superview) {
         if ([v isKindOfClass:[UIControl class]]) {
@@ -1383,7 +1394,8 @@ static void ACInjectTapNow(CGPoint p, int holdMs, void (^done)(void))
 
         /* 第三层：系统 HID 通道 */
         if (gClickMode != 2 && ACHIDReady()) {
-            ACTapDebugShow(@"点击：UIKit 没通，改走 HID");
+            gTapLastInfo = @"点击：UIKit 没通，改走 HID";
+            ACTapDebugShow(gTapLastInfo);
             ACHIDTap(p, hold, done);
             return;
         }
@@ -2415,6 +2427,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (void)progTick;
 - (void)onLyrics;
 - (void)onClickTest;
+- (void)showTapTestResult:(CGPoint)p;
 - (void)lyricTick;
 - (void)onProgPan:(UIPanGestureRecognizer *)g;
 - (void)lyricsShowWithLines:(NSArray *)lines;
@@ -7593,25 +7606,63 @@ static UIView *ACTagView(UIView *v, NSInteger tag)
     [self setHUD:(sw.on ? @"已拦截浏览器跳转" : @"已放行浏览器跳转")];
 }
 
+- (void)showTapTestResult:(CGPoint)p
+{
+    UIView *card;
+    UIButton *done;
+    CGFloat w, y;
+    NSArray *lines;
+
+    card = [self subSheetCard:@"点击测试结果" height:180];
+    if (!card) return;
+
+    w = card.bounds.size.width;
+    y = 62.0;
+
+    lines = @[
+        [NSString stringWithFormat:@"点击位置 %.0f, %.0f", p.x, p.y],
+        [NSString stringWithFormat:@"HID 通道：%@", ACHIDReady() ? @"可用" : @"不可用"],
+        [NSString stringWithFormat:@"命中视图：%@", gTapLastHit ? gTapLastHit : @"（没跑到）"],
+        [NSString stringWithFormat:@"实际通道：%@", gTapLastInfo ? gTapLastInfo : @"（没有回执）"]
+    ];
+
+    for (NSString *t in lines) {
+        UILabel *l = [self label:t size:11.0
+                            color:[UIColor colorWithWhite:1.0 alpha:0.86] bold:NO];
+
+        l.frame = CGRectMake(16, y, w - 32, 20);
+        l.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        [card addSubview:l];
+        y += 22.0;
+    }
+
+    done = [UIButton buttonWithType:UIButtonTypeCustom];
+    done.frame = CGRectMake(0, 124, w, 56);
+    [done setTitle:@"完成" forState:UIControlStateNormal];
+    [done setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    done.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightMedium];
+    done.backgroundColor = [UIColor clearColor];
+    [done addTarget:self action:@selector(closeTopSheet) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:done];
+}
+
 - (void)onClickTest
 {
     CGSize sz = ACScreenBounds().size;
     CGPoint p = CGPointMake(sz.width / 2.0, sz.height / 2.0);
-    UIWindow *win = nil;
-    UIView *hit = ACHitViewAt(p, &win);
-    BOOL old = gTapDebug;
 
-    gTapDebug = YES;
-    [self setHUD:[NSString stringWithFormat:@"测试点击 · HID %@ · 命中 %@",
-                  ACHIDReady() ? @"可用" : @"不可用",
-                  hit ? NSStringFromClass([hit class]) : @"没命中"]];
+    gTapLastInfo = nil;
+    gTapLastHit = nil;
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)),
+    /* 设置面板的遮罩会盖住顶部提示，所以先把面板收掉，结果单独弹一张卡 */
+    [self closeTopSheet];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(700 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
         ACInjectTapAsync(p, 40, ^{
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(800 * NSEC_PER_MSEC)),
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)),
                            dispatch_get_main_queue(), ^{
-                gTapDebug = old;
+                [self showTapTestResult:p];
             });
         });
     });
