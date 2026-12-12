@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.4.7";
+static NSString * const kACVersion     = @"1.5.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2804,6 +2804,8 @@ static BOOL ACQQPayVip(NSDictionary *o);
     UIView        *_panelHeader;
     CGFloat        _panelScale;
     CGPoint        _dragStartCenter;
+    CGPoint        _pinchHomeCenter;
+    CGPoint        _resizeHomeCenter;
     CGFloat        _pinchStartScale;
     CGSize         _resizeStartSize;
     UIButton      *_delBtn;
@@ -3543,6 +3545,19 @@ static UIImage *ACSym(NSString *nm)
     return nil;
 }
 
+static UIImage *ACSymW(NSString *nm, CGFloat pt, UIImageSymbolWeight wt)
+{
+    if (![nm isKindOfClass:[NSString class]] || !nm.length) return nil;
+
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:pt weight:wt];
+
+        return [UIImage systemImageNamed:nm withConfiguration:cfg];
+    }
+    return nil;
+}
+
 static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.22 green:0.79 blue:0.55 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.96 green:0.36 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 blue:1.00 alpha:1.0]; }
@@ -4068,6 +4083,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_accent.layer addSublayer:g];
     }
     [_panelInner addSubview:_accent];
+    _accent.hidden = YES;   /* 顶部蓝色高光条去掉，只留玻璃质感 */
 
     _panelHeader = [[UIView alloc] initWithFrame:CGRectMake(0, 3, w, 40)];
     _panelHeader.backgroundColor = [UIColor clearColor];
@@ -4085,45 +4101,68 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_panel addGestureRecognizer:pinch];
     }
 
-    /* 顶栏：左 设置/分享/音乐，右 运行/添加/收起 */
+    /* 顶栏：左 齿轮/分享/音乐（白字青底），右 运行/添加/收起（青描边青字），图标走 SF Symbol */
     {
-        CGFloat bd = 24.0, gap = 7.0, by = 4.0;
-        NSArray *lg = @[@"\u2699", @"\u21E7", @"\u266B"];
+        CGFloat bd = 24.0, gap = 7.0, by = 4.0, gi = 15.0;
+        NSArray *lsym = @[@"gearshape", @"square.and.arrow.up", @"music.note"];
+        NSArray *lfb  = @[@"\u2699", @"\u21E7", @"\u266B"];
         SEL ls[3] = { @selector(onSettings), @selector(onFunctions), @selector(onMusicPlayer) };
-        NSArray *rg = @[@"\u25B6", @"+", @"\u2212"];
+        NSArray *rsym = @[@"play.fill", @"plus", @"minus"];
+        NSArray *rfb  = @[@"\u25B6", @"+", @"\u2212"];
         SEL rs[3] = { @selector(onRun), @selector(onAddAction), @selector(togglePanel) };
         NSInteger k;
 
         for (k = 0; k < 3; k++) {
-            UIButton *b = [self roundButton:lg[(NSUInteger)k]
-                                      color:[UIColor colorWithWhite:1.0 alpha:0.96]
+            UIButton *b = [self roundButton:lfb[(NSUInteger)k]
+                                      color:[UIColor colorWithWhite:1.0 alpha:0.97]
                                      action:ls[k]];
+            UIImage *ic = ACSymW(lsym[(NSUInteger)k], 15.5, UIImageSymbolWeightLight);
 
             b.frame = CGRectMake(14.0 + k * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-            b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
-            b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
+            b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+            b.titleLabel.font = [UIFont systemFontOfSize:13.6 weight:UIFontWeightHeavy];
             b.tag = 9110 + k;
+            if (ic) {
+                UIImageView *iv = [[UIImageView alloc]
+                                   initWithImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+
+                [b setTitle:@"" forState:UIControlStateNormal];
+                iv.frame = CGRectMake((bd - gi) / 2.0, (bd - gi) / 2.0, gi, gi);
+                iv.contentMode = UIViewContentModeScaleAspectFit;
+                iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+                iv.userInteractionEnabled = NO;
+                iv.tag = 9140 + k;
+                [b addSubview:iv];
+            }
             [_panelHeader addSubview:b];
         }
-        /* 右上三键：玻璃态三色（绿 / 黄 / 红），半透明底 + 同色描边，白字 */
-        NSArray *rc = @[[UIColor colorWithRed:0.22 green:0.80 blue:0.40 alpha:1.0],
-                        [UIColor colorWithRed:0.98 green:0.75 blue:0.24 alpha:1.0],
-                        [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0]];
-
         for (k = 0; k < 3; k++) {
-            UIColor *cc = rc[(NSUInteger)k];
-            UIButton *b = [self roundButton:rg[(NSUInteger)k]
-                                      color:[UIColor colorWithWhite:1.0 alpha:0.96]
+            UIButton *b = [self roundButton:rfb[(NSUInteger)k]
+                                      color:ACCyan()
                                      action:rs[k]];
+            UIImage *ic = ACSymW(rsym[(NSUInteger)k], 15.5, UIImageSymbolWeightLight);
 
             b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [cc colorWithAlphaComponent:0.30];
-            b.layer.borderColor = [cc colorWithAlphaComponent:0.60].CGColor;
-            b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.10];
+            b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.72].CGColor;
+            b.layer.borderWidth = 1.2;
+            b.titleLabel.font = [UIFont systemFontOfSize:13.6 weight:UIFontWeightHeavy];
             b.tag = 9120 + k;
+            if (ic) {
+                UIImageView *iv = [[UIImageView alloc]
+                                   initWithImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+
+                [b setTitle:@"" forState:UIControlStateNormal];
+                iv.frame = CGRectMake((bd - gi) / 2.0, (bd - gi) / 2.0, gi, gi);
+                iv.contentMode = UIViewContentModeScaleAspectFit;
+                iv.tintColor = ACCyan();
+                iv.userInteractionEnabled = NO;
+                iv.tag = 9150 + k;
+                [b addSubview:iv];
+            }
             [_panelHeader addSubview:b];
         }
 
@@ -4337,6 +4376,23 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panelInner.frame = _panel.bounds;
     _accent.frame = CGRectMake(0, 0, w, 3);
     _panelHeader.frame = CGRectMake(0, 3, w, 40);
+
+    /* 顶栏元素跟着面板宽度重排，避免拉伸/缩放后按钮停在旧位置 */
+    {
+        UIView *t = [_panelHeader viewWithTag:9101];
+        UIView *hl = [_panelHeader viewWithTag:9130];
+        NSInteger k;
+
+        if (t) t.frame = CGRectMake(0, 6, w, 20);
+        if (hl) hl.frame = CGRectMake(14, 33, w - 28, 1);
+        for (k = 0; k < 3; k++) {
+            UIView *lb = [_panelHeader viewWithTag:9110 + k];
+            UIView *rb = [_panelHeader viewWithTag:9120 + k];
+
+            if (lb) lb.frame = CGRectMake(14.0 + k * 31.0, 4.0, 24.0, 24.0);
+            if (rb) rb.frame = CGRectMake(w - 14.0 - 24.0 - (2 - k) * 31.0, 4.0, 24.0, 24.0);
+        }
+    }
     _panel.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_panel.bounds
                                                          cornerRadius:28].CGPath;
     _scroll.showsVerticalScrollIndicator = NO;
@@ -4503,6 +4559,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (g.state == UIGestureRecognizerStateBegan) {
         _pinchStartScale = _panelScale;
+        _pinchHomeCenter = _panel.center;
     } else if (g.state == UIGestureRecognizerStateChanged) {
         CGFloat sc = _pinchStartScale * g.scale;
         CGFloat lim = [self maxScaleForBounds];
@@ -4510,9 +4567,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
         sc = MAX(0.25, MIN(lim, sc));
         _panelScale = sc;
         _panel.transform = CGAffineTransformMakeScale(sc, sc);
-        _panel.center = [self clampPanelCenter:_panel.center];
+        /* 缩放只改大小，中心始终锁在按下时的位置 */
+        _panel.center = [self clampPanelCenter:_pinchHomeCenter];
     } else if (g.state == UIGestureRecognizerStateEnded ||
                g.state == UIGestureRecognizerStateCancelled) {
+        _panel.center = [self clampPanelCenter:_pinchHomeCenter];
         [self savePanelGeometry];
         [self setHUD:[NSString stringWithFormat:@"面板缩放 %.0f%%", _panelScale * 100]];
     }
@@ -4529,12 +4588,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (g.state == UIGestureRecognizerStateBegan) {
         _resizeStartSize = _panel.bounds.size;
+        _resizeHomeCenter = _panel.center;
         return;
     }
 
     if (g.state != UIGestureRecognizerStateChanged) {
         if (g.state == UIGestureRecognizerStateEnded ||
             g.state == UIGestureRecognizerStateCancelled) {
+            _panel.center = [self clampPanelCenter:_resizeHomeCenter];
             [self savePanelGeometry];
             [self refreshList];
             [self setHUD:[NSString stringWithFormat:@"面板 %.0f × %.0f",
@@ -4566,7 +4627,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     [self layoutPanelContent];
-    _panel.center = [self clampPanelCenter:_panel.center];
+    _panel.center = [self clampPanelCenter:_resizeHomeCenter];
     [self setHUD:[NSString stringWithFormat:@"%.0f × %.0f", nw, nh]];
 }
 
@@ -13653,6 +13714,15 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.5.0", @"d": @"2026-12-13",
+          @"log": @"面板改仿玻璃：去掉真模糊，换半透明底 + 顶部反光 + 1px 描边（不再每帧抓背景做模糊）\n"
+                  @"面板改 4:3 横向，默认 360×270，圆角 28，投影走 shadowPath 不重算\n"
+                  @"顶栏重做：标题居中、下方细分隔线；左 齿轮 / 分享 / 音乐，右 运行 / 添加 / 收起\n"
+                  @"底部 ＋ − ⋯ ▶ 一排和「设置」胶囊撤掉，列表区加高\n"
+                  @"顶栏图标换 SF Symbol：齿轮 / 分享 / 音符 / 播放 / 加减，左白字青底、右青描边青字\n"
+                  @"顶部蓝色高光条去掉，面板内层裁圆角\n"
+                  @"顶栏图标字形统一加粗到 13.6pt Heavy\n"
+                  @"修复：双指缩放、下拉拉伸后自动回到原位；拉伸后顶栏按钮跟随宽度重排"},
         @{@"v": @"1.4.0", @"d": @"2026-12-13",
           @"log": @"歌词：长按「歌词」1 秒弹出进度微调（延后 / 重置 / 提前 0.1 秒），偏移本地保存\n"
                   @"歌词：填充改按 K 歌节奏，不再按字数估时长\n"
