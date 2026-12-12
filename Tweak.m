@@ -137,7 +137,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.6.3";
+static NSString * const kACVersion     = @"1.6.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -7071,7 +7071,7 @@ static void ACMusicFillRows(UIScrollView *host, id target, SEL action)
         if ([t[@"vip"] boolValue]) {
 
             [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.62] forState:UIControlStateNormal];
-            [b setTitle:[NSString stringWithFormat:@"%ld. %@  VIP · %@", (long)(i + 1), t[@"name"], t[@"artist"]]
+            [b setTitle:[NSString stringWithFormat:@"%ld. %@ · %@（会员）", (long)(i + 1), t[@"name"], t[@"artist"]]
                forState:UIControlStateNormal];
         } else {
             [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -7518,9 +7518,13 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
         if (![o isKindOfClass:[NSDictionary class]]) continue;
 
         did = o[@"dissid"] ? [o[@"dissid"] description] : nil;
+        if (!did.length && o[@"dirid"] && [o[@"dirid"] integerValue] > 0) {
+            did = [NSString stringWithFormat:@"dir:%@", [o[@"dirid"] description]];
+        }
         if (!did.length) did = o[@"tid"] ? [o[@"tid"] description] : nil;
 
         nm = [o[@"dissname"] isKindOfClass:[NSString class]] ? o[@"dissname"] : nil;
+        if (!nm.length) nm = [o[@"diss_name"] isKindOfClass:[NSString class]] ? o[@"diss_name"] : nil;
         if (!nm.length) nm = [o[@"title"] isKindOfClass:[NSString class]] ? o[@"title"] : nil;
         if (!nm.length) nm = [o[@"name"] isKindOfClass:[NSString class]] ? o[@"name"] : nil;
 
@@ -7534,6 +7538,9 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 
         nm = [nm stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"];
         nm = [nm stringByReplacingOccurrencesOfString:@"&quot;" withString:@"\""];
+
+        /* 0 首的空壳歌单（比如「QZone背景音乐」）点进去啥也没有，直接不列 */
+        if (cnt == 0 && (o[@"song_cnt"] || o[@"songnum"])) continue;
 
         if (cnt > 0 && sn.length) {
             sub = [NSString stringWithFormat:@"%ld 首 · %@", (long)cnt, sn];
@@ -7561,7 +7568,8 @@ static NSMutableArray *ACQQDissRows(NSDictionary *j)
 
     {
         NSString *url = [NSString stringWithFormat:
-            @"https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=%@&format=json&inCharset=GB2312&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&uin=%@&g_tk=%ld",
+            @"https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=%@&sin=0&size=100"
+            @"&format=json&inCharset=GB2312&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&uin=%@&g_tk=%ld",
             uin, uin, (long)ACQQGTK()];
 
         [[[NSURLSession sharedSession] dataTaskWithRequest:ACQQReq(url, nil)
@@ -8801,7 +8809,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
             }
             if (![ar isKindOfClass:[NSString class]] || !ar.length) ar = @"未知歌手";
 
-            BOOL vip = NO;
+            BOOL vip = (ACQQVipGuess(o) == 1);
             id fee = o[@"fee"];
             id isv = o[@"isvip"];
             id pay = o[@"pay"];
@@ -8812,7 +8820,13 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
                 if (f == 1 || f == 4) vip = YES;
             }
             if ([isv isKindOfClass:[NSNumber class]] && [isv integerValue] == 1) vip = YES;
-            if ([pay isKindOfClass:[NSDictionary class]] && [pay[@"payplay"] integerValue] == 1) vip = YES;
+            if ([pay isKindOfClass:[NSDictionary class]]) {
+                if ([pay[@"payplay"] integerValue] >= 1) vip = YES;
+                if ([pay[@"payplay_128"] integerValue] >= 1) vip = YES;
+                if ([pay[@"paydownload"] integerValue] >= 1) vip = YES;
+            }
+            if ([o[@"action"] isKindOfClass:[NSDictionary class]] &&
+                [o[@"action"][@"msg"] integerValue] == 3) vip = YES;
 
             if (name.length > 60) name = [name substringToIndex:60];
             if (ar.length > 24) ar = [ar substringToIndex:24];
@@ -10122,6 +10136,13 @@ static NSInteger ACQQVipGuess(id o)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.6.5", @"d": @"2026-12-12",
+          @"log": @"上一版修错了地方：抽屉里「歌单」走的不是那条我改的接口，是另一条\n"
+                  @"这次两条都补上了分页参数，并且认得了接口返回的新字段名\n"
+                  @"顺带把 0 首的空壳歌单（QZone背景音乐）过滤掉"},
+        @{@"v": @"1.6.4", @"d": @"2026-12-12",
+          @"log": @"会员歌的标法改回你截图那样：名字 · 歌手（会员），一眼看得出来\n"
+                  @"会员判定也放宽了，除了原来的付费字段，还把接口里所有带 vip / 付费播放的字段都算进去"},
         @{@"v": @"1.6.3", @"d": @"2026-12-12",
           @"log": @"歌单终于能列出了：上一版请求少写了两个分页参数，服务器只回了总数不回列表，所以永远「没拉到」\n"
                   @"歌单里的歌改成走带登录密钥的接口，不再依赖那个老接口\n"
