@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.76";
+static NSString * const kACVersion     = @"1.12.78";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -3533,7 +3533,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 bl
 static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.30 green:0.32 blue:0.37 alpha:1.0]; }
 static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.90 green:0.93 blue:0.99 alpha:0.55]; }
 /* ---- 主面板专属：深灰玻璃（不掺蓝），弹窗仍走上面的亮蓝 ---- */
-static UIColor *ACPanelTint(void) { return [UIColor colorWithRed:0.148 green:0.152 blue:0.163 alpha:1.0]; }
+static UIColor *ACPanelTint(void) { return [UIColor colorWithRed:0.196 green:0.201 blue:0.216 alpha:1.0]; }
 static UIColor *ACPanelEdge(void) { return [UIColor colorWithRed:0.86 green:0.88 blue:0.92 alpha:0.36]; }
 static UIColor *ACPanelGrey(void) { return [UIColor colorWithRed:0.62 green:0.65 blue:0.70 alpha:1.0]; }
 static UIColor *ACPanelLite(void) { return [UIColor colorWithRed:0.74 green:0.77 blue:0.82 alpha:1.0]; }
