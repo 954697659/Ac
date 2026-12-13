@@ -147,7 +147,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.0";
+static NSString * const kACVersion     = @"1.8.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2526,6 +2526,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (UIView *)lyricSheetCard;
 - (void)syncLyricColorBtn;
 - (void)lyricFetch:(BOOL)quiet;
+- (void)lyricWarm;
 - (void)lyricClearBar;
 - (void)lyricOff;
 - (void)onQQLogin;
@@ -8300,6 +8301,7 @@ static NSString *gLyricSa = nil;
 static NSString *gLyricSb = nil;
 static NSInteger gLyricPair = -99;
 static BOOL gLyricOn = NO;
+static BOOL gLyricListing = NO;   /* 歌词列表正在显示（歌词可能还没回来） */
 
 static Class ACMusicPlayerClass(void)
 {
@@ -8415,6 +8417,116 @@ static NSArray *ACLyricLines(NSString *lrc)
         [out addObject:@{@"t": @(mm * 60.0 + ss), @"s": text}];
     }
     return out;
+}
+
+/* ---------------- 歌词缓存：内存 + 沙盒，key = 源|歌曲id ---------------- */
+static NSMutableDictionary *gLyricTextCache = nil;
+static NSMutableSet        *gLyricTextBusy  = nil;
+static NSString            *gLyricTextPath  = nil;
+
+static NSString *ACLyricCacheKey(NSInteger src, NSString *sid)
+{
+    return [NSString stringWithFormat:@"%ld|%@", (long)src, sid ? sid : @""];
+}
+
+static void ACLyricCacheInit(void)
+{
+    NSString *dir;
+
+    if (gLyricTextCache) return;
+
+    dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (!dir.length) dir = NSTemporaryDirectory();
+    gLyricTextPath = [dir stringByAppendingPathComponent:@"ac_lyric_v2.plist"];
+
+    @try {
+        gLyricTextCache = [NSMutableDictionary dictionaryWithContentsOfFile:gLyricTextPath];
+    } @catch (NSException *e) { gLyricTextCache = nil; }
+    if (![gLyricTextCache isKindOfClass:[NSMutableDictionary class]]) {
+        gLyricTextCache = [NSMutableDictionary dictionary];
+    }
+    if (!gLyricTextBusy) gLyricTextBusy = [NSMutableSet set];
+}
+
+static NSArray *ACLyricCacheGet(NSString *key)
+{
+    id v;
+
+    if (!key.length) return nil;
+    ACLyricCacheInit();
+    v = gLyricTextCache[key];
+    return ([v isKindOfClass:[NSArray class]] && [v count]) ? v : nil;
+}
+
+static void ACLyricCachePut(NSString *key, NSArray *lines)
+{
+    NSDictionary *snap;
+    NSString *path;
+
+    if (!key.length || ![lines isKindOfClass:[NSArray class]] || !lines.count) return;
+
+    ACLyricCacheInit();
+    if (gLyricTextCache.count > 240) [gLyricTextCache removeAllObjects];
+    gLyricTextCache[key] = lines;
+
+    snap = [gLyricTextCache copy];
+    path = [gLyricTextPath copy];
+    if (!path.length) return;
+
+    /* 写盘放后台，别卡主线程 */
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        @try { [snap writeToFile:path atomically:YES]; } @catch (NSException *e) { }
+    });
+}
+
+/* 个别接口会回 base64，统一剥一层 */
+static NSString *ACLyricPlain(NSString *raw)
+{
+    NSData *d;
+    NSString *s;
+
+    if (![raw isKindOfClass:[NSString class]] || !raw.length) return nil;
+    if ([raw rangeOfString:@"["].location != NSNotFound) return raw;
+
+    d = [[NSData alloc] initWithBase64EncodedString:raw options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    s = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+    return s.length ? s : raw;
+}
+
+/* 统一的歌词请求：短超时、只回解析好的行数组 */
+static void ACLyricRequest(NSInteger src, NSString *sid, void (^done)(NSArray *ls))
+{
+    NSString *u;
+    NSMutableURLRequest *req;
+
+    if (!done || ![sid isKindOfClass:[NSString class]] || !sid.length) return;
+
+    if (src == 1) {
+        u = [NSString stringWithFormat:@"https://music.163.com/api/song/lyric?os=pc&id=%@&lv=-1&kv=-1&tv=-1", sid];
+        req = ACMusicReq(u, nil);
+    } else {
+        u = [NSString stringWithFormat:@"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=%@&format=json&nobase64=1", sid];
+        req = ACMusicReq(u, nil);
+        [req setValue:@"https://y.qq.com/portal/player.html" forHTTPHeaderField:@"Referer"];
+    }
+    [req setTimeoutInterval:6.0];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSDictionary *j = ACJSONDict(d);
+        NSString *raw = nil;
+        NSArray *ls;
+
+        if (src == 1) {
+            NSDictionary *lrc = [j[@"lrc"] isKindOfClass:[NSDictionary class]] ? j[@"lrc"] : nil;
+            raw = [lrc[@"lyric"] isKindOfClass:[NSString class]] ? lrc[@"lyric"] : nil;
+        } else {
+            raw = [j[@"lyric"] isKindOfClass:[NSString class]] ? j[@"lyric"] : nil;
+        }
+
+        ls = ACLyricLines(ACLyricPlain(raw));
+        done(ls);
+    }] resume];
 }
 
 static UIColor *ACLyricTint(void)
@@ -11476,6 +11588,7 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     gLyricList = nil;
     gLyricListLabels = nil;
     gLyricListHi = -99;
+    gLyricListing = NO;
     gQQAvatar = nil;
     gQQNickLabel = nil;
     gQQVipPill = nil;
@@ -11967,12 +12080,12 @@ static UIImage *ACNELogoImage(void)
         lv.layer.cornerRadius = 10;
         lv.alwaysBounceVertical = YES;
         lv.showsVerticalScrollIndicator = YES;
-        lv.hidden = !gLyricOn;
+        lv.hidden = !(gLyricOn || gLyricListing);
         [card addSubview:lv];
         gLyricList = lv;
 
-        sv.hidden = gLyricOn;
-        if (gLyricOn) [self lyricListBuild];
+        sv.hidden = (gLyricOn || gLyricListing);
+        if (gLyricOn || gLyricListing) [self lyricListBuild];
     }
 
     {
@@ -12296,6 +12409,9 @@ static UIImage *ACNELogoImage(void)
     } else {
         [self loadMusicChart];
     }
+
+    /* 卡打开就把当前歌的歌词预热，点「歌词」直接出 */
+    [self lyricWarm];
 }
 
 - (void)loadMusicChart
@@ -12488,6 +12604,12 @@ static UIImage *ACNELogoImage(void)
     [self updateMusicNow:@"加载中…"];
     if (gLyricOn) [self lyricFetch:YES];
     [self musicFetchURLFor:i];
+
+    /* 先把这首和下一首的歌词抓进缓存，点「歌词」就不用等 */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gMusicIndex == i) [self lyricWarm];
+    });
 }
 
 - (void)musicFetchURLFor:(NSInteger)i
@@ -12717,6 +12839,7 @@ static UIImage *ACNELogoImage(void)
     gLyricList = nil;
     gLyricListLabels = nil;
     gLyricListHi = -99;
+    gLyricListing = NO;
 
     gMusicCard = nil;
     gMusicGen++;
@@ -12897,12 +13020,23 @@ static UIImage *ACNELogoImage(void)
 
 - (void)onLyrics
 {
-    if (gLyricOn) {
-        [self lyricOff];
+    /* 列表已经打开：再点一次就回音乐列表（加载中也能退，不必等歌词回来） */
+    if (gLyricListing) {
+        if (gLyricOn) {
+            [self lyricOff];
+        } else {
+            gLyricWant = NO;
+            gLyricListing = NO;
+            [self lyricListMode:NO];
+            [self glowBtn:gLyricBtn on:NO];
+        }
         return;
     }
+
+    gLyricListing = YES;
     gLyricWant = YES;
     [self lyricListMode:YES];
+    [self glowBtn:gLyricBtn on:YES];
     [self lyricFetch:NO];
 }
 
@@ -12939,6 +13073,8 @@ static UIImage *ACNELogoImage(void)
 {
     NSDictionary *t;
     NSString *sid;
+    NSString *key;
+    NSArray *hit;
     BOOL ne = (gMusicSrc == 1);
 
     if (gMusicIndex < 0 || gMusicIndex >= (NSInteger)gMusicTracks.count) {
@@ -12951,42 +13087,69 @@ static UIImage *ACNELogoImage(void)
         if (!quiet) [self updateMusicNow:@"这首歌没有歌词"];
         return;
     }
+
+    /* 缓存命中：立刻上歌词，不再走网络 */
+    key = ACLyricCacheKey(ne ? 1 : 0, sid);
+    hit = ACLyricCacheGet(key);
+    if (hit.count) {
+        if (gLyricListing) [self lyricsShowWithLines:hit];
+        return;
+    }
+
     if (!quiet) [self updateMusicNow:@"正在找歌词…"];
 
-    if (ne) {
-        NSString *u = [NSString stringWithFormat:@"https://music.163.com/api/song/lyric?os=pc&id=%@&lv=-1&kv=-1&tv=-1", sid];
-        NSMutableURLRequest *req = ACMusicReq(u, nil);
+    ACLyricCacheInit();
+    if ([gLyricTextBusy containsObject:key]) return;   /* 同一首已经在路上 */
+    [gLyricTextBusy addObject:key];
 
-        [[[NSURLSession sharedSession] dataTaskWithRequest:req
-            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            NSDictionary *j = ACJSONDict(d);
-            NSDictionary *lrc = [j[@"lrc"] isKindOfClass:[NSDictionary class]] ? j[@"lrc"] : nil;
-            NSString *raw = [lrc[@"lyric"] isKindOfClass:[NSString class]] ? lrc[@"lyric"] : nil;
-            NSArray *ls = ACLyricLines(raw);
+    ACLyricRequest(ne ? 1 : 0, sid, ^(NSArray *ls) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [gLyricTextBusy removeObject:key];
 
+            if (ls.count) ACLyricCachePut(key, ls);
+
+            if (ls.count) {
+                if (gLyricListing) [self lyricsShowWithLines:ls];
+            } else if (quiet) {
+                [self lyricClearBar];
+            } else {
+                [self updateMusicNow:@"这首歌没有歌词"];
+            }
+        });
+    });
+}
+
+/* 后台预热：当前这首 + 下一首的歌词先抓进缓存，点「歌词」就是秒开 */
+- (void)lyricWarm
+{
+    NSInteger i, c = 0, n = (NSInteger)gMusicTracks.count;
+    NSInteger idx[2];
+    BOOL ne = (gMusicSrc == 1);
+
+    if (n <= 0 || gMusicIndex < 0 || gMusicIndex >= n) return;
+
+    idx[c++] = gMusicIndex;
+    if (n > 1) idx[c++] = (gMusicIndex + 1) % n;
+
+    ACLyricCacheInit();
+
+    for (i = 0; i < c; i++) {
+        NSDictionary *t = gMusicTracks[idx[i]];
+        NSString *sid = [t[@"id"] description];
+        NSString *key;
+
+        if (![sid isKindOfClass:[NSString class]] || !sid.length) continue;
+        key = ACLyricCacheKey(ne ? 1 : 0, sid);
+        if (ACLyricCacheGet(key)) continue;
+        if ([gLyricTextBusy containsObject:key]) continue;
+        [gLyricTextBusy addObject:key];
+
+        ACLyricRequest(ne ? 1 : 0, sid, ^(NSArray *ls) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (ls.count) [self lyricsShowWithLines:ls];
-                else if (quiet) [self lyricClearBar];
-                else [self updateMusicNow:@"这首歌没有歌词"];
+                [gLyricTextBusy removeObject:key];
+                if (ls.count) ACLyricCachePut(key, ls);
             });
-        }] resume];
-    } else {
-        NSString *u = [NSString stringWithFormat:@"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=%@&format=json&nobase64=1", sid];
-        NSMutableURLRequest *req = ACMusicReq(u, nil);
-
-        [req setValue:@"https://y.qq.com/portal/player.html" forHTTPHeaderField:@"Referer"];
-        [[[NSURLSession sharedSession] dataTaskWithRequest:req
-            completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            NSDictionary *j = ACJSONDict(d);
-            NSString *raw = [j[@"lyric"] isKindOfClass:[NSString class]] ? j[@"lyric"] : nil;
-            NSArray *ls = ACLyricLines(raw);
-
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (ls.count) [self lyricsShowWithLines:ls];
-                else if (quiet) [self lyricClearBar];
-                else [self updateMusicNow:@"这首歌没有歌词"];
-            });
-        }] resume];
+        });
     }
 }
 
@@ -13194,6 +13357,7 @@ static UIImage *ACNELogoImage(void)
     gLyricBar = nil;
 
     gLyricListLabels = nil;
+    gLyricListing = NO;
     [self lyricListMode:NO];
 
     [self glowLyricBtns:NO];
@@ -13385,6 +13549,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     gLyricPair = -99;
     gLyricFading = NO;
     gLyricOn = YES;
+    gLyricListing = YES;
     gLyricVisible = gLyricWant;
     gLyricAw = 0.0;
     gLyricBw = 0.0;
