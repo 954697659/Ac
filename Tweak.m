@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.5";
+static NSString * const kACVersion     = @"1.8.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -9652,7 +9652,8 @@ static NSMutableArray *ACQQRadioRows(NSDictionary *j)
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!out.count) {
-                [self updateMusicNow:@"QQ 那边没搜到，换个关键词"];
+                [self updateMusicNow:(ACQQLogged() ? @"QQ 音乐没搜到，换个关键词"
+                                                   : @"先登录 QQ 音乐再搜索")];
                 return;
             }
 
@@ -12000,12 +12001,13 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!out.count) {
-                [self updateMusicNow:@"没搜到，换个关键词试试"];
+                [self updateMusicNow:(ACNELogged() ? @"网易云没搜到，换个关键词"
+                                                   : @"先登录网易云再搜索")];
                 return;
             }
             gMusicTracks = out;
             gMusicIndex = -1;
-            gMusicListName = [NSString stringWithFormat:@"搜索：%@ · %ld 首", kw, (long)out.count];
+            gMusicListName = [NSString stringWithFormat:@"网易云：%@ · %ld 首", kw, (long)out.count];
             [self reloadMusicRows];
             [self updateMusicNow:ACMusicNowText()];
         });
@@ -12495,8 +12497,10 @@ static UIImage *ACNELogoImage(void)
 
     al = [UIAlertController alertControllerWithTitle:((gMusicSrc == 1) ? @"搜索网易云音乐" : @"搜索 QQ 音乐")
                                              message:((gMusicSrc == 1)
-                                                      ? @"只在网易云曲库里找，输入歌名或歌手"
-                                                      : @"只在 QQ 音乐曲库里找，输入歌名或歌手")
+                                                      ? (ACNELogged() ? @"只在网易云曲库里找，输入歌名或歌手"
+                                                                      : @"还没登录网易云，先去登录才能搜")
+                                                      : (ACQQLogged() ? @"只在 QQ 音乐曲库里找，输入歌名或歌手"
+                                                                      : @"还没登录 QQ 音乐，先去登录才能搜"))
                                       preferredStyle:UIAlertControllerStyleAlert];
     [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"例如：周杰伦 / 孤勇者";
@@ -12559,7 +12563,17 @@ static UIImage *ACNELogoImage(void)
 
     /* 用哪个播放器就搜哪个平台，绝不跨平台回落 */
     if (gMusicSrc == 1) {
+        if (!ACNELogged()) {
+            [self updateMusicNow:@"先登录网易云再搜索"];
+            [self setHUD:@"先登录网易云，不然搜不到"];
+            return;
+        }
         [self neSearch:kw];
+        return;
+    }
+    if (!ACQQLogged()) {
+        [self updateMusicNow:@"先登录 QQ 音乐再搜索"];
+        [self setHUD:@"先登录 QQ 音乐，不然搜不到"];
         return;
     }
     [self qqSearch:kw];
