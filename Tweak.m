@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.10";
+static NSString * const kACVersion     = @"1.13.11";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -7259,14 +7259,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
             r = t;
         }
     }
-    if (r.size.width < 4.0 || r.size.height < 4.0) {
-        CGFloat dw = floor(sb.size.width * 0.44);
-        CGFloat dh = floor(dw * 0.62);
-
-        r = CGRectMake(floor((sb.size.width - dw) / 2.0),
-                       floor(sb.size.height * 0.24), dw, dh);
+    /* 既没有区域也没有已存的目标图（新建）：起始留空，画面干净，自己拖一个框 */
+    if (r.size.width >= 4.0 && r.size.height >= 4.0) {
+        _pickRect = [self pickClampRect:r];
+    } else {
+        _pickRect = CGRectZero;
     }
-    _pickRect = [self pickClampRect:r];
 
     /* ---------- 全屏遮罩 ---------- */
     [_mask removeFromSuperview];
@@ -7737,6 +7735,48 @@ static BOOL ACSetSystemVolume(CGFloat v)
     CGRect outs[4];
     int i;
 
+    if (r.size.width < 2.0 || r.size.height < 2.0) {
+        CGFloat sz;
+
+        /* 空框状态：不画框、不压暗，只留一句提示让人自己拖 */
+        _pickRect = CGRectZero;
+
+        if (all) all.hidden = YES;
+        for (sz = 0; sz < 4; sz += 1) {
+            UIView *v = [_mask viewWithTag:9601 + (NSInteger)sz];
+
+            if (v) v.hidden = YES;
+        }
+        if (band) {
+            band.hidden = YES;
+            band.frame = CGRectZero;
+        }
+        for (sz = 0; sz < 4; sz += 1) {
+            UIView *h = [_mask viewWithTag:9625 + (NSInteger)sz];
+            UIView *tw = [_mask viewWithTag:9621 + (NSInteger)sz];
+
+            if (h) h.hidden = YES;
+            if (tw) tw.hidden = YES;
+        }
+        {
+            UILabel *lb = (UILabel *)[_mask viewWithTag:9630];
+            UILabel *hint = (UILabel *)[_mask viewWithTag:999];
+
+            if ([lb isKindOfClass:[UILabel class]]) lb.hidden = YES;
+            if ([hint isKindOfClass:[UILabel class]])
+                hint.text = @"拖一个框，框住要识别的地方";
+        }
+        if (_pickPreview) _pickPreview.image = nil;
+        {
+            UILabel *a = (UILabel *)[_pickCard viewWithTag:9631];
+            UILabel *bb = (UILabel *)[_pickCard viewWithTag:9632];
+
+            if ([a isKindOfClass:[UILabel class]]) a.text = @"X --  Y --";
+            if ([bb isKindOfClass:[UILabel class]]) bb.text = @"宽 --  高 --";
+        }
+        return;
+    }
+
     r = [self pickClampRect:r];
     _pickRect = r;
 
@@ -7757,7 +7797,20 @@ static BOOL ACSetSystemVolume(CGFloat v)
         v.frame = outs[i];
     }
 
+    if (band) band.hidden = NO;
     band.frame = r;
+
+    {
+        UILabel *hint = (UILabel *)[_mask viewWithTag:999];
+
+        if ([hint isKindOfClass:[UILabel class]])
+            hint.text = @"框内双指改框大小 · 空白双指缩放画面";
+    }
+    {
+        UILabel *lb = (UILabel *)[_mask viewWithTag:9630];
+
+        if ([lb isKindOfClass:[UILabel class]]) lb.hidden = NO;
+    }
 
     {
         UIView *ga = [_mask viewWithTag:9640];
@@ -7921,6 +7974,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         br = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
                         fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
         br = [self pickClampRect:br];
+        _band.hidden = NO;
         _band.frame = br;
         if (_pickPreview) _pickPreview.hidden = YES;
         return;
@@ -8601,7 +8655,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!step) return;
 
     if (!shot || r.size.width < 3.0 || r.size.height < 3.0) {
-        [self setHUD:@"框太小了，拖大一点"];
+        [self setHUD:@"先在画面上拖一个框"];
         return;
     }
 
