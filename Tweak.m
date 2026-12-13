@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.52";
+static NSString * const kACVersion     = @"1.12.53";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4032,27 +4032,29 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panelInner.layer.cornerRadius = 20;
     _panelInner.layer.masksToBounds = YES;
     _panelInner.layer.borderWidth = 1.0;
-    _panelInner.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.46].CGColor;
+    _panelInner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
     [_panel addSubview:_panelInner];
 
+    shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
+    shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    shade.backgroundColor = [ACInk() colorWithAlphaComponent:0.38];
+    shade.userInteractionEnabled = NO;
+    [_panelInner addSubview:shade];
+
+    /* 顶部白色反光 15%→5%→0，随面板尺寸自适应 */
     {
         CAGradientLayer *gl = [CAGradientLayer layer];
 
         gl.frame = _panelInner.bounds;
-        gl.colors = @[(id)[ACNeon() colorWithAlphaComponent:0.09].CGColor,
-                      (id)[ACNeon() colorWithAlphaComponent:0.02].CGColor,
-                      (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor];
-        gl.locations = @[@0.0, @0.40, @1.0];
-        gl.startPoint = CGPointMake(0.0, 0.0);
-        gl.endPoint = CGPointMake(0.0, 1.0);
-        [_panelInner.layer insertSublayer:gl atIndex:0];
+        gl.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
+                      (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
+                      (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        gl.locations = @[@0.0, @0.30, @0.62];
+        gl.startPoint = CGPointMake(0.5, 0.0);
+        gl.endPoint = CGPointMake(0.5, 1.0);
+        gl.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+        [_panelInner.layer addSublayer:gl];
     }
-
-    shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
-    shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [ACInk() colorWithAlphaComponent:0.96];
-    shade.userInteractionEnabled = NO;
-    [_panelInner addSubview:shade];
 
     _accent = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 3)];
     _accent.userInteractionEnabled = NO;
