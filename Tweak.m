@@ -153,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.58";
+static NSString * const kACVersion     = @"1.12.59";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -7006,12 +7006,20 @@ static BOOL ACSetSystemVolume(CGFloat v)
     sz.layer.masksToBounds = YES;
     [_mask addSubview:sz];
 
-    hint = [self label:@"拖动选区移动 · 拖四角圆点缩放" size:10.5
+    hint = [self label:@"拖动选区移动 · 拖四角缩放 · 框外拖动重新框选" size:10.5
                  color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
     hint.tag = 999;
     hint.frame = CGRectMake(0, 20.0, sb.size.width, 16.0);
     [_mask addSubview:hint];
+
+    {
+        /* 框外拖动 = 重画选区：确认前可以一直框，点确认才生效 */
+        UIPanGestureRecognizer *rp = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                           action:@selector(onPickMaskPan:)];
+        rp.maximumNumberOfTouches = 1;
+        [_mask addGestureRecognizer:rp];
+    }
 
     /* ---------- 取点面板 ---------- */
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
@@ -7327,6 +7335,54 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onPickDirUp:(UIButton *)b
 {
     [self pickStopTimer];
+}
+
+- (void)onPickMaskPan:(UIPanGestureRecognizer *)g
+{
+    CGPoint p = [g locationInView:_mask];
+    CGRect br;
+
+    if (!_mask || !_band) return;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        /* 框内及边角附近留给移动 / 缩放，只有明确在框外才重画 */
+        if (CGRectContainsPoint(CGRectInset(_pickRect, -26.0, -26.0), p)) {
+            _pickMode = 0;
+            return;
+        }
+        _dragStart = p;
+        _pickRect0 = _pickRect;
+        _pickMode = 4;
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        if (_pickMode != 4) return;
+
+        br = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
+                        fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+        br = [self pickClampRect:br];
+        _band.frame = br;
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled) {
+        if (_pickMode != 4) return;
+        _pickMode = 0;
+
+        br = _band.frame;
+        if (br.size.width < 24.0 || br.size.height < 24.0) {
+            br = _pickRect0;
+            [self pickApplyRect:br];
+            [self setHUD:@"框太小，已还原"];
+            return;
+        }
+
+        [self pickApplyRect:br];
+        [self setHUD:@"新框已就位，点确认生效"];
+        return;
+    }
 }
 
 - (void)onPickBandPan:(UIPanGestureRecognizer *)g
