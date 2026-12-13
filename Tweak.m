@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.3";
+static NSString * const kACVersion     = @"1.9.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2461,7 +2461,6 @@ static NSString *ACQQAvatarURL(void)
 - (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel;
 - (void)holdTapBegan:(UILongPressGestureRecognizer *)g;
 - (void)holdSwipeBegan:(UILongPressGestureRecognizer *)g;
-- (void)holdPickBegan:(UILongPressGestureRecognizer *)g;
 - (void)stopHoldTimers;
 - (void)restoreOverlayAfterPick;
 - (UISlider *)acVolumeSliderIn:(UIView *)v;
@@ -15788,32 +15787,6 @@ completionHandler:^(BOOL ok) {
     }
 }
 
-- (void)holdPickBegan:(UILongPressGestureRecognizer *)g
-{
-    UIButton *b = (UIButton *)g.view;
-
-    if (g.state == UIGestureRecognizerStateBegan) {
-        [self stopHoldTimers];
-        [self nudgePick:b];
-
-        __weak typeof(self) ws = self;
-        __weak UIButton *wb = b;
-        NSTimer *tm = [NSTimer timerWithTimeInterval:0.05 repeats:YES
-                                                block:^(NSTimer *t) {
-            __strong typeof(ws) ss = ws;
-            UIButton *bb = wb;
-            if (!ss || !bb) { [t invalidate]; return; }
-            [ss nudgePick:bb];
-        }];
-        gPickNudgeTimer = tm;
-        [[NSRunLoop mainRunLoop] addTimer:tm forMode:NSRunLoopCommonModes];
-    } else if (g.state == UIGestureRecognizerStateEnded ||
-               g.state == UIGestureRecognizerStateCancelled ||
-               g.state == UIGestureRecognizerStateFailed) {
-        [self stopHoldTimers];
-    }
-}
-
 - (void)cancelTapPoint:(UIButton *)btn
 {
     [self removeMask];
@@ -16097,8 +16070,9 @@ completionHandler:^(BOOL ok) {
 
     r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
     _pickRect = r;
-    if (!_pickCard) [self buildPickCard];
-    [self refreshPickPreview];
+
+    /* 拖完即生效，不再弹第二层「框选区域」微调窗 */
+    [self confirmPick:nil];
 }
 
 - (UIButton *)padBtn:(NSString *)glyph tag:(NSInteger)tag action:(SEL)sel
@@ -16116,177 +16090,6 @@ completionHandler:^(BOOL ok) {
     b.tag = tag;
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
-}
-
-- (void)buildPickCard
-{
-    CGRect sb = ACScreenBounds();
-    UIView *root = self.window.rootViewController.view;
-    CGFloat w = MIN(sb.size.width - 40, 300);
-    CGFloat h = 340;
-    CGFloat y0 = sb.size.height - h - 26;
-    UIView *card, *pvBox, *hl;
-    UILabel *t, *hint, *pos, *tag;
-    UIImageView *pv;
-    UIButton *up, *left, *down, *right, *cancel, *ok;
-    UIColor *blue = [UIColor colorWithRed:0.32 green:0.64 blue:1.00 alpha:1.0];
-    UIColor *ink = [UIColor colorWithRed:0.055 green:0.065 blue:0.105 alpha:0.99];
-    CGFloat bw = (w - 38) / 2.0;
-
-    [_pickCard removeFromSuperview];
-
-    if (y0 < 40) y0 = 40;
-
-    card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2.0, y0, w, h)];
-    card.backgroundColor = ink;
-    card.layer.cornerRadius = 18;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [blue colorWithAlphaComponent:0.30].CGColor;
-    card.layer.shadowColor = [UIColor blackColor].CGColor;
-    card.layer.shadowOpacity = 0.45;
-    card.layer.shadowRadius = 22;
-    card.layer.shadowOffset = CGSizeMake(0, 12);
-    _pickCard = card;
-    [root addSubview:card];
-
-    t = [self label:@"框选区域" size:15 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(0, 9, w, 20);
-    [card addSubview:t];
-
-    hint = [self label:@"点方向键微调 · 拖标题移窗 · 双指缩放"
-                 size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.40] bold:NO];
-    hint.textAlignment = NSTextAlignmentCenter;
-    hint.frame = CGRectMake(0, 30, w, 13);
-    [card addSubview:hint];
-
-    hl = [[UIView alloc] initWithFrame:CGRectMake(14, 47, w - 28, 1)];
-    hl.backgroundColor = [blue colorWithAlphaComponent:0.16];
-    hl.userInteractionEnabled = NO;
-    [card addSubview:hl];
-
-    [self enableDragResize:card stripHeight:48.0];
-
-    pvBox = [[UIView alloc] initWithFrame:CGRectMake((w - 104) / 2.0, 56, 104, 104)];
-    pvBox.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.045];
-    pvBox.layer.cornerRadius = 12;
-    pvBox.layer.masksToBounds = YES;
-    pvBox.layer.borderWidth = 1.0;
-    pvBox.layer.borderColor = [blue colorWithAlphaComponent:0.22].CGColor;
-    [card addSubview:pvBox];
-
-    pv = [[UIImageView alloc] initWithFrame:CGRectMake(2, 2, 100, 100)];
-    pv.contentMode = UIViewContentModeScaleAspectFit;
-    pv.backgroundColor = [UIColor clearColor];
-    _pickPreview = pv;
-    [pvBox addSubview:pv];
-
-    tag = [self label:@"预览" size:8.5 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    tag.frame = CGRectMake(8, 3, 30, 11);
-    tag.userInteractionEnabled = NO;
-    [pvBox addSubview:tag];
-
-    pos = [self label:@"" size:10 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    pos.textAlignment = NSTextAlignmentCenter;
-    pos.frame = CGRectMake(0, 166, w, 13);
-    _pickPos = pos;
-    [card addSubview:pos];
-
-    {
-        CGFloat mid = w / 2.0 - 22.0;
-
-        up = [self padBtn:@"↑" tag:1 action:@selector(nudgePick:)];
-        up.frame = CGRectMake(mid, 186, 44, 44);
-        [self attachHoldRepeat:up action:@selector(holdPickBegan:)];
-        [card addSubview:up];
-
-        left = [self padBtn:@"←" tag:2 action:@selector(nudgePick:)];
-        left.frame = CGRectMake(mid - 52, 234, 44, 44);
-        [self attachHoldRepeat:left action:@selector(holdPickBegan:)];
-        [card addSubview:left];
-
-        down = [self padBtn:@"↓" tag:3 action:@selector(nudgePick:)];
-        down.frame = CGRectMake(mid, 234, 44, 44);
-        [self attachHoldRepeat:down action:@selector(holdPickBegan:)];
-        [card addSubview:down];
-
-        right = [self padBtn:@"→" tag:4 action:@selector(nudgePick:)];
-        right.frame = CGRectMake(mid + 52, 234, 44, 44);
-        [self attachHoldRepeat:right action:@selector(holdPickBegan:)];
-        [card addSubview:right];
-    }
-
-    cancel = [UIButton buttonWithType:UIButtonTypeCustom];
-    cancel.frame = CGRectMake(14, 288, bw, 36);
-    cancel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
-    cancel.layer.cornerRadius = 14;
-    cancel.layer.borderWidth = 1.0;
-    cancel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
-    cancel.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    [cancel setTitle:@"取消" forState:UIControlStateNormal];
-    [cancel setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
-    [cancel addTarget:self action:@selector(cancelPick:) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:cancel];
-
-    ok = [UIButton buttonWithType:UIButtonTypeCustom];
-    ok.frame = CGRectMake(14 + bw + 10, 288, bw, 36);
-    ok.backgroundColor = blue;
-    ok.layer.cornerRadius = 14;
-    ok.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    [ok setTitle:@"确定" forState:UIControlStateNormal];
-    [ok setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [ok addTarget:self action:@selector(confirmPick:) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:ok];
-}
-
-- (void)refreshPickPreview
-{
-    CGRect sb = ACScreenBounds();
-    CGFloat s = ACShotScale();
-    CGRect px;
-    CGImageRef cg;
-    UIImage *crop;
-
-    (void)sb;
-    _band.frame = _pickRect;
-    [self movePickCorners];
-
-    if (_pickPos) {
-        _pickPos.text = [NSString stringWithFormat:@"x %.0f   y %.0f   %.0f × %.0f",
-                         _pickRect.origin.x, _pickRect.origin.y,
-                         _pickRect.size.width, _pickRect.size.height];
-    }
-
-    if (!_pickShot || !_pickPreview) return;
-
-    px = CGRectMake(_pickRect.origin.x * s, _pickRect.origin.y * s,
-                    _pickRect.size.width * s, _pickRect.size.height * s);
-    cg = CGImageCreateWithImageInRect(_pickShot.CGImage, px);
-    if (!cg) return;
-    crop = [UIImage imageWithCGImage:cg scale:1.0 orientation:UIImageOrientationUp];
-    CGImageRelease(cg);
-    _pickPreview.image = crop;
-}
-
-- (void)nudgePick:(UIButton *)b
-{
-    CGRect sb = ACScreenBounds();
-    CGRect r = _pickRect;
-    CGFloat step = 2.0;
-
-    if (b.tag == 1) r.origin.y -= step;
-    else if (b.tag == 2) r.origin.x -= step;
-    else if (b.tag == 3) r.origin.y += step;
-    else if (b.tag == 4) r.origin.x += step;
-
-    if (r.origin.x < 0) r.origin.x = 0;
-    if (r.origin.y < 0) r.origin.y = 0;
-    if (CGRectGetMaxX(r) > sb.size.width) r.origin.x = sb.size.width - r.size.width;
-    if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
-
-    r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
-    _pickRect = r;
-    [self refreshPickPreview];
 }
 
 - (void)cancelPick:(UIButton *)b
