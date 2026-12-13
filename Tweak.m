@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.78";
+static NSString * const kACVersion     = @"1.12.82";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2486,6 +2486,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
 - (void)onPickPinch:(UIPinchGestureRecognizer *)g;
+- (void)onPickTwoPan:(UIPanGestureRecognizer *)g;
 - (void)pickApplyZoom:(CGFloat)z offset:(CGPoint)o;
 - (void)pickMoveSizeTag;
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t;
@@ -2760,6 +2761,8 @@ static void ACGlassify(UIView *v, CGFloat r)
     CGFloat        _pickZoom0;
     CGPoint        _pickZoomStart;
     CGPoint        _pickZoomCenter;
+    CGPoint        _pickPanBase;
+    BOOL           _pickTwoPanOn;
     BOOL           _panelOpen;
     id              _volSession;
     NSTimer        *_volTimer;
@@ -3533,7 +3536,7 @@ static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 bl
 static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.30 green:0.32 blue:0.37 alpha:1.0]; }
 static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.90 green:0.93 blue:0.99 alpha:0.55]; }
 /* ---- 主面板专属：深灰玻璃（不掺蓝），弹窗仍走上面的亮蓝 ---- */
-static UIColor *ACPanelTint(void) { return [UIColor colorWithRed:0.196 green:0.201 blue:0.216 alpha:1.0]; }
+static UIColor *ACPanelTint(void) { return [UIColor colorWithRed:0.228 green:0.232 blue:0.242 alpha:1.0]; }
 static UIColor *ACPanelEdge(void) { return [UIColor colorWithRed:0.86 green:0.88 blue:0.92 alpha:0.36]; }
 static UIColor *ACPanelGrey(void) { return [UIColor colorWithRed:0.62 green:0.65 blue:0.70 alpha:1.0]; }
 static UIColor *ACPanelLite(void) { return [UIColor colorWithRed:0.74 green:0.77 blue:0.82 alpha:1.0]; }
@@ -4118,8 +4121,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
             b.frame = CGRectMake(14.0 + k * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [ACPanelGrey() colorWithAlphaComponent:0.10];
-            b.layer.borderColor = [ACPanelGrey() colorWithAlphaComponent:0.50].CGColor;
+            b.backgroundColor = [UIColor colorWithRed:0.30 green:0.40 blue:0.50 alpha:0.28];
+            b.layer.borderColor = [UIColor colorWithRed:0.56 green:0.80 blue:0.94 alpha:0.92].CGColor;
             b.titleLabel.font = ACMon(13.0);
             b.tag = 9110 + k;
             if (ic) {
@@ -4137,7 +4140,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             [_panelHeader addSubview:b];
         }
         /* 右上三键：绿 / 黄 / 红 玻璃态（半透明同色底 + 同色描边 + 白图标） */
-        NSArray *rc = @[[UIColor colorWithRed:0.22 green:0.66 blue:1.00 alpha:1.0],
+        NSArray *rc = @[[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0],
                         [UIColor colorWithRed:0.98 green:0.75 blue:0.24 alpha:1.0],
                         [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0]];
 
@@ -4232,9 +4235,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _delBtn = [self roundButton:@"−" color:ACOrange() action:@selector(onDeleteMode)];
         _runBtn = [self roundButton:@"▶" color:ACGreen() action:@selector(onRun)];
         _runBtn.titleLabel.font = ACMon(16.0);
-        [_runBtn setTitleColor:ACInk() forState:UIControlStateNormal];
-        _runBtn.backgroundColor = ACPanelLite();
-        _runBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.50].CGColor;
+        [_runBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
+        _runBtn.backgroundColor = [UIColor colorWithRed:0.20 green:0.66 blue:0.38 alpha:0.92];
+        _runBtn.layer.borderColor = [UIColor colorWithRed:0.58 green:0.93 blue:0.70 alpha:0.60].CGColor;
 
         [_dock addSubview:bAdd];
         [_dock addSubview:_delBtn];
@@ -4754,7 +4757,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)updateRunBtn
 {
     [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
-    _runBtn.backgroundColor = gRunning ? ACRedC() : ACPanelLite();
+    _runBtn.backgroundColor = gRunning ? ACRedC() : [UIColor colorWithRed:0.20 green:0.66 blue:0.38 alpha:0.92];
 }
 
 #pragma mark 列表渲染
@@ -7148,7 +7151,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     sel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.50];
     sel.userInteractionEnabled = NO;
     sel.hidden = YES;
-    [[_mask viewWithTag:9701] addSubview:sel];
+    [_mask addSubview:sel];
+    [_mask bringSubviewToFront:sel];
 
     for (i = 0; i < 4; i++) {
         UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
@@ -7156,7 +7160,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         v.tag = 9601 + i;
         v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.50];
         v.userInteractionEnabled = NO;
-        [[_mask viewWithTag:9701] addSubview:v];
+        [_mask addSubview:v];
     }
 
     /* 区域模式取目标：把区域边界画出来，框出不去也有个参照 */
@@ -7168,6 +7172,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         lim.userInteractionEnabled = NO;
         lim.backgroundColor = [UIColor clearColor];
         [_mask addSubview:lim];
+        [_mask bringSubviewToFront:lim];
 
         dash.frame = lim.bounds;
         dash.path = [UIBezierPath bezierPathWithRect:lim.bounds].CGPath;
@@ -7216,7 +7221,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         inner.userInteractionEnabled = NO;
         [bar addSubview:inner];
     }
-    [[_mask viewWithTag:9701] addSubview:bar];
+    [_mask addSubview:bar];
     _band = bar;
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPickBandPan:)];
@@ -7296,7 +7301,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             tw.tag = 9621 + i;
             tw.backgroundColor = [UIColor clearColor];
             tw.userInteractionEnabled = YES;
-            [[_mask viewWithTag:9701] addSubview:tw];
+            [_mask addSubview:tw];
 
             pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                           action:@selector(onPickCornerPan:)];
@@ -7339,6 +7344,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UIPinchGestureRecognizer *pz = [[UIPinchGestureRecognizer alloc] initWithTarget:self
                                                                                 action:@selector(onPickPinch:)];
         [_mask addGestureRecognizer:pz];
+
+        {
+            /* 双指拖动画面：放大之后看别处用，两根手指一起挪 */
+            UIPanGestureRecognizer *p2 = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                               action:@selector(onPickTwoPan:)];
+            p2.minimumNumberOfTouches = 2;
+            p2.maximumNumberOfTouches = 2;
+            p2.delegate = self;
+            [_mask addGestureRecognizer:p2];
+        }
     }
 
     /* ---------- 取点面板 ---------- */
@@ -7586,7 +7601,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 if (tw) {
                     tw.frame = CGRectMake(cx - 22.0, cy - 22.0, 44.0, 44.0);
                     tw.hidden = NO;
-                    [[_mask viewWithTag:9701] bringSubviewToFront:tw];
+                    [_mask bringSubviewToFront:tw];
                 }
             }
         }
@@ -7685,8 +7700,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onPickMaskPan:(UIPanGestureRecognizer *)g
 {
-    UIView *zw = [_mask viewWithTag:9701];
-    CGPoint p = [g locationInView:(zw ? zw : _mask)];
+    CGPoint p = [g locationInView:_mask];
     CGRect br;
 
     if (!_mask || !_band) return;
@@ -7746,8 +7760,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onPickBandPan:(UIPanGestureRecognizer *)g
 {
-    UIView *zw = [_mask viewWithTag:9701];
-    CGPoint t = [g translationInView:(zw ? zw : _mask)];
+    CGPoint t = [g translationInView:_mask];
     CGRect r;
 
     if (g.state == UIGestureRecognizerStateBegan) {
@@ -7767,8 +7780,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g
 {
     NSInteger c = g.view.tag - 9621;
-    UIView *zw = [_mask viewWithTag:9701];
-    CGPoint p = [g locationInView:(zw ? zw : _mask)];
+    CGPoint p = [g locationInView:_mask];
     CGRect r0;
     CGFloat x0, y0, x1, y1, minS = 3.0;
     CGRect r;
@@ -7865,7 +7877,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
     CGRect sb = ACScreenBounds();
     CGRect r = _pickRect;
     UILabel *lb = (UILabel *)[_mask viewWithTag:9630];
-    CGFloat z = (_pickZoom > 0.0) ? _pickZoom : 1.0;
     CGFloat sw = 92.0, sh = 20.0, sy;
     CGRect sr;
 
@@ -7873,8 +7884,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!lb) return;
     if (r.size.width < 8.0 || r.size.height < 8.0) return;
 
-    sr = CGRectMake(r.origin.x * z + _pickZoomOff.x, r.origin.y * z + _pickZoomOff.y,
-                    r.size.width * z, r.size.height * z);
+    sr = r;   /* 框本身不跟画面缩放，尺寸胶囊贴在框下 */
 
     /* 尺寸贴在框外的屏幕位置：画面放大时它只跟着框跑，字本身不放大 */
     sy = CGRectGetMaxY(sr) + 7.0;
@@ -7897,11 +7907,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (![_mask viewWithTag:9700]) return;
 
     if (g.state == UIGestureRecognizerStateBegan) {
+        _pickTwoPanOn = NO;
         _pickZoom0 = (_pickZoom > 0.0) ? _pickZoom : 1.0;
         _pickZoomCenter = [g locationInView:_mask];
         /* 记住手指中心压住的那一点画面坐标，缩放全程钉住它 */
         _pickZoomStart = CGPointMake((_pickZoomCenter.x - _pickZoomOff.x) / _pickZoom0,
                                      (_pickZoomCenter.y - _pickZoomOff.y) / _pickZoom0);
+        return;
+    }
+    if (g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        _pickTwoPanOn = NO;
         return;
     }
     if (g.state != UIGestureRecognizerStateChanged &&
@@ -7911,7 +7927,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (z < 1.0) z = 1.0;
     if (z > 5.0) z = 5.0;
 
-    c = [g locationInView:_mask];
+    /* 锚点用开始时两指中心：按住哪块就放大哪块，捏合过程画面不跟着手漂 */
+    c = _pickZoomCenter;
     o.x = c.x - _pickZoomStart.x * z;
     o.y = c.y - _pickZoomStart.y * z;
 
@@ -7923,9 +7940,48 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _pickZoom = z;
     _pickZoomOff = o;
+    _pickTwoPanOn = (g.state == UIGestureRecognizerStateChanged);
 
     [self pickApplyZoom:z offset:o];
     [self pickMoveSizeTag];
+}
+
+/* 双指拖动：放大后平移画面，框和虚框钉在屏幕上不动 */
+- (void)onPickTwoPan:(UIPanGestureRecognizer *)g
+{
+    CGRect sb = ACScreenBounds();
+    CGPoint t, o;
+    CGFloat z;
+
+    if (!_mask) return;
+    if (![_mask viewWithTag:9700]) return;
+
+    z = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _pickPanBase = _pickZoomOff;
+        [g setTranslation:CGPointZero inView:_mask];
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateChanged &&
+        g.state != UIGestureRecognizerStateEnded) return;
+
+    t = [g translationInView:_mask];
+    [g setTranslation:CGPointZero inView:_mask];   /* 每帧只吃增量，捏合期间不会攒位移 */
+
+    /* 捏合中把增量丢掉，免得松手那一下画面跳 */
+    if (_pickTwoPanOn || z <= 1.001) return;
+
+    o.x = _pickZoomOff.x + t.x;
+    o.y = _pickZoomOff.y + t.y;
+
+    if (o.x > 0.0) o.x = 0.0;
+    if (o.y > 0.0) o.y = 0.0;
+    if (o.x < sb.size.width - sb.size.width * z) o.x = sb.size.width - sb.size.width * z;
+    if (o.y < sb.size.height - sb.size.height * z) o.y = sb.size.height - sb.size.height * z;
+
+    _pickZoomOff = o;
+    [self pickApplyZoom:z offset:o];
 }
 
 - (void)onPickPadPinch:(UIPinchGestureRecognizer *)g
@@ -17408,7 +17464,7 @@ completionHandler:^(BOOL ok) {
     _band.layer.borderWidth = 1.5;
     _band.layer.borderColor = [UIColor colorWithRed:0.40 green:0.75 blue:1.0 alpha:1.0].CGColor;
     _band.userInteractionEnabled = NO;
-    [[_mask viewWithTag:9701] addSubview:_band];
+    [_mask addSubview:_band];
 
     if ([_mask viewWithTag:999]) {
         UILabel *h = (UILabel *)[_mask viewWithTag:999];
@@ -17428,7 +17484,7 @@ completionHandler:^(BOOL ok) {
         h.layer.borderColor = [UIColor colorWithRed:0.20 green:0.55 blue:1.0 alpha:1.0].CGColor;
         h.hidden = YES;
         h.userInteractionEnabled = NO;
-        [[_mask viewWithTag:9701] addSubview:h];
+        [_mask addSubview:h];
     }
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
@@ -17440,6 +17496,16 @@ completionHandler:^(BOOL ok) {
         UIPinchGestureRecognizer *pz = [[UIPinchGestureRecognizer alloc] initWithTarget:self
                                                                                 action:@selector(onPickPinch:)];
         [_mask addGestureRecognizer:pz];
+
+        {
+            /* 双指拖动画面：放大之后看别处用，两根手指一起挪 */
+            UIPanGestureRecognizer *p2 = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                               action:@selector(onPickTwoPan:)];
+            p2.minimumNumberOfTouches = 2;
+            p2.maximumNumberOfTouches = 2;
+            p2.delegate = self;
+            [_mask addGestureRecognizer:p2];
+        }
     }
 
     if (gPickHasLimit) {
@@ -17454,7 +17520,7 @@ completionHandler:^(BOOL ok) {
         box.tag = 9410;
         box.userInteractionEnabled = NO;
         box.backgroundColor = [UIColor clearColor];
-        [[_mask viewWithTag:9701] addSubview:box];
+        [_mask addSubview:box];
 
         dash = [CAShapeLayer layer];
         dash.frame = box.bounds;
@@ -17478,7 +17544,7 @@ completionHandler:^(BOOL ok) {
             sh.tag = 9420 + i;
             sh.userInteractionEnabled = NO;
             sh.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.30];
-            [[_mask viewWithTag:9701] addSubview:sh];
+            [_mask addSubview:sh];
         }
 
         lb = [self label:[NSString stringWithFormat:@"搜索范围 %.0f × %.0f，只能在这里面选",
@@ -17490,7 +17556,7 @@ completionHandler:^(BOOL ok) {
         lb.userInteractionEnabled = NO;
         lb.frame = CGRectMake(lim.origin.x, MAX(2.0, lim.origin.y - 16.0),
                               MAX(lim.size.width, 120.0), 14.0);
-        [[_mask viewWithTag:9701] addSubview:lb];
+        [_mask addSubview:lb];
     }
 
     /* 底部确认条：没点确认前可以一直重画框 */
@@ -17558,8 +17624,7 @@ completionHandler:^(BOOL ok) {
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
 {
     CGRect sb = ACScreenBounds();
-    UIView *zw = [_mask viewWithTag:9701];
-    CGPoint p = [g locationInView:(zw ? zw : _mask)];
+    CGPoint p = [g locationInView:_mask];
     CGFloat grab = 26.0;
     CGRect r;
     int k;
