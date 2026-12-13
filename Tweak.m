@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.5";
+static NSString * const kACVersion     = @"1.9.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -6797,7 +6797,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     CGRect sb = ACScreenBounds();
     UIView *root = self.window.rootViewController.view;
-    UIView *shade, *band, *hint;
+    UIView *shade, *band;
+    UILabel *hint;
     UIPanGestureRecognizer *pan;
 
     [_mask removeFromSuperview];
