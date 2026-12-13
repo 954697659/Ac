@@ -153,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.66";
+static NSString * const kACVersion     = @"1.12.68";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2400,7 +2400,7 @@ static NSMutableURLRequest *ACQQReq(NSString *url, NSString *body)
 static UIColor *ACQQGreen(void)
 {
     /* HUD 主题下统一用荧光绿，QQ / 网易云靠图标区分 */
-    return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0];
+    return [UIColor colorWithRed:0.24 green:0.72 blue:1.00 alpha:1.0];
 }
 
 static NSInteger ACQQGTK(void)
@@ -3497,9 +3497,9 @@ static UIImage *ACSymW(NSString *nm, CGFloat pt, UIImageSymbolWeight wt)
 }
 
 /* ---- HUD 主题：黑底 + 荧光绿细线 + 等宽字 ---- */
-static UIColor *ACInk(void)    { return [UIColor colorWithRed:0.024 green:0.033 blue:0.028 alpha:1.0]; }
-static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0]; }
-static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0]; }
+static UIColor *ACInk(void)    { return [UIColor colorWithRed:0.024 green:0.030 blue:0.048 alpha:1.0]; }
+static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.24 green:0.72 blue:1.00 alpha:1.0]; }
+static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.30 green:0.80 blue:1.00 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
 
@@ -4105,7 +4105,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             [_panelHeader addSubview:b];
         }
         /* 右上三键：绿 / 黄 / 红 玻璃态（半透明同色底 + 同色描边 + 白图标） */
-        NSArray *rc = @[[UIColor colorWithRed:0.22 green:0.80 blue:0.40 alpha:1.0],
+        NSArray *rc = @[[UIColor colorWithRed:0.22 green:0.66 blue:1.00 alpha:1.0],
                         [UIColor colorWithRed:0.98 green:0.75 blue:0.24 alpha:1.0],
                         [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0]];
 
@@ -4731,7 +4731,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     if ([type isEqualToString:@"find"]) return [UIColor colorWithRed:0.56 green:0.36 blue:0.96 alpha:1.0];
     if ([type isEqualToString:@"tap"])  return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
-    if ([type isEqualToString:@"text"]) return [UIColor colorWithRed:0.35 green:0.74 blue:0.66 alpha:1.0];
+    if ([type isEqualToString:@"text"]) return [UIColor colorWithRed:0.42 green:0.72 blue:1.00 alpha:1.0];
     if ([type isEqualToString:@"swipe"]) return [UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:1.0];
     if ([type isEqualToString:@"wait"]) return [UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:1.0];
     return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
@@ -5827,9 +5827,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
                action:@selector(onSwipeTimes:)];
         b.tag = 134;
         b.frame = CGRectMake(18, 208, iw, 34);
-        [b setTitleColor:[UIColor colorWithRed:0.36 green:0.78 blue:0.52 alpha:1.0]
+        [b setTitleColor:[UIColor colorWithRed:0.36 green:0.74 blue:1.00 alpha:1.0]
                 forState:UIControlStateNormal];
-        b.backgroundColor = [[UIColor colorWithRed:0.30 green:0.72 blue:0.48 alpha:1.0]
+        b.backgroundColor = [[UIColor colorWithRed:0.28 green:0.64 blue:1.00 alpha:1.0]
                              colorWithAlphaComponent:0.18];
         [card addSubview:b];
     }
@@ -6508,7 +6508,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [pill addSubview:lv];
 
     if (gFindTestMsg.length > 0) {
-        dot.backgroundColor = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.85 blue:0.62 alpha:1.0]
+        dot.backgroundColor = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.78 blue:1.00 alpha:1.0]
                                            : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0]);
         l.text = (gFindTestOK ? @"匹配成功" : @"未匹配");
         lv.text = [NSString stringWithFormat:@"%.2f", gFindTestScore];
@@ -6663,7 +6663,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:l];
 
     if (gFindTestMsg.length > 0) {
-        UIColor *mc = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.85 blue:0.62 alpha:1.0]
+        UIColor *mc = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.78 blue:1.00 alpha:1.0]
                                    : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0]);
         l.text = gFindTestMsg;
         l.textColor = mc;
@@ -7048,9 +7048,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
             CGFloat hy = (i < 2) ? -10.0 : (_pickRect.size.height - 10.0);
             UIView *hd = [[UIView alloc] initWithFrame:CGRectMake(hx, hy, 20.0, 20.0)];
 
-            hd.tag = 9621 + i;
+            hd.tag = 9625 + i;
             hd.backgroundColor = [UIColor clearColor];
-            hd.userInteractionEnabled = YES;
+            hd.userInteractionEnabled = NO;
             [bar addSubview:hd];
 
             /* L 形角标：两条白色小臂，比圆点更像取景框 */
@@ -7102,18 +7102,35 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 [hd addSubview:bv];
             }
 
-            pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
-                                                          action:@selector(onPickCornerPan:)];
-            pan.maximumNumberOfTouches = 1;
-            [hd addGestureRecognizer:pan];
+            /* 角标只是画，真正抓手指的是遮罩上 44pt 的大触摸层 */
         }
     }
 
-    sz = [self label:@" " size:10 color:[UIColor colorWithWhite:1.0 alpha:0.96] bold:YES];
+    {
+        /* 四角 44pt 触摸区：盖在角点上，一半在框外也能抓到，好拖 */
+        for (i = 0; i < 4; i++) {
+            UIView *tw = [[UIView alloc] initWithFrame:CGRectZero];
+
+            tw.tag = 9621 + i;
+            tw.backgroundColor = [UIColor clearColor];
+            tw.userInteractionEnabled = YES;
+            [_mask addSubview:tw];
+
+            pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                          action:@selector(onPickCornerPan:)];
+            pan.maximumNumberOfTouches = 1;
+            pan.delegate = self;
+            [tw addGestureRecognizer:pan];
+        }
+    }
+
+    sz = [self label:@" " size:10.5 color:[UIColor colorWithWhite:1.0 alpha:0.96] bold:YES];
     sz.tag = 9630;
     sz.textAlignment = NSTextAlignmentCenter;
+    sz.frame = CGRectMake(CGRectGetMidX(_pickRect) - 46.0, CGRectGetMaxY(_pickRect) + 7.0,
+                          92.0, 20.0);
     sz.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.78];
-    sz.layer.cornerRadius = 8.0;
+    sz.layer.cornerRadius = 9.0;
     sz.layer.masksToBounds = YES;
     sz.layer.borderWidth = 1.0;
     sz.layer.borderColor = [UIColor colorWithRed:0.50 green:0.80 blue:1.00 alpha:0.55].CGColor;
@@ -7131,6 +7148,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UIPanGestureRecognizer *rp = [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                                            action:@selector(onPickMaskPan:)];
         rp.maximumNumberOfTouches = 1;
+        rp.delegate = self;
         [_mask addGestureRecognizer:rp];
     }
 
@@ -7356,27 +7374,42 @@ static BOOL ACSetSystemVolume(CGFloat v)
         CGFloat bw = r.size.width;
         CGFloat bh = r.size.height;
 
-        [[_mask viewWithTag:9621] setFrame:CGRectMake(-10.0, -10.0, 20.0, 20.0)];
-        [[_mask viewWithTag:9622] setFrame:CGRectMake(bw - 10.0, -10.0, 20.0, 20.0)];
-        [[_mask viewWithTag:9623] setFrame:CGRectMake(-10.0, bh - 10.0, 20.0, 20.0)];
-        [[_mask viewWithTag:9624] setFrame:CGRectMake(bw - 10.0, bh - 10.0, 20.0, 20.0)];
+        [[_mask viewWithTag:9625] setFrame:CGRectMake(-10.0, -10.0, 20.0, 20.0)];
+        [[_mask viewWithTag:9626] setFrame:CGRectMake(bw - 10.0, -10.0, 20.0, 20.0)];
+        [[_mask viewWithTag:9627] setFrame:CGRectMake(-10.0, bh - 10.0, 20.0, 20.0)];
+        [[_mask viewWithTag:9628] setFrame:CGRectMake(bw - 10.0, bh - 10.0, 20.0, 20.0)];
 
         {
             int ci;
 
             for (ci = 0; ci < 4; ci++) {
-                UIView *h = [_mask viewWithTag:9621 + ci];
+                UIView *h = [_mask viewWithTag:9625 + ci];
+                UIView *tw = [_mask viewWithTag:9621 + ci];
+                CGFloat cx = ((ci % 2 == 0) ? r.origin.x : CGRectGetMaxX(r));
+                CGFloat cy = ((ci < 2) ? r.origin.y : CGRectGetMaxY(r));
 
                 if (h) h.hidden = NO;
+                if (tw) {
+                    tw.frame = CGRectMake(cx - 22.0, cy - 22.0, 44.0, 44.0);
+                    tw.hidden = NO;
+                    [_mask bringSubviewToFront:tw];
+                }
             }
         }
     }
 
     sz = (UILabel *)[_mask viewWithTag:9630];
     if ([sz isKindOfClass:[UILabel class]]) {
+        CGFloat sw = 92.0, sh = 20.0, sy;
+
+        /* 尺寸压在框外面、正中下方；下方没地方就翻到框上方 */
+        sy = CGRectGetMaxY(r) + 7.0;
+        if (sy + sh > sb.size.height - 6.0) sy = r.origin.y - sh - 7.0;
+        if (sy < 24.0) sy = CGRectGetMaxY(r) + 6.0;
+
         sz.text = [NSString stringWithFormat:@"%.0f × %.0f", r.size.width, r.size.height];
-        sz.frame = CGRectMake(r.origin.x + 7.0, r.origin.y + 7.0,
-                              MAX(76.0, r.size.width - 14.0), 18.0);
+        sz.frame = CGRectMake(CGRectGetMidX(r) - sw / 2.0, sy, sw, sh);
+        [_mask bringSubviewToFront:sz];
     }
 
     [self pickRefreshLoupe];
@@ -7488,7 +7521,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         {
             int ci;
 
-            for (ci = 0; ci < 4; ci++) {
+            for (ci = 0; ci < 8; ci++) {
                 UIView *h = [_mask viewWithTag:9621 + ci];
 
                 if (h) h.hidden = YES;
@@ -7663,6 +7696,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t
 {
     UIView *v = t.view;
+
+    /* 遮罩自己的拖动别抢角上的触摸，不然四角拖不动 */
+    if (g.view == _mask) {
+        UIView *w = v;
+
+        while (w && w != _mask) {
+            if (w.tag >= 9621 && w.tag <= 9624) return NO;
+            w = w.superview;
+        }
+        return YES;
+    }
 
     if (g.view.tag != 8888) return YES;
 
@@ -9959,7 +10003,7 @@ static UIColor *ACLyricTint(void)
 
     if (i < 0) i += 8;
     if (!cols) {
-        cols = @[[UIColor colorWithRed:0.30 green:1.00 blue:0.55 alpha:1.0],
+        cols = @[[UIColor colorWithRed:0.30 green:0.80 blue:1.00 alpha:1.0],
                  [UIColor colorWithRed:0.20 green:0.95 blue:1.00 alpha:1.0],
                  [UIColor colorWithRed:0.30 green:0.55 blue:1.00 alpha:1.0],
                  [UIColor colorWithRed:0.72 green:0.35 blue:1.00 alpha:1.0],
@@ -15773,7 +15817,7 @@ completionHandler:^(BOOL ok) {
 
     [self actionRow:card rect:CGRectMake(12, 154, iw, 46)
               title:@"提示" sub:@"顶部显示文字"
-              color:[UIColor colorWithRed:0.28 green:0.66 blue:0.58 alpha:0.85]
+              color:[UIColor colorWithRed:0.42 green:0.74 blue:1.00 alpha:0.85]
               block:^{ [self addText]; }];
 
     [self actionRow:card rect:CGRectMake(12, 206, iw, 46)
@@ -15926,7 +15970,7 @@ completionHandler:^(BOOL ok) {
                 title:@"配置管理"
                   sub:@"查看、加载或删除配置"
                symbol:@"folder.fill"
-                color:[UIColor colorWithRed:0.32 green:0.78 blue:0.45 alpha:1.0]
+                color:[UIColor colorWithRed:0.32 green:0.72 blue:1.00 alpha:1.0]
                 block:^{ [self showConfigs:YES]; }];
 
     y = [self funcRowS:card y:y width:w
@@ -16403,12 +16447,12 @@ completionHandler:^(BOOL ok) {
         _swLine.layer.cornerRadius = 1.5;
         [_mask addSubview:_swLine];
 
-        _swDotA = [self swipeDotWithColor:[UIColor colorWithRed:0.34 green:0.78 blue:0.53 alpha:1.0]];
+        _swDotA = [self swipeDotWithColor:[UIColor colorWithRed:0.34 green:0.74 blue:1.00 alpha:1.0]];
         _swDotB = [self swipeDotWithColor:[UIColor colorWithRed:0.93 green:0.45 blue:0.66 alpha:1.0]];
         [_mask addSubview:_swDotA];
         [_mask addSubview:_swDotB];
 
-        _swLabA = [self swipeTag:@"起点" color:[UIColor colorWithRed:0.28 green:0.70 blue:0.47 alpha:1.0]];
+        _swLabA = [self swipeTag:@"起点" color:[UIColor colorWithRed:0.26 green:0.60 blue:1.00 alpha:1.0]];
         _swLabB = [self swipeTag:@"终点" color:[UIColor colorWithRed:0.88 green:0.32 blue:0.55 alpha:1.0]];
         [_mask addSubview:_swLabA];
         [_mask addSubview:_swLabB];
@@ -16654,7 +16698,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)swipeSelect
 {
-    UIColor *onG = [[UIColor colorWithRed:0.28 green:0.70 blue:0.47 alpha:1.0] colorWithAlphaComponent:0.85];
+    UIColor *onG = [[UIColor colorWithRed:0.26 green:0.60 blue:1.00 alpha:1.0] colorWithAlphaComponent:0.85];
     UIColor *onP = [[UIColor colorWithRed:0.88 green:0.32 blue:0.55 alpha:1.0] colorWithAlphaComponent:0.85];
     UIColor *off = [UIColor colorWithWhite:1.0 alpha:0.10];
     BOOL a = (_swWhich != 1);
