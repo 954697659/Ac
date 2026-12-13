@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.4";
+static NSString * const kACVersion     = @"1.13.6";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2175,6 +2175,82 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
     return gRunning;
 }
 
+#pragma mark - 连续相似度
+
+/* Matcher 给的分数基本只有 0 和 1 两个极端，看不出到底像到几成。
+   这里在最像的位置上再算一次灰度零均值归一化互相关（ZNCC），
+   结果天然落在 0~1 之间，面板显示的就是这个连续值。 */
+static double ACZNCCInPlace(const uint8_t *s, int sw, int sh,
+                            const uint8_t *t, int tw, int th, int ox, int oy)
+{
+    double sa = 0.0, saa = 0.0, sb = 0.0, sbb = 0.0, sab = 0.0;
+    double n = 0.0;
+    double va, vb, cov, den, r;
+    int x, y, step = 1;
+
+    if (!s || !t || tw < 3 || th < 3) return 0.0;
+    if (ox < 0) ox = 0;
+    if (oy < 0) oy = 0;
+    if (ox + tw > sw) ox = sw - tw;
+    if (oy + th > sh) oy = sh - th;
+    if (ox < 0 || oy < 0) return 0.0;
+
+    /* 模板特别大时抽点算，省时间也不影响判断 */
+    if ((long)tw * (long)th > 120000) step = 2;
+
+    for (y = 0; y < th; y += step) {
+        const uint8_t *sr = s + (size_t)(oy + y) * (size_t)sw + ox;
+        const uint8_t *tr = t + (size_t)y * (size_t)tw;
+
+        for (x = 0; x < tw; x += step) {
+            double a = (double)sr[x];
+            double b = (double)tr[x];
+
+            sa += a;
+            saa += a * a;
+            sb += b;
+            sbb += b * b;
+            sab += a * b;
+            n += 1.0;
+        }
+    }
+
+    if (n < 4.0) return 0.0;
+
+    va = n * saa - sa * sa;
+    vb = n * sbb - sb * sb;
+    cov = n * sab - sa * sb;
+    den = sqrt(va * vb);
+
+    if (!(den > 1e-6)) return 0.0;
+
+    r = cov / den;
+    if (r < 0.0) r = 0.0;
+    if (r > 1.0) r = 1.0;
+    return r;
+}
+
+/* 在命中点上下左右各挪一格取最大，避免因为差半个像素把分数压低 */
+static double ACBestZNCC(const uint8_t *s, int sw, int sh,
+                         const uint8_t *t, int tw, int th, int ox, int oy)
+{
+    double best = ACZNCCInPlace(s, sw, sh, t, tw, th, ox, oy);
+    int dx, dy;
+
+    if ((long)tw * (long)th > 100000) return best;
+
+    for (dy = -1; dy <= 1; dy++) {
+        for (dx = -1; dx <= 1; dx++) {
+            double v;
+
+            if (dx == 0 && dy == 0) continue;
+            v = ACZNCCInPlace(s, sw, sh, t, tw, th, ox + dx, oy + dy);
+            if (v > best) best = v;
+        }
+    }
+    return best;
+}
+
 #pragma mark - 穿透视图与窗口
 
 @interface ACPassView : UIView
@@ -2485,6 +2561,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickBandPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
+- (void)onPickBandLong:(UILongPressGestureRecognizer *)g;
+- (void)onPickCardLong:(UILongPressGestureRecognizer *)g;
 - (void)onPickPinch:(UIPinchGestureRecognizer *)g;
 - (void)onMaskDoubleTap:(UITapGestureRecognizer *)g;
 - (void)onPickTwoPan:(UIPanGestureRecognizer *)g;
@@ -2765,6 +2843,13 @@ static void ACGlassify(UIView *v, CGFloat r)
     CGPoint        _pickZoomCenter;
     CGPoint        _pickPanBase;
     BOOL           _pickTwoPanOn;
+    BOOL           _pickLongOn;
+    NSInteger      _pickLongCorner;
+    CGPoint        _pickLongPt;
+    CGRect         _pickLongRect;
+    BOOL           _pickCardDragOn;
+    CGPoint        _pickCardHome;
+    CGPoint        _pickCardPt;
     BOOL           _panelOpen;
     id              _volSession;
     NSTimer        *_volTimer;
@@ -7289,6 +7374,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [bar addGestureRecognizer:pan];
 
     {
+        /* 长按选框：按在四个角就缩放，按在中间就整体平移 */
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(onPickBandLong:)];
+
+        lp.minimumPressDuration = 0.18;
+        lp.allowableMovement = 2000.0;
+        lp.cancelsTouchesInView = NO;
+        [bar addGestureRecognizer:lp];
+    }
+
+    {
         for (i = 0; i < 4; i++) {
             /* 四个角手柄一开始就按四角摆好，别全堆在左上角等触摸才散开 */
             CGFloat hx = (i % 2 == 0) ? -10.0 : (_pickRect.size.width - 10.0);
@@ -7383,7 +7479,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     sz.layer.borderColor = [UIColor colorWithRed:0.50 green:0.80 blue:1.00 alpha:0.55].CGColor;
     [_mask addSubview:sz];
 
-    hint = [self label:@"拖动选区移动 · 拖四角缩放 · 框外拖动重新框选" size:10.5
+    hint = [self label:@"长按框内平移 · 长按四角缩放 · 框外拖动重新框选" size:10.5
                  color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
     hint.tag = 999;
@@ -7430,10 +7526,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self shadeLowerWindows];
     _pickCard = card;
 
-    pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPickCardPan:)];
-    pan.maximumNumberOfTouches = 1;
-    pan.delegate = self;
-    [card addGestureRecognizer:pan];
+    {
+        /* 长按面板空白处再拖，面板才跟着走，平时手指划过不会把面板带走 */
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(onPickCardLong:)];
+
+        lp.minimumPressDuration = 0.28;
+        lp.allowableMovement = 2000.0;
+        lp.cancelsTouchesInView = NO;
+        lp.delegate = self;
+        [card addGestureRecognizer:lp];
+    }
 
     l = [self label:@"取点" size:14 color:[UIColor whiteColor] bold:YES];
     l.frame = CGRectMake(16, 6, 120, 22);
@@ -7480,9 +7583,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 右上空白区：说明文字 */
     {
-        NSArray *ht = @[@"拖动移动", @"单击走格", @"双指缩放", @"重载截图", @"确认采用"];
+        NSArray *ht = @[@"拖动移动", @"单击走格", @"双指缩放", @"长按移面板",
+                        @"重载截图", @"确认采用"];
 
-        for (i = 0; i < 5; i++) {
+        for (i = 0; i < 6; i++) {
             l = [self label:ht[i] size:8.5
                      color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
 
@@ -7829,6 +7933,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
     if (g.state != UIGestureRecognizerStateChanged &&
         g.state != UIGestureRecognizerStateEnded) return;
+    if (_pickLongOn) return;
 
     r = _pickRect0;
     r.origin.x += t.x;
@@ -7851,6 +7956,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
     if (g.state != UIGestureRecognizerStateChanged &&
         g.state != UIGestureRecognizerStateEnded) return;
+    if (_pickLongOn) return;
 
     r0 = _pickRect0;
     x0 = r0.origin.x;
@@ -8119,6 +8225,139 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     return YES;
+}
+
+- (void)onPickBandLong:(UILongPressGestureRecognizer *)g
+{
+    CGPoint p = [g locationInView:_mask];
+    CGFloat grab = 36.0;
+    CGFloat minS = 3.0;
+    CGRect r;
+    CGFloat x0, y0, x1, y1;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        CGRect cur = _pickRect;
+        CGFloat best = 1e9;
+        NSInteger i, c = -1;
+
+        /* 离哪个角最近就在哪个角缩放，都不近就当整体平移 */
+        for (i = 0; i < 4; i++) {
+            CGFloat cx = ((i % 2 == 0) ? cur.origin.x : CGRectGetMaxX(cur));
+            CGFloat cy = ((i < 2) ? cur.origin.y : CGRectGetMaxY(cur));
+            CGFloat dx = p.x - cx;
+            CGFloat dy = p.y - cy;
+            CGFloat d = sqrt(dx * dx + dy * dy);
+
+            if (d < best) {
+                best = d;
+                c = i;
+            }
+        }
+
+        _pickLongOn = YES;
+        _pickLongCorner = (best <= grab) ? c : -1;
+        _pickLongPt = p;
+        _pickLongRect = cur;
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        if (!_pickLongOn) return;
+
+        if (_pickLongCorner < 0) {
+            r = _pickLongRect;
+            r.origin.x += (p.x - _pickLongPt.x);
+            r.origin.y += (p.y - _pickLongPt.y);
+            [self pickApplyRect:r];
+            return;
+        }
+
+        {
+            CGRect r0 = _pickLongRect;
+
+            x0 = r0.origin.x;
+            y0 = r0.origin.y;
+            x1 = CGRectGetMaxX(r0);
+            y1 = CGRectGetMaxY(r0);
+        }
+
+        if (_pickLongCorner == 0 || _pickLongCorner == 2) x0 = p.x;
+        else x1 = p.x;
+        if (_pickLongCorner == 0 || _pickLongCorner == 1) y0 = p.y;
+        else y1 = p.y;
+
+        if (x1 - x0 < minS) {
+            if (_pickLongCorner == 0 || _pickLongCorner == 2) x0 = x1 - minS;
+            else x1 = x0 + minS;
+        }
+        if (y1 - y0 < minS) {
+            if (_pickLongCorner == 0 || _pickLongCorner == 1) y0 = y1 - minS;
+            else y1 = y0 + minS;
+        }
+
+        [self pickApplyRect:CGRectMake(x0, y0, x1 - x0, y1 - y0)];
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        _pickLongOn = NO;
+        _pickLongCorner = -1;
+    }
+}
+
+- (void)onPickCardLong:(UILongPressGestureRecognizer *)g
+{
+    UIView *card = g.view;
+    CGRect sb = ACScreenBounds();
+    CGSize s;
+    CGPoint p = [g locationInView:_mask];
+    CGPoint c;
+
+    if (!card) return;
+
+    s = card.frame.size;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        UIView *v = [card hitTest:[g locationInView:card] withEvent:nil];
+        BOOL blocked = NO;
+
+        while (v && v != card) {
+            if ([v isKindOfClass:[UIControl class]] || v.tag == 9650) {
+                blocked = YES;
+                break;
+            }
+            v = v.superview;
+        }
+
+        _pickCardDragOn = !blocked;
+        if (!_pickCardDragOn) return;
+
+        _pickCardHome = card.center;
+        _pickCardPt = p;
+        card.alpha = 0.94;
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        if (!_pickCardDragOn) return;
+
+        c = CGPointMake(_pickCardHome.x + (p.x - _pickCardPt.x),
+                        _pickCardHome.y + (p.y - _pickCardPt.y));
+        c.x = MAX(s.width / 2.0 + 6.0, MIN(sb.size.width - s.width / 2.0 - 6.0, c.x));
+        c.y = MAX(s.height / 2.0 + 26.0, MIN(sb.size.height - s.height / 2.0 - 10.0, c.y));
+        card.center = c;
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        if (!_pickCardDragOn) return;
+        _pickCardDragOn = NO;
+        card.alpha = 1.0;
+    }
 }
 
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g
@@ -8576,12 +8815,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
             n = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, thresh, hits, 8);
             if (n > 0) {
                 (void)regOff;
-                best = hits[0].score;
+                /* 显示连续的 ZNCC，而不是 Matcher 那个 1.00 */
+                best = ACBestZNCC(sbuf, sw, sh, tbuf, tw, th, (int)hits[0].x, (int)hits[0].y);
+                if (best <= 0.0) best = hits[0].score;
                 msg = [NSString stringWithFormat:@"成功 相似度最高%.2f", best];
             } else {
                 MatchHit probe[8];
                 int m = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, 0.0, probe, 8);
-                if (m > 0) best = probe[0].score;
+
+                if (m > 0) {
+                    best = ACBestZNCC(sbuf, sw, sh, tbuf, tw, th, (int)probe[0].x, (int)probe[0].y);
+                    if (best <= 0.0) best = probe[0].score;
+                }
                 msg = [NSString stringWithFormat:@"失败 相似度最高%.2f", best];
             }
         } else {
