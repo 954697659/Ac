@@ -239,7 +239,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.7.5";
+static NSString * const kACVersion     = @"1.7.8";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2856,6 +2856,13 @@ static void ACGlassify(UIView *v, CGFloat r)
     UIView        *_tapMark;
     UIView        *_tapCard;
     UILabel       *_tapPos;
+    UILabel       *_tapX;
+    UILabel       *_tapY;
+    UILabel       *_tapHex;
+    UILabel       *_tapRGB;
+    UIView        *_tapSwatch;
+    UIImageView   *_tapPrev;
+    UIImage       *_tapShot;
     id             _tapDone;
     id             _docPicker;
     CGPoint        _tapPoint;
@@ -2890,6 +2897,10 @@ static void ACGlassify(UIView *v, CGFloat r)
     NSMutableArray *_dragTargetArr;
     NSInteger       _dragSlot;
     BOOL            _dragCross;
+    NSMutableArray *_hoverArr;
+    CFAbsoluteTime  _hoverT;
+    CGFloat         _lastY;
+    NSInteger       _hoverTok;
     BOOL           _pickingRect;
     NSMutableDictionary *_editingStep;
     id              _swipeDone;
@@ -4088,8 +4099,22 @@ static BOOL ACSetSystemVolume(CGFloat v)
     UILabel *title, *sub;
     int i;
 
-    w = 360;
-    h = 270;
+    w = 550;
+    h = 500;
+
+    {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+        /* 一次性把面板默认尺寸换成 550×500 / 80%，之后用户自己拉的还会被记住 */
+        if ([ud integerForKey:@"AC_geo_ver"] < 2) {
+            [ud setInteger:2 forKey:@"AC_geo_ver"];
+            [ud setDouble:550.0 forKey:@"AC_panel_w"];
+            [ud setDouble:500.0 forKey:@"AC_panel_h"];
+            [ud setDouble:0.80 forKey:@"AC_panel_scale"];
+            [ud setObject:@"" forKey:@"AC_panel_center"];
+            [ud synchronize];
+        }
+    }
 
     {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -4590,7 +4615,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     NSString *c = [ud stringForKey:@"AC_panel_center"];
     CGPoint center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
 
-    _panelScale = (saved >= 0.25 && saved <= 1.0) ? (CGFloat)saved : 0.70;
+    _panelScale = (saved >= 0.25 && saved <= 1.0) ? (CGFloat)saved : 0.80;
     if (_panelScale > [self maxScaleForBounds]) _panelScale = [self maxScaleForBounds];
     _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
 
@@ -5248,6 +5273,84 @@ static BOOL ACSetSystemVolume(CGFloat v)
     return best;
 }
 
+/* 悬停在别的动作的分支上满 0.3 秒才判定「搬进去」，扫过去只当普通排序 */
+- (void)armCrossWithZone:(NSDictionary *)zone arr:(NSMutableArray *)ta y:(CGFloat)y
+{
+    NSArray *tr = objc_getAssociatedObject(ta, &kACRectsKey);
+    NSInteger slot = 0;
+    CGFloat lineY = y;
+    CGFloat indent = _dragLine.frame.origin.x;
+    CGFloat lw = _dragLine.frame.size.width;
+
+    if ([tr isKindOfClass:[NSArray class]] && tr.count > 0) {
+        NSUInteger k;
+
+        indent = CGRectGetMinX([(NSValue *)tr[0] CGRectValue]);
+        lw = CGRectGetWidth([(NSValue *)tr[0] CGRectValue]);
+        for (k = 0; k < tr.count; k++) {
+            if (y > CGRectGetMidY([(NSValue *)tr[k] CGRectValue])) slot = (NSInteger)k + 1;
+        }
+        if (slot <= 0) {
+            lineY = CGRectGetMinY([(NSValue *)tr[0] CGRectValue]) - 3;
+        } else if (slot >= (NSInteger)tr.count) {
+            lineY = CGRectGetMaxY([(NSValue *)tr[(NSUInteger)tr.count - 1] CGRectValue]) - 2;
+        } else {
+            lineY = CGRectGetMinY([(NSValue *)tr[(NSUInteger)slot] CGRectValue]) - 3;
+        }
+    } else {
+        lineY = [zone[@"top"] doubleValue] + 26;
+    }
+
+    _dragCross = YES;
+    _dragTargetArr = ta;
+    _dragSlot = slot;
+    _dragLine.backgroundColor = ACGreen();
+    _dragLine.frame = CGRectMake(indent, lineY, lw, 3);
+    _dragLine.hidden = NO;
+}
+
+- (BOOL)applyCrossAtY:(CGFloat)y
+{
+    NSDictionary *zone = [self dropZoneAtY:y];
+    NSMutableArray *ta = zone[@"arr"];
+    id dstep = _dragCard ? objc_getAssociatedObject(_dragCard, "step") : nil;
+
+    if (![ta isKindOfClass:[NSMutableArray class]]) ta = nil;
+    if (ta == _dragArr) ta = nil;
+    if ([dstep isKindOfClass:[NSDictionary class]] &&
+        ((id)[(NSDictionary *)dstep objectForKey:@"ok"] == (id)ta ||
+         (id)[(NSDictionary *)dstep objectForKey:@"fail"] == (id)ta)) {
+        ta = nil;   /* 别拖进自己的分支 */
+    }
+
+    if (ta != _hoverArr) {
+        _hoverArr = ta;
+        _hoverT = CFAbsoluteTimeGetCurrent();
+        _dragCross = NO;
+        _dragTargetArr = nil;
+
+        if (ta) {
+            NSInteger tok = ++_hoverTok;
+            NSMutableArray *want = ta;
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (tok != self->_hoverTok) return;
+                if (!self->_dragCard || !self->_dragGhost) return;
+                if (self->_hoverArr != want) return;
+                if (CFAbsoluteTimeGetCurrent() - self->_hoverT < 0.26) return;
+                [self armCrossWithZone:[self dropZoneAtY:self->_lastY] arr:want y:self->_lastY];
+            });
+        }
+    }
+
+    if (_dragCross && _dragTargetArr) {
+        [self armCrossWithZone:zone arr:_dragTargetArr y:y];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)dragGhostToY:(CGFloat)py
 {
     NSArray *rects = objc_getAssociatedObject(_dragArr, &kACRectsKey);
@@ -5256,64 +5359,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
     NSInteger slot = 0;
 
     _dragGhost.center = CGPointMake(_dragGhost.center.x, y);
+    _lastY = y;
 
-    {
-        NSDictionary *zone = [self dropZoneAtY:y];
-        NSMutableArray *ta = zone[@"arr"];
+    if ([self applyCrossAtY:y]) return;
 
-        _dragTargetArr = nil;
-        _dragCross = NO;
-
-        {
-            id dstep = _dragCard ? objc_getAssociatedObject(_dragCard, "step") : nil;
-
-            if ([dstep isKindOfClass:[NSDictionary class]] &&
-                ((id)[(NSDictionary *)dstep objectForKey:@"ok"] == (id)ta ||
-                 (id)[(NSDictionary *)dstep objectForKey:@"fail"] == (id)ta)) {
-                ta = nil;   /* 别拖进自己的分支 */
-            }
-        }
-
-        if ([ta isKindOfClass:[NSMutableArray class]] && ta != _dragArr) {
-            NSArray *tr = objc_getAssociatedObject(ta, &kACRectsKey);
-            NSInteger slot = 0;
-            CGFloat lineY = y;
-            CGFloat indent = 10;
-            CGFloat lw = _dragLine.frame.size.width;
-
-            if ([tr isKindOfClass:[NSArray class]] && tr.count > 0) {
-                NSUInteger k;
-
-                indent = CGRectGetMinX([(NSValue *)tr[0] CGRectValue]);
-                lw = CGRectGetWidth([(NSValue *)tr[0] CGRectValue]);
-                for (k = 0; k < tr.count; k++) {
-                    CGFloat my = CGRectGetMidY([(NSValue *)tr[k] CGRectValue]);
-
-                    if (y > my) slot = (NSInteger)k + 1;
-                }
-                if (slot <= 0) {
-                    lineY = CGRectGetMinY([(NSValue *)tr[0] CGRectValue]) - 3;
-                } else if (slot >= (NSInteger)tr.count) {
-                    lineY = CGRectGetMaxY([(NSValue *)tr[(NSUInteger)tr.count - 1] CGRectValue]) - 2;
-                } else {
-                    lineY = CGRectGetMinY([(NSValue *)tr[(NSUInteger)slot] CGRectValue]) - 3;
-                }
-            } else {
-                lineY = [zone[@"top"] doubleValue] + 26;
-                indent = _dragLine.frame.origin.x;
-            }
-
-            _dragTargetArr = ta;
-            _dragSlot = slot;
-            _dragCross = YES;
-            _dragLine.backgroundColor = ACGreen();
-            _dragLine.frame = CGRectMake(indent, lineY, lw, 3);
-            _dragLine.hidden = NO;
-            return;
-        }
-
-        _dragLine.backgroundColor = ACCyan();
-    }
+    _dragLine.backgroundColor = ACCyan();
 
     if ([rects isKindOfClass:[NSArray class]] && rects.count > 0) {
         NSUInteger k;
@@ -5371,6 +5421,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _dragTargetArr = nil;
         _dragSlot = 0;
         _dragCross = NO;
+        _hoverArr = nil;
+        _hoverT = 0;
+        _lastY = p.y;
+        _hoverTok++;
         _scroll.scrollEnabled = NO;
 
         _dragGhost = [[UIView alloc] initWithFrame:card.frame];
@@ -5397,7 +5451,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_holder addSubview:_dragLine];
 
         card.alpha = 0.20;
-        [self setHUD:@"拖到目标位置松手：同层改顺序，拖进别的动作里就搬过去"];
+        [self setHUD:@"拖到位置松手排序；在别的动作分支上停 0.3 秒才搬进去"];
     } else if (g.state == UIGestureRecognizerStateChanged) {
         [self dragGhostToY:p.y];
     } else {
@@ -5447,6 +5501,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _scroll.scrollEnabled = YES;
         _dragTargetArr = nil;
         _dragCross = NO;
+        _hoverArr = nil;
+        _hoverTok++;
         [self refreshList];
     }
 }
@@ -14984,6 +15040,13 @@ completionHandler:^(BOOL ok) {
     [_tapMark removeFromSuperview];
     _tapMark = nil;
     _tapPos = nil;
+    _tapX = nil;
+    _tapY = nil;
+    _tapHex = nil;
+    _tapRGB = nil;
+    _tapSwatch = nil;
+    _tapPrev = nil;
+    _tapShot = nil;
 
     [_swLine removeFromSuperview];
     _swLine = nil;
@@ -15068,6 +15131,7 @@ completionHandler:^(BOOL ok) {
     _tapDone = [done copy];
     _tapPoint = CGPointZero;
     _tapStep = 1.0;
+    _tapShot = nil;
     [_mask addGestureRecognizer:tap];
     [self setHUD:@"点屏幕上要点击的位置"];
 }
@@ -15519,30 +15583,165 @@ completionHandler:^(BOOL ok) {
 
     _tapMark = [[UIView alloc] initWithFrame:CGRectMake(_tapPoint.x - 22, _tapPoint.y - 22, 44, 44)];
     _tapMark.userInteractionEnabled = NO;
-    _tapMark.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-    _tapMark.layer.cornerRadius = 22;
-    _tapMark.layer.borderWidth = 2.0;
-    _tapMark.layer.borderColor = [UIColor colorWithRed:0.25 green:0.65 blue:1.0 alpha:1.0].CGColor;
+    _tapMark.backgroundColor = [UIColor clearColor];
+
+    {
+        UIView *ring = [[UIView alloc] initWithFrame:CGRectMake(11, 11, 22, 22)];
+        UIView *v = [[UIView alloc] initWithFrame:CGRectMake(20, -9, 1, 40)];
+        UIView *h = [[UIView alloc] initWithFrame:CGRectMake(-9, 20, 40, 1)];
+
+        ring.userInteractionEnabled = NO;
+        ring.layer.cornerRadius = 11;
+        ring.layer.borderWidth = 1.5;
+        ring.layer.borderColor = [ACGreen() colorWithAlphaComponent:0.95].CGColor;
+        ring.backgroundColor = [ACGreen() colorWithAlphaComponent:0.12];
+        [_tapMark addSubview:ring];
+
+        v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        h.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        v.userInteractionEnabled = NO;
+        h.userInteractionEnabled = NO;
+        [ring addSubview:v];
+        [ring addSubview:h];
+    }
 
     dot = [[UIView alloc] initWithFrame:CGRectMake(19, 19, 6, 6)];
     dot.userInteractionEnabled = NO;
-    dot.backgroundColor = [UIColor colorWithRed:0.35 green:0.75 blue:1.0 alpha:1.0];
+    dot.backgroundColor = [UIColor whiteColor];
     dot.layer.cornerRadius = 3;
     [_tapMark addSubview:dot];
 
     [_mask addSubview:_tapMark];
 }
 
+static BOOL ACPixelAt(UIImage *img, NSInteger x, NSInteger y,
+                     unsigned *rr, unsigned *gg, unsigned *bb)
+{
+    CGImageRef cg;
+    CGColorSpaceRef cs;
+    CGContextRef ctx;
+    unsigned char buf[4] = {0, 0, 0, 255};
+    CGFloat w, h;
+
+    if (!img) return NO;
+    cg = img.CGImage;
+    if (!cg) return NO;
+    w = (CGFloat)CGImageGetWidth(cg);
+    h = (CGFloat)CGImageGetHeight(cg);
+    if (x < 0 || y < 0 || (CGFloat)x >= w || (CGFloat)y >= h) return NO;
+
+    cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return NO;
+    ctx = CGBitmapContextCreate(buf, 1, 1, 8, 4, cs,
+                                kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+    CGContextDrawImage(ctx, CGRectMake(-(CGFloat)x, -((CGFloat)h - 1.0 - (CGFloat)y), w, h), cg);
+    CGContextRelease(ctx);
+
+    *rr = buf[0];
+    *gg = buf[1];
+    *bb = buf[2];
+    return YES;
+}
+
+static UIImage *ACCropSquare(UIImage *img, NSInteger cx, NSInteger cy, NSInteger side)
+{
+    CGImageRef cg, sub;
+    CGRect r;
+    CGFloat w, h;
+    UIImage *out;
+
+    if (!img || side < 2) return nil;
+    cg = img.CGImage;
+    if (!cg) return nil;
+
+    w = (CGFloat)CGImageGetWidth(cg);
+    h = (CGFloat)CGImageGetHeight(cg);
+    r = CGRectMake((CGFloat)(cx - side / 2), (CGFloat)(cy - side / 2), (CGFloat)side, (CGFloat)side);
+    r = CGRectIntersection(r, CGRectMake(0, 0, w, h));
+    if (r.size.width < 1.0 || r.size.height < 1.0) return nil;
+
+    sub = CGImageCreateWithImageInRect(cg, r);
+    if (!sub) return nil;
+    out = [UIImage imageWithCGImage:sub scale:1.0 orientation:UIImageOrientationUp];
+    CGImageRelease(sub);
+    return out;
+}
+
+- (UIButton *)chevBtn:(NSString *)sym tag:(NSInteger)tag action:(SEL)sel
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *ic = ACSymW(sym, 15.0, UIImageSymbolWeightSemibold);
+
+    b.tag = tag;
+    b.backgroundColor = [UIColor clearColor];
+    b.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+    if (ic) {
+        [b setImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+            forState:UIControlStateNormal];
+    }
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)refreshTapSample
+{
+    CGFloat sc = (_tapShot ? ACShotScale() : 1.0);
+    NSInteger px, py;
+    unsigned r = 0, g = 0, b = 0;
+    BOOL ok = NO;
+
+    if (_tapX) _tapX.text = [NSString stringWithFormat:@"%.0f", _tapPoint.x];
+    if (_tapY) _tapY.text = [NSString stringWithFormat:@"%.0f", _tapPoint.y];
+
+    if (!_tapShot) {
+        _tapShot = ACSnapshot();
+    }
+    if (!_tapShot) return;
+
+    px = (NSInteger)(_tapPoint.x * sc);
+    py = (NSInteger)(_tapPoint.y * sc);
+    ok = ACPixelAt(_tapShot, px, py, &r, &g, &b);
+
+    if (_tapSwatch) {
+        _tapSwatch.backgroundColor = ok
+            ? [UIColor colorWithRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1.0]
+            : [UIColor colorWithWhite:1.0 alpha:0.15];
+    }
+    if (_tapHex) {
+        _tapHex.text = ok ? [NSString stringWithFormat:@"#%02X%02X%02X", r, g, b] : @"#------";
+    }
+    if (_tapRGB) {
+        _tapRGB.text = ok ? [NSString stringWithFormat:@"r%u g%u b%u", r, g, b] : @"取不到颜色";
+    }
+    if (_tapPrev) {
+        UIImage *crop = ACCropSquare(_tapShot, px, py, 21);
+
+        _tapPrev.image = crop;
+    }
+}
+
+- (void)onRetakeTap:(UIButton *)b
+{
+    _tapShot = ACSnapshot();
+    [self refreshTapSample];
+    [self buildTapMark];
+    [self setHUD:@"已重新截屏取色"];
+}
+
 - (void)buildTapCard
 {
     CGRect sb = ACScreenBounds();
     UIView *root = self.window.rootViewController.view;
-    CGFloat w = MIN(sb.size.width - 40, 266);
-    CGFloat h = 244;
-    CGFloat bcx = w / 2.0;
+    CGFloat w = MIN(sb.size.width - 32, 300);
+    CGFloat h = 286;
     CGFloat bw = (w - 24 - 10) / 2.0;
-    CGFloat y0 = sb.size.height - h - 24;
-    UILabel *t, *hint;
+    CGFloat y0 = sb.size.height - h - 22;
+    UIView *hd, *pad, *pvBox, *cx;
+    UILabel *t, *x1, *y1;
     UIButton *b;
 
     [_tapCard removeFromSuperview];
@@ -15556,55 +15755,146 @@ completionHandler:^(BOOL ok) {
     _tapCard.layer.shadowOffset = CGSizeMake(0, 14);
     [root addSubview:_tapCard];
 
-    t = [self label:@"点击位置" size:16 color:[UIColor whiteColor] bold:YES];
-    t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(0, 8, w, 22);
+    if (!_tapShot) _tapShot = ACSnapshot();
+
+    /* 标题行：≡ 取点 + 重截 */
+    hd = [self label:@"≡" size:15 color:[UIColor colorWithWhite:1.0 alpha:0.35] bold:NO];
+    hd.frame = CGRectMake(12, 12, 18, 20);
+    [_tapCard addSubview:hd];
+
+    t = [self label:@"取点" size:15.5 color:[UIColor whiteColor] bold:YES];
+    t.frame = CGRectMake(32, 12, 90, 20);
     [_tapCard addSubview:t];
 
-    hint = [self label:@"点方向键微调，蓝圈就是实际落点" size:10.5
-                color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
-    hint.textAlignment = NSTextAlignmentCenter;
-    hint.frame = CGRectMake(0, 32, w, 14);
-    [_tapCard addSubview:hint];
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(w - 12 - 60, 11, 60, 24);
+    b.layer.cornerRadius = 12;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACGreen() colorWithAlphaComponent:0.72].CGColor;
+    b.backgroundColor = [ACGreen() colorWithAlphaComponent:0.12];
+    b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    [b setTitle:@"重截" forState:UIControlStateNormal];
+    [b setTitleColor:ACGreen() forState:UIControlStateNormal];
+    [b addTarget:self action:@selector(onRetakeTap:) forControlEvents:UIControlEventTouchUpInside];
+    [_tapCard addSubview:b];
 
-    _tapPos = [self label:[NSString stringWithFormat:@"(%.0f, %.0f)", _tapPoint.x, _tapPoint.y]
-                    size:15 color:[UIColor whiteColor] bold:YES];
-    _tapPos.textAlignment = NSTextAlignmentCenter;
-    _tapPos.frame = CGRectMake(0, 52, w, 20);
-    [_tapCard addSubview:_tapPos];
+    /* X / Y 数值 */
+    x1 = [self label:@"X" size:12.5 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:YES];
+    x1.frame = CGRectMake(12, 44, 14, 22);
+    [_tapCard addSubview:x1];
 
-    b = [self padBtn:@"↑" tag:1 action:@selector(nudgeTap:)];
-    b.frame = CGRectMake(bcx - 22, 78, 44, 44);
+    _tapX = [self label:@"0" size:18 color:[UIColor whiteColor] bold:YES];
+    _tapX.frame = CGRectMake(28, 42, 100, 24);
+    [_tapCard addSubview:_tapX];
+
+    y1 = [self label:@"Y" size:12.5 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:YES];
+    y1.frame = CGRectMake(w / 2.0, 44, 14, 22);
+    [_tapCard addSubview:y1];
+
+    _tapY = [self label:@"0" size:18 color:[UIColor whiteColor] bold:YES];
+    _tapY.frame = CGRectMake(w / 2.0 + 16, 42, 100, 24);
+    [_tapCard addSubview:_tapY];
+
+    /* 色块 + hex + rgb */
+    _tapSwatch = [[UIView alloc] initWithFrame:CGRectMake(12, 74, 20, 20)];
+    _tapSwatch.layer.cornerRadius = 5;
+    _tapSwatch.layer.borderWidth = 1.0;
+    _tapSwatch.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    _tapSwatch.userInteractionEnabled = NO;
+    [_tapCard addSubview:_tapSwatch];
+
+    _tapHex = [self label:@"#------" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.88] bold:YES];
+    _tapHex.frame = CGRectMake(38, 74, 74, 20);
+    [_tapCard addSubview:_tapHex];
+
+    _tapRGB = [self label:@"" size:10 color:[UIColor colorWithWhite:1.0 alpha:0.45] bold:NO];
+    _tapRGB.frame = CGRectMake(112, 75, 120, 18);
+    [_tapCard addSubview:_tapRGB];
+
+    /* 左边：方向盘；右边：放大取色预览 */
+    pad = [[UIView alloc] initWithFrame:CGRectMake(12, 104, 108, 108)];
+    pad.layer.cornerRadius = 14;
+    pad.layer.borderWidth = 1.0;
+    pad.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    pad.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    [_tapCard addSubview:pad];
+
+    b = [self chevBtn:@"chevron.up" tag:1 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(36, 8, 36, 30);
     [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
-    [_tapCard addSubview:b];
+    [pad addSubview:b];
 
-    b = [self padBtn:@"←" tag:2 action:@selector(nudgeTap:)];
-    b.frame = CGRectMake(bcx - 22 - 54, 128, 44, 44);
+    b = [self chevBtn:@"chevron.left" tag:2 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(8, 39, 30, 36);
     [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
-    [_tapCard addSubview:b];
+    [pad addSubview:b];
 
-    b = [self padBtn:@"↓" tag:3 action:@selector(nudgeTap:)];
-    b.frame = CGRectMake(bcx - 22, 128, 44, 44);
+    b = [self chevBtn:@"chevron.right" tag:4 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(70, 39, 30, 36);
     [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
-    [_tapCard addSubview:b];
+    [pad addSubview:b];
 
-    b = [self padBtn:@"→" tag:4 action:@selector(nudgeTap:)];
-    b.frame = CGRectMake(bcx - 22 + 54, 128, 44, 44);
+    b = [self chevBtn:@"chevron.down" tag:3 action:@selector(nudgeTap:)];
+    b.frame = CGRectMake(36, 70, 36, 30);
     [self attachHoldRepeat:b action:@selector(holdTapBegan:)];
+    [pad addSubview:b];
+
+    cx = [[UIView alloc] initWithFrame:CGRectMake(50, 50, 8, 8)];
+    cx.backgroundColor = [UIColor whiteColor];
+    cx.layer.cornerRadius = 2;
+    cx.userInteractionEnabled = NO;
+    [pad addSubview:cx];
+
+    pvBox = [[UIView alloc] initWithFrame:CGRectMake(w - 12 - 108, 104, 108, 108)];
+    pvBox.layer.cornerRadius = 12;
+    pvBox.layer.masksToBounds = YES;
+    pvBox.layer.borderWidth = 1.0;
+    pvBox.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.30].CGColor;
+    pvBox.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    [_tapCard addSubview:pvBox];
+
+    _tapPrev = [[UIImageView alloc] initWithFrame:pvBox.bounds];
+    _tapPrev.contentMode = UIViewContentModeScaleToFill;
+    _tapPrev.userInteractionEnabled = NO;
+    [pvBox addSubview:_tapPrev];
+
+    {
+        UIView *mk = [[UIView alloc] initWithFrame:CGRectMake(52, 52, 4, 4)];
+
+        mk.backgroundColor = [UIColor whiteColor];
+        mk.layer.borderWidth = 1.0;
+        mk.layer.borderColor = [UIColor blackColor].CGColor;
+        mk.userInteractionEnabled = NO;
+        [pvBox addSubview:mk];
+    }
+
+    /* 底部 取消 / 确定 */
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(12, h - 54, bw, 42);
+    b.layer.cornerRadius = 11;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACRedC() colorWithAlphaComponent:0.65].CGColor;
+    b.backgroundColor = [ACRedC() colorWithAlphaComponent:0.10];
+    b.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    [b setTitle:@"取消" forState:UIControlStateNormal];
+    [b setTitleColor:ACRedC() forState:UIControlStateNormal];
+    [b addTarget:self action:@selector(cancelTapPoint:) forControlEvents:UIControlEventTouchUpInside];
     [_tapCard addSubview:b];
 
-    b = [self padBtn:@"取消" tag:0 action:@selector(cancelTapPoint:)];
-    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    b.frame = CGRectMake(12, 186, bw, 44);
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(12 + bw + 10, h - 54, bw, 42);
+    b.layer.cornerRadius = 11;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [ACGreen() colorWithAlphaComponent:0.72].CGColor;
+    b.backgroundColor = [ACGreen() colorWithAlphaComponent:0.16];
+    b.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightBold];
+    [b setTitle:@"确定" forState:UIControlStateNormal];
+    [b setTitleColor:ACGreen() forState:UIControlStateNormal];
+    [b addTarget:self action:@selector(confirmTapPoint:) forControlEvents:UIControlEventTouchUpInside];
     [_tapCard addSubview:b];
 
-    b = [self padBtn:@"确定" tag:0 action:@selector(confirmTapPoint:)];
-    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
-    b.backgroundColor = ACBlue();
-    b.frame = CGRectMake(12 + bw + 10, 186, bw, 44);
-    [_tapCard addSubview:b];
-
-    [self enableDragResize:_tapCard stripHeight:54.0];
+    [self enableDragResize:_tapCard stripHeight:46.0];
+    [self refreshTapSample];
 }
 
 - (void)nudgeTap:(UIButton *)btn
@@ -15626,7 +15916,7 @@ completionHandler:^(BOOL ok) {
 
     _tapPoint = p;
     _tapMark.frame = CGRectMake(p.x - 22, p.y - 22, 44, 44);
-    _tapPos.text = [NSString stringWithFormat:@"(%.0f, %.0f)", p.x, p.y];
+    [self refreshTapSample];
 }
 
 - (void)attachHoldRepeat:(UIButton *)b action:(SEL)sel
