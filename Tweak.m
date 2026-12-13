@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.6";
+static NSString * const kACVersion     = @"1.13.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2566,9 +2566,11 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickPinch:(UIPinchGestureRecognizer *)g;
 - (void)onMaskDoubleTap:(UITapGestureRecognizer *)g;
 - (void)onPickTwoPan:(UIPanGestureRecognizer *)g;
+- (void)onPickTwoHold:(UILongPressGestureRecognizer *)g;
 - (void)pickApplyZoom:(CGFloat)z offset:(CGPoint)o;
 - (void)pickMoveSizeTag;
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t;
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g;
 - (void)onPickReload:(UIButton *)b;
 - (void)onPickCancel:(UIButton *)b;
 - (void)onPickConfirm:(UIButton *)b;
@@ -2850,6 +2852,11 @@ static void ACGlassify(UIView *v, CGFloat r)
     BOOL           _pickCardDragOn;
     CGPoint        _pickCardHome;
     CGPoint        _pickCardPt;
+    BOOL           _pickTwoHoldOn;
+    CGFloat        _pickHoldD0;
+    CGFloat        _pickHoldZ0;
+    CGPoint        _pickHoldO0;
+    CGPoint        _pickHoldC0;
     BOOL           _panelOpen;
     id              _volSession;
     NSTimer        *_volTimer;
@@ -7381,6 +7388,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         lp.minimumPressDuration = 0.18;
         lp.allowableMovement = 2000.0;
         lp.cancelsTouchesInView = NO;
+        lp.tag = 9770;
         [bar addGestureRecognizer:lp];
     }
 
@@ -7479,7 +7487,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     sz.layer.borderColor = [UIColor colorWithRed:0.50 green:0.80 blue:1.00 alpha:0.55].CGColor;
     [_mask addSubview:sz];
 
-    hint = [self label:@"长按框内平移 · 长按四角缩放 · 框外拖动重新框选" size:10.5
+    hint = [self label:@"按住框内拖动 · 长按角缩放 · 双指长按空白缩放画面" size:10.5
                  color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
     hint.tag = 999;
@@ -7509,6 +7517,20 @@ static BOOL ACSetSystemVolume(CGFloat v)
             p2.maximumNumberOfTouches = 2;
             p2.delegate = self;
             [_mask addGestureRecognizer:p2];
+        }
+
+        {
+            /* 双指按住空白处不放：之后两指分合就是缩放、一起挪就是平移画面，
+               一直按着不松手，可以来回调，松手才结束 */
+            UILongPressGestureRecognizer *h2 = [[UILongPressGestureRecognizer alloc]
+                initWithTarget:self action:@selector(onPickTwoHold:)];
+
+            h2.numberOfTouchesRequired = 2;
+            h2.minimumPressDuration = 0.22;
+            h2.allowableMovement = 2000.0;
+            h2.cancelsTouchesInView = NO;
+            h2.delegate = self;
+            [_mask addGestureRecognizer:h2];
         }
     }
 
@@ -7583,10 +7605,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 右上空白区：说明文字 */
     {
-        NSArray *ht = @[@"拖动移动", @"单击走格", @"双指缩放", @"长按移面板",
-                        @"重载截图", @"确认采用"];
+        NSArray *ht = @[@"按住拖动", @"单击走格", @"双指缩放", @"双指长按",
+                        @"长按移面板", @"重载截图", @"确认采用"];
 
-        for (i = 0; i < 6; i++) {
+        for (i = 0; i < 7; i++) {
             l = [self label:ht[i] size:8.5
                      color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
 
@@ -8201,6 +8223,36 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self pickApplyRect:r];
 }
 
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g
+{
+    /* 选框上的长按只在四个角生效：框内按住在中间直接拖动就行，不用等长按 */
+    if (g.tag == 9770 && _band) {
+        CGPoint p = [g locationInView:_band];
+        CGRect b = _band.bounds;
+        CGFloat grab = 44.0;
+        CGPoint cs[4];
+
+        cs[0] = CGPointMake(0, 0);
+        cs[1] = CGPointMake(b.size.width, 0);
+        cs[2] = CGPointMake(0, b.size.height);
+        cs[3] = CGPointMake(b.size.width, b.size.height);
+
+        {
+            NSInteger i;
+
+            for (i = 0; i < 4; i++) {
+                CGFloat dx = p.x - cs[i].x;
+                CGFloat dy = p.y - cs[i].y;
+
+                if (sqrt(dx * dx + dy * dy) <= grab) return YES;
+            }
+        }
+        return NO;
+    }
+
+    return YES;
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t
 {
     UIView *v = t.view;
@@ -8357,6 +8409,97 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (!_pickCardDragOn) return;
         _pickCardDragOn = NO;
         card.alpha = 1.0;
+    }
+}
+
+- (void)onPickTwoHold:(UILongPressGestureRecognizer *)g
+{
+    CGRect sb = ACScreenBounds();
+    CGPoint p;
+
+    if (!_mask) return;
+    if (![_mask viewWithTag:9700]) return;
+
+    p = [g locationInView:_mask];
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        /* 落在选框或面板上的双指不管，免得调画面时把框带跑 */
+        _pickTwoHoldOn = NO;
+        if (_pickCard && CGRectContainsPoint(_pickCard.frame, p)) return;
+        if (_pickRect.size.width > 2.0 && _pickRect.size.height > 2.0 &&
+            CGRectContainsPoint(_pickRect, p)) return;
+        if (g.numberOfTouches < 2) return;
+
+        {
+            CGPoint a = [g locationOfTouch:0 inView:_mask];
+            CGPoint b = [g locationOfTouch:1 inView:_mask];
+            CGFloat dx = b.x - a.x;
+            CGFloat dy = b.y - a.y;
+            CGFloat d = sqrt(dx * dx + dy * dy);
+
+            if (d < 20.0) d = 20.0;
+
+            _pickHoldD0 = d;
+            _pickHoldZ0 = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+            _pickHoldO0 = _pickZoomOff;
+            _pickHoldC0 = CGPointMake((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            _pickTwoHoldOn = YES;
+            _pickTwoPanOn = NO;
+        }
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        if (!_pickTwoHoldOn) return;
+        if (g.numberOfTouches < 2) return;
+
+        {
+            CGPoint a = [g locationOfTouch:0 inView:_mask];
+            CGPoint b = [g locationOfTouch:1 inView:_mask];
+            CGFloat dx = b.x - a.x;
+            CGFloat dy = b.y - a.y;
+            CGFloat d = sqrt(dx * dx + dy * dy);
+            CGFloat cx = sb.size.width / 2.0;
+            CGFloat cy = sb.size.height / 2.0;
+            CGFloat z = _pickHoldZ0 * (d / _pickHoldD0);
+            CGFloat k;
+            CGPoint c, o;
+
+            if (z < 1.0) z = 1.0;
+            if (z > 5.0) z = 5.0;
+
+            k = z / _pickHoldZ0;
+            c = CGPointMake((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+
+            /* 按下时两指中间那一点原地不动，四周跟着倍数涨；
+               两指一起挪的时候整幅画面跟着走 */
+            o.x = (c.x - cx) - k * (_pickHoldC0.x - cx - _pickHoldO0.x);
+            o.y = (c.y - cy) - k * (_pickHoldC0.y - cy - _pickHoldO0.y);
+
+            {
+                CGFloat hx = cx * (z - 1.0);
+                CGFloat hy = cy * (z - 1.0);
+
+                if (o.x > hx) o.x = hx;
+                if (o.x < -hx) o.x = -hx;
+                if (o.y > hy) o.y = hy;
+                if (o.y < -hy) o.y = -hy;
+            }
+
+            _pickZoom = z;
+            _pickZoomOff = o;
+
+            [self pickApplyZoom:z offset:o];
+            [self pickMoveSizeTag];
+        }
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        _pickTwoHoldOn = NO;
+        return;
     }
 }
 
@@ -17855,6 +17998,20 @@ completionHandler:^(BOOL ok) {
             p2.maximumNumberOfTouches = 2;
             p2.delegate = self;
             [_mask addGestureRecognizer:p2];
+        }
+
+        {
+            /* 双指按住空白处不放：之后两指分合就是缩放、一起挪就是平移画面，
+               一直按着不松手，可以来回调，松手才结束 */
+            UILongPressGestureRecognizer *h2 = [[UILongPressGestureRecognizer alloc]
+                initWithTarget:self action:@selector(onPickTwoHold:)];
+
+            h2.numberOfTouchesRequired = 2;
+            h2.minimumPressDuration = 0.22;
+            h2.allowableMovement = 2000.0;
+            h2.cancelsTouchesInView = NO;
+            h2.delegate = self;
+            [_mask addGestureRecognizer:h2];
         }
     }
 
