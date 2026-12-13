@@ -118,6 +118,8 @@ static UIColor *ACGreen(void);
 static UIColor *ACPurple(void);
 static UIColor *ACCyan(void);
 static UIColor *ACInk(void);
+static UIColor *ACGlassTint(void);
+static UIColor *ACGlassEdge(void);
 static UIColor *ACNeon(void);
 static UIFont *ACMon(CGFloat sz);
 static UIFont *ACMonBold(CGFloat sz);
@@ -151,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.55";
+static NSString * const kACVersion     = @"1.12.57";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2667,62 +2669,18 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
 @end
 
-/* 顶部反光层：backing layer 就是渐变，尺寸随 view 自适应，无需手动改 frame */
-@interface ACSheenView : UIView
-@end
-
-@implementation ACSheenView
-
-+ (Class)layerClass
-{
-    return [CAGradientLayer class];
-}
-
-- (id)initWithFrame:(CGRect)f
-{
-    self = [super initWithFrame:f];
-    if (self) {
-        CAGradientLayer *g = (CAGradientLayer *)self.layer;
-
-        self.backgroundColor = [UIColor clearColor];
-        self.userInteractionEnabled = NO;
-        g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
-                     (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                     (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-        g.locations = @[@0.0, @0.30, @0.62];
-        g.startPoint = CGPointMake(0.5, 0.0);
-        g.endPoint = CGPointMake(0.5, 1.0);
-    }
-    return self;
-}
-
-@end
-
-/* 统一弹窗玻璃：深底 62% 透 + 顶部 15%→5%→0 白色反光 + 1pt 细白描边 */
+/* 统一弹窗玻璃：灰蓝纯色底 + 1pt 蓝白细描边，无渐变 */
 static void ACGlassify(UIView *v, CGFloat r)
 {
-    CAGradientLayer *g;
     UIView *mk;
 
     if (!v) return;
     if ([v viewWithTag:9552]) return;
 
-    v.backgroundColor = [ACInk() colorWithAlphaComponent:0.38];
+    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.45];
     v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
-
-    g = [CAGradientLayer layer];
-    g.frame = v.bounds;
-    g.cornerRadius = r;
-    g.masksToBounds = YES;
-    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
-                 (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                 (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-    g.locations = @[@0.0, @0.30, @0.62];
-    g.startPoint = CGPointMake(0.5, 0.0);
-    g.endPoint = CGPointMake(0.5, 1.0);
-    [v.layer insertSublayer:g atIndex:0];
+    v.layer.borderColor = ACGlassEdge().CGColor;
 
     mk = [[UIView alloc] initWithFrame:CGRectZero];
     mk.tag = 9552;
@@ -3544,6 +3502,10 @@ static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.13 green:0.93 bl
 static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
+
+/* ---- 灰蓝玻璃主题：冷灰蓝底 + 蓝白描边，透明度仍在 62% 一线 ---- */
+static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.18 green:0.23 blue:0.38 alpha:1.0]; }
+static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.66 green:0.77 blue:0.96 alpha:0.30]; }
 /* 等宽字体走 Menlo，避开 iOS 13 才有的 monospacedSystemFontOfSize:weight:
    （部署目标是 iOS 12，用新 API 会被可用性检查拦成 error） */
 static UIFont *ACMonFace(CGFloat sz, BOOL bold)
@@ -4064,24 +4026,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panelInner.layer.cornerRadius = 20;
     _panelInner.layer.masksToBounds = YES;
     _panelInner.layer.borderWidth = 1.0;
-    _panelInner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+    _panelInner.layer.borderColor = ACGlassEdge().CGColor;
     [_panel addSubview:_panelInner];
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [ACInk() colorWithAlphaComponent:0.38];
+    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.45];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
-
-    /* 顶部白色反光 15%→5%→0，随面板尺寸自适应 */
-    {
-        ACSheenView *shv = [[ACSheenView alloc] initWithFrame:_panelInner.bounds];
-
-        shv.layer.cornerRadius = 20;
-        shv.layer.masksToBounds = YES;
-        shv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [_panelInner addSubview:shv];
-    }
 
     _accent = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 3)];
     _accent.userInteractionEnabled = NO;
@@ -13319,7 +13271,7 @@ static UIImage *ACNELogoImage(void)
     card.layer.cornerRadius = 22;
     card.layer.masksToBounds = NO;
     card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+    card.layer.borderColor = ACGlassEdge().CGColor;
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.38;
     card.layer.shadowRadius = 28;
@@ -16882,6 +16834,14 @@ completionHandler:^(BOOL ok) {
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
     [_mask addGestureRecognizer:pan];
 
+    {
+        /* 双击空白重画：框好之后想改，双击清空再拖，避免直接重拖叠框 */
+        UITapGestureRecognizer *dt = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(onMaskDoubleTap:)];
+        dt.numberOfTapsRequired = 2;
+        [_mask addGestureRecognizer:dt];
+    }
+
     if (gPickHasLimit) {
         CGRect lim = gPickLimitRect;
         CGRect sb = ACScreenBounds();
@@ -16956,10 +16916,12 @@ completionHandler:^(BOOL ok) {
     int k;
 
     if (g.state == UIGestureRecognizerStateBegan) {
+        BOOL hasRect = (_pickRect.size.width > 1 || _pickRect.size.height > 1);
+
         _dragStart = p;
         _pickMode = 0;
 
-        if (_pickRect.size.width > 1 || _pickRect.size.height > 1) {
+        if (hasRect) {
             CGPoint cs[4];
 
             cs[0] = CGPointMake(CGRectGetMinX(_pickRect), CGRectGetMinY(_pickRect));
@@ -16982,6 +16944,12 @@ completionHandler:^(BOOL ok) {
                 _pickGrab = p;
                 _pickRect0 = _pickRect;
             }
+            if (_pickMode == 0) {
+                /* 框已经存在：框外拖动不再重画，只能拖角/拖框内，避免反复框选 */
+                _pickMode = 3;
+                [self setHUD:@"框已选好，拖角改大小；双击空白可重画"];
+                return;
+            }
         }
 
         if (_pickMode == 0) {
@@ -16991,6 +16959,8 @@ completionHandler:^(BOOL ok) {
     }
 
     if (g.state == UIGestureRecognizerStateChanged) {
+        if (_pickMode == 3) return;
+
         if (_pickMode == 0) {
             CGRect br = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
                                    fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
@@ -17036,6 +17006,8 @@ completionHandler:^(BOOL ok) {
 
     if (g.state == UIGestureRecognizerStateEnded ||
         g.state == UIGestureRecognizerStateCancelled) {
+        if (_pickMode == 3) return;
+
         if (_pickMode == 0) {
             r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
                            fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
@@ -17044,6 +17016,34 @@ completionHandler:^(BOOL ok) {
             [self beginAdjustRect:_pickRect];
         }
     }
+}
+
+- (void)onMaskDoubleTap:(UITapGestureRecognizer *)g
+{
+    CGPoint p;
+
+    if (!_mask || !g) return;
+    if (_pickRect.size.width < 1 && _pickRect.size.height < 1) return;
+
+    /* 双击落在已有框上就当成移动，不清空 */
+    p = [g locationInView:_mask];
+    if (CGRectContainsPoint(_pickRect, p)) return;
+
+    _pickRect = CGRectZero;
+    _pickMode = 0;
+    _band.frame = CGRectZero;
+    [self movePickCorners];
+
+    if (_pickPos) _pickPos.text = @"拖一个框出来";
+
+    {
+        UIView *h = [_mask viewWithTag:999];
+
+        if (h && [h isKindOfClass:[UILabel class]]) {
+            ((UILabel *)h).text = @"已清空，重新拖一个框";
+        }
+    }
+    [self setHUD:@"已清空，重新拖一个框"];
 }
 
 - (void)movePickCorners
