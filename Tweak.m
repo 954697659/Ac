@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.93";
+static NSString * const kACVersion     = @"1.12.96";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -5595,6 +5595,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 新建也走取点卡：卡里就能挪能缩放，确认后才正式加进脚本，取消不留空步骤 */
     step = ACNewStep(@"find");
+    /* 新建的识图动作默认全局：不预设搜索范围，取点这一步也不改这个标记 */
+    step[@"regional"] = @NO;
+    step[@"rx"] = @0;
+    step[@"ry"] = @0;
+    step[@"rw"] = @0;
+    step[@"rh"] = @0;
     _pickNewStep = step;
 
     [self editFind:step];
@@ -6323,7 +6329,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)editFind:(NSMutableDictionary *)step
 {
     CGRect reg;
+    CGRect tb;
     BOOL hasReg;
+    BOOL hasTpl;
+    NSString *img;
 
     if (!step) return;
 
@@ -6333,20 +6342,26 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     reg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
                      [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+    tb = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
+                    [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
+    img = step[@"image"];
     hasReg = ([step[@"regional"] boolValue] &&
               reg.size.width >= 3.0 && reg.size.height >= 3.0);
+    hasTpl = ([img isKindOfClass:[NSString class]] && img.length > 0 &&
+              tb.size.width >= 3.0 && tb.size.height >= 3.0);
 
-    if (hasReg) {
-        /* 已经有搜索范围：直接弹识图卡，不用再取一次点 */
-        gPickHasLimit = YES;
+    /* 已经框过范围、或者已经取过目标图：直接弹识图卡，不再重取一次点。
+       全局动作只要取过图也走这条，点开就是卡 */
+    if (hasReg || hasTpl) {
+        gPickHasLimit = hasReg;
         gPickLimitRect = reg;
         gPickInitRect = reg;
-        gPickHasInit = YES;
+        gPickHasInit = hasReg;
         [self rebuildFindCard:step];
         return;
     }
 
-    /* 还没有范围：先进取点卡取目标，确认后自己就落到识图卡 */
+    /* 什么都没有（新建的全局动作）：先进取点卡，确认后自己就落到识图卡 */
     gPickHasLimit = NO;
     gPickInitRect = CGRectZero;
     gPickHasInit = NO;
@@ -6674,7 +6689,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (gFindTestMsg.length > 0) {
         dot.backgroundColor = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.78 blue:1.00 alpha:1.0]
                                            : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0]);
-        l.text = (gFindTestOK ? @"匹配成功" : @"未匹配");
+        l.text = (gFindTestOK ? @"匹配成功" : @"失败 × 最高");
         lv.text = [NSString stringWithFormat:@"%.2f", gFindTestScore];
     } else {
         dot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.30];
@@ -6697,6 +6712,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     l = [self label:@"匹配阈值" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.75] bold:NO];
     l.frame = CGRectMake(x1, y, w - 28.0 - 54.0, 14.0);
+    l.tag = 1204;
     [card addSubview:l];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -6829,6 +6845,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (gFindTestMsg.length > 0) {
         UIColor *mc = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.78 blue:1.00 alpha:1.0]
                                    : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0]);
+        UIView *th = [card viewWithTag:1204];
+
+        /* 有结果就把这行的「匹配阈值」顶掉，宽度放到测试按钮左边，避免两条文字叠在一起 */
+        if (th) th.hidden = YES;
+        l.frame = CGRectMake(x1, 169.0, w - 134.0 - x1 - 6.0, 14.0);
+        ((UILabel *)l).font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+        ((UILabel *)l).adjustsFontSizeToFitWidth = YES;
+        ((UILabel *)l).minimumScaleFactor = 0.72;
         l.text = gFindTestMsg;
         l.textColor = mc;
     }
@@ -8548,12 +8572,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
             if (n > 0) {
                 (void)regOff;
                 best = hits[0].score;
-                msg = [NSString stringWithFormat:@"（匹配相似度 %.2f）", best];
+                msg = [NSString stringWithFormat:@"成功 ✓ 最高%.2f", best];
             } else {
                 MatchHit probe[8];
                 int m = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, 0.0, probe, 8);
                 if (m > 0) best = probe[0].score;
-                msg = [NSString stringWithFormat:@"未匹配 ✗ 最高 %.2f / 阈值 %@", best, ACThreshText(thresh)];
+                msg = [NSString stringWithFormat:@"失败 × 最高%.2f", best];
             }
         } else {
             msg = @"截图或模板读取失败，再试一次";
