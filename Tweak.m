@@ -117,6 +117,9 @@ static void ACAttachTouchWatchAll(void)
 static UIColor *ACGreen(void);
 static UIColor *ACPurple(void);
 static UIColor *ACCyan(void);
+static UIColor *ACInk(void);
+static UIColor *ACNeon(void);
+static UIFont *ACMon(CGFloat sz);
 static UIImage *ACMusicGradIcon(UIImage *sym, CGSize size);
 static void ACQQFavNote(NSString *s);
 
@@ -147,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.2";
+static NSString * const kACVersion     = @"1.8.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2388,7 +2391,8 @@ static NSMutableURLRequest *ACQQReq(NSString *url, NSString *body)
 
 static UIColor *ACQQGreen(void)
 {
-    return [UIColor colorWithRed:0.19 green:0.76 blue:0.49 alpha:1.0];
+    /* HUD 主题下统一用荧光绿，QQ / 网易云靠图标区分 */
+    return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0];
 }
 
 static NSInteger ACQQGTK(void)
@@ -2644,20 +2648,20 @@ static void ACGlassify(UIView *v, CGFloat r)
 
     if (!v) return;
 
-    v.backgroundColor = [UIColor colorWithRed:0.031 green:0.043 blue:0.063 alpha:0.62];
-    v.layer.cornerRadius = r;
+    v.backgroundColor = [ACInk() colorWithAlphaComponent:0.95];
+    v.layer.cornerRadius = MIN(r, 16.0);
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.11].CGColor;
+    v.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.34].CGColor;
 
     g = [CAGradientLayer layer];
 
     g.frame = v.bounds;
-    g.cornerRadius = r;
+    g.cornerRadius = MIN(r, 16.0);
     g.masksToBounds = YES;
-    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
-                 (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                 (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-    g.locations = @[@0.0, @0.40, @1.0];
+    g.colors = @[(id)[ACNeon() colorWithAlphaComponent:0.10].CGColor,
+                 (id)[ACNeon() colorWithAlphaComponent:0.02].CGColor,
+                 (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor];
+    g.locations = @[@0.0, @0.45, @1.0];
     g.startPoint = CGPointMake(0.5, 0.0);
     g.endPoint = CGPointMake(0.5, 1.0);
     [v.layer insertSublayer:g atIndex:0];
@@ -3467,9 +3471,16 @@ static UIImage *ACSymW(NSString *nm, CGFloat pt, UIImageSymbolWeight wt)
     return nil;
 }
 
-static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.22 green:0.79 blue:0.55 alpha:1.0]; }
-static UIColor *ACRedC(void)   { return [UIColor colorWithRed:0.96 green:0.36 blue:0.38 alpha:1.0]; }
-static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.32 green:0.72 blue:1.00 alpha:1.0]; }
+/* ---- HUD 主题：黑底 + 荧光绿细线 + 等宽字 ---- */
+static UIColor *ACInk(void)    { return [UIColor colorWithRed:0.024 green:0.033 blue:0.028 alpha:1.0]; }
+static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0]; }
+static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0]; }
+static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]; }
+static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
+static UIFont *ACMon(CGFloat sz)
+{
+    return [UIFont monospacedSystemFontOfSize:sz weight:UIFontWeightMedium];
+}
 
 static void ACAllowOpenURLFor(double sec)
 {
@@ -3835,18 +3846,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     UIView *v = [[UIView alloc] initWithFrame:f];
 
-    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.042];
-    v.layer.cornerRadius = r;
+    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.028];
+    v.layer.cornerRadius = MIN(r, 12.0);
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
+    v.layer.borderColor = [ACNeon() colorWithAlphaComponent:(tint ? 0.30 : 0.16)].CGColor;
     v.layer.masksToBounds = YES;
 
     if (tint) {
         CAGradientLayer *g = [CAGradientLayer layer];
 
         g.frame = CGRectMake(0, 0, f.size.width, f.size.height);
-        g.colors = @[(id)[tint colorWithAlphaComponent:0.16].CGColor,
-                     (id)[tint colorWithAlphaComponent:0.03].CGColor,
+        g.colors = @[(id)[tint colorWithAlphaComponent:0.13].CGColor,
+                     (id)[tint colorWithAlphaComponent:0.02].CGColor,
                      (id)[tint colorWithAlphaComponent:0.0].CGColor];
         g.locations = @[@0.0, @0.45, @1.0];
         g.startPoint = CGPointMake(0.0, 0.0);
@@ -3889,12 +3900,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     [b setTitle:glyph forState:UIControlStateNormal];
     [b setTitleColor:color forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+    b.titleLabel.font = ACMon(18.0);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.035];
     b.layer.cornerRadius = 23;
     b.layer.masksToBounds = YES;
     b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.09].CGColor;
+    b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.30].CGColor;
 
     (void)sheen;
 
@@ -3959,7 +3970,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panel = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2,
                                                       (sb.size.height - h) / 2, w, h)];
     _panel.backgroundColor = [UIColor clearColor];
-    _panel.layer.cornerRadius = 28;
+    _panel.layer.cornerRadius = 20;
     _panel.layer.shadowColor = [UIColor blackColor].CGColor;
     _panel.layer.shadowOpacity = 0.55;
     _panel.layer.shadowRadius = 26;
@@ -3967,19 +3978,19 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panel.hidden = YES;
 
     _panelInner = [[UIView alloc] initWithFrame:_panel.bounds];
-    _panelInner.layer.cornerRadius = 28;
+    _panelInner.layer.cornerRadius = 20;
     _panelInner.layer.masksToBounds = YES;
     _panelInner.layer.borderWidth = 1.0;
-    _panelInner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    _panelInner.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.46].CGColor;
     [_panel addSubview:_panelInner];
 
     {
         CAGradientLayer *gl = [CAGradientLayer layer];
 
         gl.frame = _panelInner.bounds;
-        gl.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
-                      (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                      (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        gl.colors = @[(id)[ACNeon() colorWithAlphaComponent:0.09].CGColor,
+                      (id)[ACNeon() colorWithAlphaComponent:0.02].CGColor,
+                      (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor];
         gl.locations = @[@0.0, @0.40, @1.0];
         gl.startPoint = CGPointMake(0.0, 0.0);
         gl.endPoint = CGPointMake(0.0, 1.0);
@@ -3988,7 +3999,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [UIColor colorWithRed:0.031 green:0.043 blue:0.063 alpha:0.62];
+    shade.backgroundColor = [ACInk() colorWithAlphaComponent:0.96];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
 
@@ -4043,9 +4054,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
             b.frame = CGRectMake(14.0 + k * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
-            b.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
-            b.titleLabel.font = [UIFont systemFontOfSize:13.6 weight:UIFontWeightHeavy];
+            b.backgroundColor = [ACNeon() colorWithAlphaComponent:0.10];
+            b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.42].CGColor;
+            b.titleLabel.font = ACMon(13.0);
             b.tag = 9110 + k;
             if (ic) {
                 UIImageView *iv = [[UIImageView alloc]
@@ -4075,10 +4086,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
             b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [cc colorWithAlphaComponent:0.34];
-            b.layer.borderColor = [cc colorWithAlphaComponent:0.66].CGColor;
+            b.backgroundColor = [cc colorWithAlphaComponent:0.20];
+            b.layer.borderColor = [cc colorWithAlphaComponent:0.58].CGColor;
             b.layer.borderWidth = 1.0;
-            b.titleLabel.font = [UIFont systemFontOfSize:13.6 weight:UIFontWeightHeavy];
+            b.titleLabel.font = ACMon(13.0);
             b.tag = 9120 + k;
             if (ic) {
                 UIImageView *iv = [[UIImageView alloc]
@@ -4098,14 +4109,21 @@ static BOOL ACSetSystemVolume(CGFloat v)
         {
             UIView *hl = [[UIView alloc] initWithFrame:CGRectMake(14, 33, w - 28, 1)];
 
-            hl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+            hl.backgroundColor = [ACNeon() colorWithAlphaComponent:0.16];
             hl.userInteractionEnabled = NO;
             hl.tag = 9130;
             [_panelHeader addSubview:hl];
         }
-        title = [self label:[NSString stringWithFormat:@"苏桑Lap%@", kACVersion]
-                       size:15 color:[UIColor colorWithWhite:1.0 alpha:0.94] bold:NO];
+        title = [[UILabel alloc] initWithFrame:CGRectMake(0, 4, w, 24)];
+        title.text = [NSString stringWithFormat:@"苏桑 LAP  %@", kACVersion];
+        title.font = ACMon(12.5);
+        title.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
         title.textAlignment = NSTextAlignmentCenter;
+        title.attributedText = [[NSAttributedString alloc]
+            initWithString:title.text
+                attributes:@{NSFontAttributeName: ACMon(12.5),
+                             NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.92],
+                             NSKernAttributeName: @1.6}];
         title.frame = CGRectMake(0, 4, w, 24);
         title.tag = 9101;
         [_panelHeader addSubview:title];
@@ -4123,21 +4141,21 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_panelInner addSubview:_bar];
 
     _tipDot = [[UIView alloc] initWithFrame:CGRectMake(18, 7, 6, 6)];
-    _tipDot.backgroundColor = ACCyan();
+    _tipDot.backgroundColor = ACNeon();
     _tipDot.layer.cornerRadius = 3;
     _tipDot.userInteractionEnabled = NO;
     [_bar addSubview:_tipDot];
 
-    _tip = [self label:@"点「+」添加动作" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
+    _tip = [self label:@"点「+」添加动作" size:10.5 color:[ACNeon() colorWithAlphaComponent:0.45] bold:NO];
     _tip.frame = CGRectMake(30, 2, w - 48, 16);
     _tip.numberOfLines = 2;
     [_bar addSubview:_tip];
 
     _dock = [[UIView alloc] initWithFrame:CGRectMake(12, 20, w - 24, 62)];
-    _dock.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.055];
-    _dock.layer.cornerRadius = 28;
+    _dock.backgroundColor = [ACInk() colorWithAlphaComponent:0.85];
+    _dock.layer.cornerRadius = 16;
     _dock.layer.borderWidth = 1.0;
-    _dock.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
+    _dock.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.14].CGColor;
     [_bar addSubview:_dock];
     _dock.hidden = YES;
 
@@ -4147,10 +4165,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         _delBtn = [self roundButton:@"−" color:ACOrange() action:@selector(onDeleteMode)];
         _runBtn = [self roundButton:@"▶" color:ACGreen() action:@selector(onRun)];
-        _runBtn.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-        [_runBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        _runBtn.backgroundColor = ACBlue();
-        _runBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        _runBtn.titleLabel.font = ACMon(16.0);
+        [_runBtn setTitleColor:ACInk() forState:UIControlStateNormal];
+        _runBtn.backgroundColor = ACNeon();
+        _runBtn.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.90].CGColor;
 
         [_dock addSubview:bAdd];
         [_dock addSubview:_delBtn];
@@ -7381,10 +7399,10 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIImage *icon;
 
     b.frame = CGRectMake(card.frame.size.width - 44, 10, 30, 30);
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
     b.layer.cornerRadius = 15;
     b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.34].CGColor;
     b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
 
     icon = ACSym(@"xmark");
@@ -7445,7 +7463,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     if (!stacked) [self closeSheets];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(stacked ? 0.22 : 0.36)];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(stacked ? 0.34 : 0.56)];
     dim.tag = stacked ? 9903 : 9901;
     dimSel = @selector(onStackDimTap:);
     {
@@ -7470,8 +7488,13 @@ static BOOL ACLoadConfigFile(NSString *path)
     if (!_sheetStack) _sheetStack = [NSMutableArray array];
     [_sheetStack addObject:@[dim, card]];
 
-    t = [self label:title size:15.5 color:[UIColor whiteColor] bold:YES];
-
+    t = [self label:title size:13.0 color:[UIColor colorWithWhite:1.0 alpha:0.95] bold:YES];
+    t.font = ACMon(13.0);
+    t.attributedText = [[NSAttributedString alloc]
+        initWithString:title ? title : @""
+            attributes:@{NSFontAttributeName: ACMon(13.0),
+                         NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.95],
+                         NSKernAttributeName: @1.2}];
     t.textAlignment = NSTextAlignmentCenter;
     t.frame = CGRectMake(18, 0, w - 36, 49.5);
     [card addSubview:t];
@@ -7479,7 +7502,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     {
         UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, 49.5, w, 0.5)];
 
-        line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+        line.backgroundColor = [ACNeon() colorWithAlphaComponent:0.16];
         line.userInteractionEnabled = NO;
         [card addSubview:line];
     }
@@ -8486,7 +8509,10 @@ static NSString *ACLyricPlain(NSString *raw)
     NSString *s;
 
     if (![raw isKindOfClass:[NSString class]] || !raw.length) return nil;
-    if ([raw rangeOfString:@"["].location != NSNotFound) return raw;
+
+    /* 用字符码 0x5B 判断首字符是不是左方括号，源码里不写该字面量，
+       否则混淆脚本的括号计数校验会失衡，直接中断打包 */
+    if ([raw characterAtIndex:0] == (unichar)0x5B) return raw;
 
     d = [[NSData alloc] initWithBase64EncodedString:raw options:NSDataBase64DecodingIgnoreUnknownCharacters];
     s = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
