@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.82";
+static NSString * const kACVersion     = @"1.12.86";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4154,7 +4154,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
             b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
             b.backgroundColor = [cc colorWithAlphaComponent:0.20];
-            b.layer.borderColor = [cc colorWithAlphaComponent:0.58].CGColor;
+            b.layer.borderColor = cc.CGColor;
+            b.layer.borderWidth = 1.5;
             b.layer.borderWidth = 1.0;
             b.titleLabel.font = ACMon(13.0);
             b.tag = 9120 + k;
@@ -4236,8 +4237,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _runBtn = [self roundButton:@"▶" color:ACGreen() action:@selector(onRun)];
         _runBtn.titleLabel.font = ACMon(16.0);
         [_runBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
-        _runBtn.backgroundColor = [UIColor colorWithRed:0.20 green:0.66 blue:0.38 alpha:0.92];
-        _runBtn.layer.borderColor = [UIColor colorWithRed:0.58 green:0.93 blue:0.70 alpha:0.60].CGColor;
+        _runBtn.backgroundColor = [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0] colorWithAlphaComponent:0.20];
+        _runBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0].CGColor;
+        _runBtn.layer.borderWidth = 1.5;
 
         [_dock addSubview:bAdd];
         [_dock addSubview:_delBtn];
@@ -4757,7 +4759,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)updateRunBtn
 {
     [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
-    _runBtn.backgroundColor = gRunning ? ACRedC() : [UIColor colorWithRed:0.20 green:0.66 blue:0.38 alpha:0.92];
+    _runBtn.backgroundColor = gRunning
+        ? [ACRedC() colorWithAlphaComponent:0.20]
+        : [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0] colorWithAlphaComponent:0.20];
 }
 
 #pragma mark 列表渲染
@@ -6316,11 +6320,29 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)editFind:(NSMutableDictionary *)step
 {
+    CGRect reg;
+    BOOL hasReg;
+
     if (!step) return;
 
     _editingStep = step;
     _pickRegionOnly = NO;
 
+    reg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                     [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+    hasReg = ([step[@"regional"] boolValue] &&
+              reg.size.width >= 3.0 && reg.size.height >= 3.0);
+
+    if (!hasReg) {
+        /* 还没有搜索范围：先框一次区域，框好直接进取点卡，不再回识图卡 */
+        [self beginRegionPick:step];
+        return;
+    }
+
+    gPickHasLimit = YES;
+    gPickLimitRect = reg;
+    gPickInitRect = reg;
+    gPickHasInit = YES;
     [self openPickCard:step];
 }
 
@@ -6987,8 +7009,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 return;
             }
         }
-        [self setHUD:@"范围已保存，接着点识图目标"];
-        [self rebuildFindCard:step];
+        gPickHasLimit = YES;
+        gPickLimitRect = rect;
+        gPickInitRect = rect;
+        gPickHasInit = YES;
+        [self setHUD:@"范围已保存，接着框识图目标"];
+        [self openPickCard:step];
     }];
 }
 
