@@ -7772,6 +7772,19 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     lim.hidden = NO;
     lim.frame = [self pickScreenRect:gPickLimitRect];
+
+    /* 缩放后框变大了，里面那层虚线路径也要按新尺寸重画，否则只有位置变、轮廓不变 */
+    {
+        CALayer *ly;
+
+        for (ly in lim.layer.sublayers) {
+            if (![ly isKindOfClass:[CAShapeLayer class]]) continue;
+
+            ly.frame = lim.bounds;
+            ((CAShapeLayer *)ly).path =
+                [UIBezierPath bezierPathWithRect:lim.bounds].CGPath;
+        }
+    }
 }
 
 - (void)pickApplyRect:(CGRect)r
