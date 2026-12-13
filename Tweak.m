@@ -153,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.73";
+static NSString * const kACVersion     = @"1.12.75";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2686,7 +2686,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     if (!v) return;
     if ([v viewWithTag:9552]) return;
 
-    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.52];
+    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.60];
     v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
     v.layer.borderColor = ACGlassEdge().CGColor;
@@ -2738,6 +2738,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     UILabel       *_pickPos;
     UIImage       *_pickShot;
     id             _pickDone;
+    id             _pickNewStep;
     BOOL           _pickRegionOnly;
     CGRect         _pickRect;
     CGRect         _pickRect0;
@@ -3516,14 +3517,14 @@ static UIImage *ACSymW(NSString *nm, CGFloat pt, UIImageSymbolWeight wt)
 
 /* ---- HUD 主题：黑底 + 荧光绿细线 + 等宽字 ---- */
 static UIColor *ACInk(void)    { return [UIColor colorWithRed:0.024 green:0.030 blue:0.048 alpha:1.0]; }
-static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.24 green:0.72 blue:1.00 alpha:1.0]; }
-static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.30 green:0.80 blue:1.00 alpha:1.0]; }
+static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.16 green:0.36 blue:0.78 alpha:1.0]; }
+static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.20 green:0.46 blue:0.88 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
 
 /* ---- 黑蓝玻璃主题：深蓝黑底 + 冷蓝白描边，保持半透明 ---- */
-static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.30 green:0.32 blue:0.37 alpha:1.0]; }
-static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.90 green:0.93 blue:0.99 alpha:0.55]; }
+static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.21 green:0.23 blue:0.29 alpha:1.0]; }
+static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.86 green:0.90 blue:0.97 alpha:0.40]; }
 /* 等宽字体走 Menlo，避开 iOS 13 才有的 monospacedSystemFontOfSize:weight:
    （部署目标是 iOS 12，用新 API 会被可用性检查拦成 error） */
 static UIFont *ACMonFace(CGFloat sz, BOOL bold)
@@ -3909,7 +3910,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     UIView *v = [[UIView alloc] initWithFrame:f];
 
-    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.028];
+    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.018];
     v.layer.cornerRadius = MIN(r, 12.0);
     v.layer.borderWidth = 1.0;
     v.layer.borderColor = [ACNeon() colorWithAlphaComponent:(tint ? 0.30 : 0.16)].CGColor;
@@ -4049,7 +4050,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.58];
+    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.68];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
 
@@ -4105,7 +4106,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             b.frame = CGRectMake(14.0 + k * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
             b.backgroundColor = [ACNeon() colorWithAlphaComponent:0.10];
-            b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.42].CGColor;
+            b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.55].CGColor;
             b.titleLabel.font = ACMon(13.0);
             b.tag = 9110 + k;
             if (ic) {
@@ -4166,16 +4167,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
         title = [[UILabel alloc] initWithFrame:CGRectMake(0, 4, w, 24)];
         title.text = [NSString stringWithFormat:@"苏桑 LAP  %@", kACVersion];
-        title.font = ACMonBold(13.5);
+        title.font = ACMon(13.5);
         title.textColor = [UIColor colorWithWhite:1.0 alpha:0.94];
         title.textAlignment = NSTextAlignmentCenter;
         title.adjustsFontSizeToFitWidth = YES;
         title.minimumScaleFactor = 0.62;
         title.attributedText = [[NSAttributedString alloc]
             initWithString:title.text
-                attributes:@{NSFontAttributeName: ACMonBold(13.5),
+                attributes:@{NSFontAttributeName: ACMon(13.5),
                              NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.94],
-                             NSKernAttributeName: @1.3}];
+                             NSKernAttributeName: @0.2}];
         title.frame = CGRectMake(0, 3, w, 24);
         title.tag = 9101;
         [_panelHeader addSubview:title];
@@ -4204,7 +4205,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_bar addSubview:_tip];
 
     _dock = [[UIView alloc] initWithFrame:CGRectMake(12, 20, w - 24, 62)];
-    _dock.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.82];
+    _dock.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.88];
     _dock.layer.cornerRadius = 16;
     _dock.layer.borderWidth = 1.0;
     _dock.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.14].CGColor;
@@ -4218,7 +4219,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _delBtn = [self roundButton:@"−" color:ACOrange() action:@selector(onDeleteMode)];
         _runBtn = [self roundButton:@"▶" color:ACGreen() action:@selector(onRun)];
         _runBtn.titleLabel.font = ACMon(16.0);
-        [_runBtn setTitleColor:ACInk() forState:UIControlStateNormal];
+        [_runBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
         _runBtn.backgroundColor = ACNeon();
         _runBtn.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.90].CGColor;
 
@@ -4393,17 +4394,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
             UIFont *ft;
 
             fs = MAX(8.5, MIN(26.0, fs));
-            kern = 1.3 * (fs / 13.5);
+            kern = 0.2 * (fs / 13.5);
 
-            ft = ACMonBold(fs);
+            ft = ACMon(fs);
             while (fs > 8.5) {
                 CGSize m = [tt sizeWithAttributes:@{NSFontAttributeName: ft,
                                                     NSKernAttributeName: @(kern)}];
 
                 if (m.width <= avail) break;
                 fs -= 0.4;
-                kern = 1.3 * (fs / 13.5);
-                ft = ACMonBold(fs);
+                kern = 0.2 * (fs / 13.5);
+                ft = ACMon(fs);
             }
             tl.attributedText = [[NSAttributedString alloc]
                 initWithString:tt
@@ -5563,55 +5564,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)addFind
 {
+    NSMutableDictionary *step;
+
     [self stopIfRunning];
+
     gPickHasInit = NO;
     gPickHasLimit = NO;
-    [self pickRectThen:^(CGRect rect) {
-        UIImage *shot = ACSnapshot();
-        CGFloat s = ACShotScale();
 
-        [self restoreOverlayAfterPick];
-        CGRect px;
-        CGImageRef cg;
-        UIImage *crop;
-        NSData *png;
-        NSString *name;
-        NSMutableDictionary *step;
+    /* 新建也走取点卡：卡里就能挪能缩放，确认后才正式加进脚本，取消不留空步骤 */
+    step = ACNewStep(@"find");
+    _pickNewStep = step;
 
-        if (!shot || rect.size.width < 3 || rect.size.height < 3) {
-            [self setHUD:@"框选太小，取消"];
-            return;
-        }
-
-        px = CGRectMake(rect.origin.x * s, rect.origin.y * s, rect.size.width * s, rect.size.height * s);
-        cg = CGImageCreateWithImageInRect(shot.CGImage, px);
-        if (!cg) {
-            [self setHUD:@"裁剪失败"];
-            return;
-        }
-        crop = [UIImage imageWithCGImage:cg scale:s orientation:UIImageOrientationUp];
-        CGImageRelease(cg);
-
-        png = UIImagePNGRepresentation(crop);
-        name = [NSString stringWithFormat:@"tpl_%ld.png", (long)[[NSDate date] timeIntervalSince1970]];
-
-        if (!png || ![png writeToFile:[ACDir() stringByAppendingPathComponent:name] atomically:YES]) {
-            [self setHUD:@"模板保存失败"];
-            return;
-        }
-
-        step = ACNewStep(@"find");
-        step[@"image"] = name;
-        step[@"tscale"] = @(s);      /* 模板是按几倍截图裁下来的，匹配时按这个换算 */
-        ACMarkOrigin(step);
-
-        [[self addTarget] addObject:step];
-        gEditTarget = nil;
-        gEditTargetName = nil;
-        ACSaveScript();
-        [self refreshList];
-        [self setHUD:[NSString stringWithFormat:@"已添加识图 · %@", @"匹配阈值 0.80"]];
-    }];
+    [self editFind:step];
 }
 
 - (void)addTap
@@ -6545,12 +6509,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
     b.tag = 1208;
     [b addTarget:self action:@selector(onFindSetRegion:)
  forControlEvents:UIControlEventTouchUpInside];
-    {
-        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
-                                             initWithTarget:self action:@selector(onFindRegionLong:)];
-        lp.minimumPressDuration = 0.45;
-        [b addGestureRecognizer:lp];
-    }
     [card addSubview:b];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -6906,6 +6864,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     /* 直接进微调卡：卡里拖框、拖角、双指放大就能定范围，不用先在全屏拖一遍再点确认。
        确认后只更新搜索范围，不动原来的模板图。想只改范围、不重取模板的，长按走全屏重框。 */
     _pickRegionOnly = YES;
+    gPickHasLimit = NO;
     [self openPickCard:step];
 }
 
@@ -7140,6 +7099,25 @@ static BOOL ACSetSystemVolume(CGFloat v)
         v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.50];
         v.userInteractionEnabled = NO;
         [[_mask viewWithTag:9701] addSubview:v];
+    }
+
+    /* 区域模式取目标：把区域边界画出来，框出不去也有个参照 */
+    if (gPickHasLimit && !_pickRegionOnly) {
+        UIView *lim = [[UIView alloc] initWithFrame:gPickLimitRect];
+        CAShapeLayer *dash = [CAShapeLayer layer];
+
+        lim.tag = 9710;
+        lim.userInteractionEnabled = NO;
+        lim.backgroundColor = [UIColor clearColor];
+        [_mask addSubview:lim];
+
+        dash.frame = lim.bounds;
+        dash.path = [UIBezierPath bezierPathWithRect:lim.bounds].CGPath;
+        dash.fillColor = [UIColor clearColor].CGColor;
+        dash.strokeColor = [UIColor colorWithRed:0.32 green:0.86 blue:1.00 alpha:0.70].CGColor;
+        dash.lineWidth = 1.5;
+        dash.lineDashPattern = @[@6, @4];
+        [lim.layer addSublayer:dash];
     }
 
     bar = [[UIView alloc] initWithFrame:_pickRect];
@@ -7480,6 +7458,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (CGRectGetMaxY(r) > sb.size.height) r.origin.y = sb.size.height - r.size.height;
     if (r.origin.x < 0) r.origin.x = 0;
     if (r.origin.y < 0) r.origin.y = 0;
+
+    /* 区域模式下取目标：整框只能在区域里，出不去 */
+    if (gPickHasLimit && !_pickRegionOnly) {
+        r = ACClampRectToLimit(r, gPickLimitRect, YES);
+    }
 
     return r;
 }
@@ -7989,6 +7972,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     [self pickStopTimer];
     _pickRegionOnly = NO;
+    _pickNewStep = nil;
     _pickShot = nil;
     [self setHUD:@"已取消取点"];
     [self endFindEditor];
@@ -8066,21 +8050,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
     step[@"th"] = @(r.size.height);
     step[@"tscale"] = @(sc);
 
-    if ([step[@"regional"] boolValue]) {
-        CGRect old = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
-                                [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
-        BOOL has = (old.size.width >= 3.0 && old.size.height >= 3.0);
-
-        /* 已经有搜区、且新框在搜区之内：保留原搜区，只换模板图。
-           没有搜区、或新框超出去：搜区直接跟着这个框走，省一步。 */
-        if (!has || !CGRectContainsRect(old, r)) {
-            step[@"rx"] = @(r.origin.x);
-            step[@"ry"] = @(r.origin.y);
-            step[@"rw"] = @(r.size.width);
-            step[@"rh"] = @(r.size.height);
-        }
-    }
-
     [_mask removeFromSuperview];
     _mask = nil;
     _band = nil;
@@ -8089,18 +8058,42 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_pickCard removeFromSuperview];
     _pickCard = nil;
 
-    ACMarkOrigin(step);
-    ACSaveScript();
-    [self refreshList];
-    [self setHUD:@"区域与模板已更新"];
+    {
+        BOOL isNew = (_pickNewStep == step);
+
+        if (isNew) {
+            _pickNewStep = nil;
+            [[self addTarget] addObject:step];
+            gEditTarget = nil;
+            gEditTargetName = nil;
+        }
+
+        ACMarkOrigin(step);
+        ACSaveScript();
+        [self refreshList];
+        [self setHUD:(isNew ? @"已添加识图" : @"区域与模板已更新")];
+    }
 
     [self rebuildFindCard:step];
 }
 
 - (void)onFindReframe:(UIButton *)b
 {
+    NSMutableDictionary *step = _editingStep;
+    CGRect reg;
+
     _pickRegionOnly = NO;
-    if (_editingStep) [self openPickCard:_editingStep];
+
+    if (!step) return;
+
+    reg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                     [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+
+    gPickHasLimit = ([step[@"regional"] boolValue] &&
+                     reg.size.width >= 3 && reg.size.height >= 3);
+    gPickLimitRect = reg;
+
+    [self openPickCard:step];
 }
 
 - (void)endFindEditor
@@ -8116,6 +8109,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _pickCard = nil;
     _pickOpening = NO;
     _pickRegionOnly = NO;
+    _pickNewStep = nil;
     [self restoreOverlayAfterPick];
     [self refreshList];
 }
@@ -8247,17 +8241,23 @@ static BOOL ACSetSystemVolume(CGFloat v)
         CGRect old = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
                                 [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
 
-        /* 目标框已经有了：直接进微调窗，别每次重新框一遍 */
+        if (regional && !(reg.size.width >= 3 && reg.size.height >= 3)) {
+            [self setHUD:@"先点识图区域框范围，再点识图目标"];
+            gPickHasLimit = NO;
+            [self rebuildFindCard:step];
+            return;
+        }
+
+        /* 区域模式下识图目标只能活在区域里面，先摆好限位再开窗 */
+        gPickHasLimit = regional;
+        gPickLimitRect = reg;
+
         if (old.size.width >= 3 && old.size.height >= 3) {
             [self openPickCard:step];
             return;
         }
 
-        /* 取目标不受区域限位：先在哪儿框到图案都行，区域随后自动跟着走 */
-        gPickHasLimit = NO;
-        gPickLimitRect = reg;
-
-        if (regional && reg.size.width >= 3 && reg.size.height >= 3) {
+        if (regional) {
             gPickInitRect = reg;
             gPickHasInit = YES;
         } else {
@@ -8306,19 +8306,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
             step[@"tw"] = @(rect.size.width);
             step[@"th"] = @(rect.size.height);
             step[@"tscale"] = @(s);
-
-            if ([step[@"regional"] boolValue]) {
-                CGRect orr = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
-                                        [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
-                BOOL hasr = (orr.size.width >= 3 && orr.size.height >= 3);
-
-                if (!hasr || !CGRectContainsRect(orr, rect)) {
-                    step[@"rx"] = @(rect.origin.x);
-                    step[@"ry"] = @(rect.origin.y);
-                    step[@"rw"] = @(rect.size.width);
-                    step[@"rh"] = @(rect.size.height);
-                }
-            }
 
             ACMarkOrigin(step);
             ACSaveScript();
@@ -17685,6 +17672,7 @@ completionHandler:^(BOOL ok) {
 - (void)cancelPick:(UIButton *)b
 {
     _pickRegionOnly = NO;
+    _pickNewStep = nil;
     [_pickCard removeFromSuperview];
     [_pickCard removeFromSuperview];
     _pickCard = nil;
