@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.48";
+static NSString * const kACVersion     = @"1.12.49";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -6335,7 +6335,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self closeEditors];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.76];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
     dim.tag = 7777;
     [root addSubview:dim];
 
@@ -6344,56 +6344,72 @@ static BOOL ACSetSystemVolume(CGFloat v)
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     card.center = [self sheetCenterForSize:card.frame.size];
     card.backgroundColor = [UIColor clearColor];
-    card.layer.cornerRadius = 18.0;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithRed:0.26 green:0.90 blue:0.58
-                                             alpha:0.22].CGColor;
-    card.layer.shadowColor = [UIColor colorWithRed:0.10 green:0.55 blue:0.34
-                                            alpha:1.0].CGColor;
-    card.layer.shadowOpacity = 0.45;
-    card.layer.shadowRadius = 20.0;
-    card.layer.shadowOffset = CGSizeMake(0, 10);
+    card.layer.cornerRadius = 22.0;
+    card.layer.borderWidth = 1.2;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.52].CGColor;
+    card.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:1.0].CGColor;
+    card.layer.shadowOpacity = 0.34;
+    card.layer.shadowRadius = 24.0;
+    card.layer.shadowOffset = CGSizeMake(0, 12);
     card.tag = 8888;
     [root addSubview:card];
 
-    /* 玻璃层：一次暗模糊 + 墨绿薄着色 + 顶部高光，静态不重绘 */
+    /* 液态玻璃：亮模糊 + 极淡色调 + 双层亮边 + 斜向反光，全部静态图层不重绘 */
     {
         UIVisualEffectView *glass;
+        UIView *rim;
         UIView *hl;
+        CAGradientLayer *gt;
+        CAGradientLayer *sheen;
 
         glass = [[UIVisualEffectView alloc] initWithEffect:
-                 [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+                 [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight]];
         glass.frame = card.bounds;
-        glass.layer.cornerRadius = 18.0;
+        glass.layer.cornerRadius = 22.0;
         glass.clipsToBounds = YES;
         glass.userInteractionEnabled = NO;
         [card addSubview:glass];
 
-        /* 顶栏做通透玻璃，往下渐深，避免整块死黑 */
-        {
-            CAGradientLayer *gt = [CAGradientLayer layer];
+        gt = [CAGradientLayer layer];
+        gt.frame = card.bounds;
+        gt.startPoint = CGPointMake(0.0, 0.0);
+        gt.endPoint = CGPointMake(1.0, 1.0);
+        gt.colors = @[(id)[UIColor colorWithWhite:0.0 alpha:0.10].CGColor,
+                      (id)[[UIColor colorWithRed:0.05 green:0.13 blue:0.09
+                                           alpha:1.0] colorWithAlphaComponent:0.22].CGColor,
+                      (id)[[UIColor colorWithRed:0.04 green:0.10 blue:0.07
+                                           alpha:1.0] colorWithAlphaComponent:0.28].CGColor,
+                      (id)[[UIColor colorWithRed:0.30 green:0.12 blue:0.52
+                                           alpha:1.0] colorWithAlphaComponent:0.16].CGColor,
+                      (id)[[UIColor colorWithRed:0.36 green:0.14 blue:0.62
+                                           alpha:1.0] colorWithAlphaComponent:0.26].CGColor];
+        gt.locations = @[@0.0, @0.30, @0.62, @0.82, @1.0];
+        gt.cornerRadius = 22.0;
+        gt.masksToBounds = YES;
+        [card.layer addSublayer:gt];
 
-            gt.frame = card.bounds;
-            gt.startPoint = CGPointMake(0.0, 0.0);
-            gt.endPoint = CGPointMake(1.0, 1.0);
-            gt.colors = @[(id)[[UIColor colorWithRed:0.048 green:0.115 blue:0.082
-                                               alpha:1.0] colorWithAlphaComponent:0.38].CGColor,
-                          (id)[[UIColor colorWithRed:0.028 green:0.060 blue:0.045
-                                               alpha:1.0] colorWithAlphaComponent:1.0].CGColor,
-                          (id)[[UIColor colorWithRed:0.028 green:0.060 blue:0.045
-                                               alpha:1.0] colorWithAlphaComponent:0.60].CGColor,
-                          (id)[[UIColor colorWithRed:0.32 green:0.09 blue:0.58
-                                               alpha:1.0] colorWithAlphaComponent:0.10].CGColor,
-                          (id)[[UIColor colorWithRed:0.40 green:0.13 blue:0.70
-                                               alpha:1.0] colorWithAlphaComponent:1.0].CGColor];
-            gt.locations = @[@0.0, @0.24, @0.48, @0.70, @1.0];
-            gt.cornerRadius = 18.0;
-            gt.masksToBounds = YES;
-            [card.layer addSublayer:gt];
-        }
+        sheen = [CAGradientLayer layer];
+        sheen.frame = card.bounds;
+        sheen.startPoint = CGPointMake(0.10, 0.0);
+        sheen.endPoint = CGPointMake(0.68, 0.80);
+        sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.20].CGColor,
+                         (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
+                         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        sheen.locations = @[@0.0, @0.32, @0.64];
+        sheen.cornerRadius = 22.0;
+        sheen.masksToBounds = YES;
+        [card.layer addSublayer:sheen];
 
-        hl = [[UIView alloc] initWithFrame:CGRectMake(16.0, 0.5, w - 32.0, 1.0)];
-        hl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        rim = [[UIView alloc] initWithFrame:CGRectInset(card.bounds, 1.7, 1.7)];
+        rim.backgroundColor = [UIColor clearColor];
+        rim.layer.cornerRadius = 20.4;
+        rim.layer.borderWidth = 1.0;
+        rim.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
+        rim.userInteractionEnabled = NO;
+        [card addSubview:rim];
+
+        hl = [[UIView alloc] initWithFrame:CGRectMake(24.0, 0.5, w - 48.0, 1.0)];
+        hl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.46];
         hl.userInteractionEnabled = NO;
         [card addSubview:hl];
     }
