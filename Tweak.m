@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.47";
+static NSString * const kACVersion     = @"1.12.48";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -6831,6 +6831,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (!step) return;
 
+    if (_pickCard || _pickingRect) {
+        [self setHUD:@"先确认或取消当前框选"];
+        return;
+    }
+
     [self closeEditors];
 
     {
@@ -6921,6 +6926,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)openPickCard:(NSMutableDictionary *)step
 {
     if (!step) return;
+
+    if (_pickCard || _pickingRect) {
+        [self setHUD:@"先确认或取消当前框选"];
+        return;
+    }
+
 
     _editingStep = step;
 
@@ -7769,6 +7780,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onFindRepick:(UIButton *)sender
 {
     NSMutableDictionary *step = _editingStep;
+
+    if (!step) return;
+
+    if (_pickCard || _pickingRect) {
+        [self setHUD:@"先确认或取消当前框选"];
+        return;
+    }
 
     [self closeEditors];
 
@@ -16810,6 +16828,11 @@ completionHandler:^(BOOL ok) {
 
 - (void)pickRectThen:(void (^)(CGRect))done
 {
+    if (_pickCard || _pickingRect) {
+        [self setHUD:@"先完成当前框选"];
+        return;
+    }
+
     _pickDone = [done copy];
     _pickShot = nil;
     [self hidePanelForPick];
