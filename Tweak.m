@@ -120,6 +120,10 @@ static UIColor *ACCyan(void);
 static UIColor *ACInk(void);
 static UIColor *ACGlassTint(void);
 static UIColor *ACGlassEdge(void);
+static UIColor *ACPanelTint(void);
+static UIColor *ACPanelEdge(void);
+static UIColor *ACPanelGrey(void);
+static UIColor *ACPanelLite(void);
 static UIColor *ACNeon(void);
 static UIFont *ACMon(CGFloat sz);
 static UIFont *ACMonBold(CGFloat sz);
@@ -153,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.75";
+static NSString * const kACVersion     = @"1.12.76";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2886,6 +2890,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"AC_panel_open"] && _panel) {
         _panelOpen = YES;
         _panel.hidden = NO;
+    [[_panel viewWithTag:9560] removeFromSuperview];
         _panel.alpha = 1.0;
         [self refreshList];
     }
@@ -2944,6 +2949,7 @@ static void ACGlassify(UIView *v, CGFloat r)
 
         if (self->_panelOpen && self->_panel) {
             self->_panel.hidden = NO;
+            [[self->_panel viewWithTag:9560] removeFromSuperview];
             self->_panel.alpha = 1.0;
             [self refreshList];
         }
@@ -3017,6 +3023,7 @@ static void ACGlassify(UIView *v, CGFloat r)
 
     if (_panelOpen && _panel) {
         _panel.hidden = NO;
+    [[_panel viewWithTag:9560] removeFromSuperview];
         _panel.alpha = 1.0;
         [self refreshList];
     }
@@ -3517,14 +3524,20 @@ static UIImage *ACSymW(NSString *nm, CGFloat pt, UIImageSymbolWeight wt)
 
 /* ---- HUD 主题：黑底 + 荧光绿细线 + 等宽字 ---- */
 static UIColor *ACInk(void)    { return [UIColor colorWithRed:0.024 green:0.030 blue:0.048 alpha:1.0]; }
-static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.16 green:0.36 blue:0.78 alpha:1.0]; }
-static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.20 green:0.46 blue:0.88 alpha:1.0]; }
+static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.24 green:0.72 blue:1.00 alpha:1.0]; }
+static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.30 green:0.80 blue:1.00 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
 
 /* ---- 黑蓝玻璃主题：深蓝黑底 + 冷蓝白描边，保持半透明 ---- */
-static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.21 green:0.23 blue:0.29 alpha:1.0]; }
-static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.86 green:0.90 blue:0.97 alpha:0.40]; }
+static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.30 green:0.32 blue:0.37 alpha:1.0]; }
+static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.90 green:0.93 blue:0.99 alpha:0.55]; }
+/* ---- 主面板专属：深灰玻璃（不掺蓝），弹窗仍走上面的亮蓝 ---- */
+static UIColor *ACPanelTint(void) { return [UIColor colorWithRed:0.148 green:0.152 blue:0.163 alpha:1.0]; }
+static UIColor *ACPanelEdge(void) { return [UIColor colorWithRed:0.86 green:0.88 blue:0.92 alpha:0.36]; }
+static UIColor *ACPanelGrey(void) { return [UIColor colorWithRed:0.62 green:0.65 blue:0.70 alpha:1.0]; }
+static UIColor *ACPanelLite(void) { return [UIColor colorWithRed:0.74 green:0.77 blue:0.82 alpha:1.0]; }
+
 /* 等宽字体走 Menlo，避开 iOS 13 才有的 monospacedSystemFontOfSize:weight:
    （部署目标是 iOS 12，用新 API 会被可用性检查拦成 error） */
 static UIFont *ACMonFace(CGFloat sz, BOOL bold)
@@ -3913,7 +3926,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.018];
     v.layer.cornerRadius = MIN(r, 12.0);
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [ACNeon() colorWithAlphaComponent:(tint ? 0.30 : 0.16)].CGColor;
+    v.layer.borderColor = [ACPanelGrey() colorWithAlphaComponent:(tint ? 0.34 : 0.18)].CGColor;
     v.layer.masksToBounds = YES;
 
     if (tint) {
@@ -3969,7 +3982,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     b.layer.cornerRadius = 23;
     b.layer.masksToBounds = YES;
     b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.30].CGColor;
+    b.layer.borderColor = [color colorWithAlphaComponent:0.42].CGColor;
 
     (void)sheen;
 
@@ -4045,12 +4058,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panelInner.layer.cornerRadius = 20;
     _panelInner.layer.masksToBounds = YES;
     _panelInner.layer.borderWidth = 1.0;
-    _panelInner.layer.borderColor = ACGlassEdge().CGColor;
+    _panelInner.layer.borderColor = ACPanelEdge().CGColor;
     [_panel addSubview:_panelInner];
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.68];
+    shade.backgroundColor = [ACPanelTint() colorWithAlphaComponent:0.74];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
 
@@ -4105,8 +4118,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
             b.frame = CGRectMake(14.0 + k * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [ACNeon() colorWithAlphaComponent:0.10];
-            b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.55].CGColor;
+            b.backgroundColor = [ACPanelGrey() colorWithAlphaComponent:0.10];
+            b.layer.borderColor = [ACPanelGrey() colorWithAlphaComponent:0.50].CGColor;
             b.titleLabel.font = ACMon(13.0);
             b.tag = 9110 + k;
             if (ic) {
@@ -4160,7 +4173,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         {
             UIView *hl = [[UIView alloc] initWithFrame:CGRectMake(14, 33, w - 28, 1)];
 
-            hl.backgroundColor = [ACNeon() colorWithAlphaComponent:0.16];
+            hl.backgroundColor = [ACPanelGrey() colorWithAlphaComponent:0.14];
             hl.userInteractionEnabled = NO;
             hl.tag = 9130;
             [_panelHeader addSubview:hl];
@@ -4194,21 +4207,21 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_panelInner addSubview:_bar];
 
     _tipDot = [[UIView alloc] initWithFrame:CGRectMake(18, 7, 6, 6)];
-    _tipDot.backgroundColor = ACNeon();
+    _tipDot.backgroundColor = ACPanelGrey();
     _tipDot.layer.cornerRadius = 3;
     _tipDot.userInteractionEnabled = NO;
     [_bar addSubview:_tipDot];
 
-    _tip = [self label:@"点「+」添加动作" size:10.5 color:[ACNeon() colorWithAlphaComponent:0.45] bold:NO];
+    _tip = [self label:@"点「+」添加动作" size:10.5 color:[ACPanelGrey() colorWithAlphaComponent:0.50] bold:NO];
     _tip.frame = CGRectMake(30, 2, w - 48, 16);
     _tip.numberOfLines = 2;
     [_bar addSubview:_tip];
 
     _dock = [[UIView alloc] initWithFrame:CGRectMake(12, 20, w - 24, 62)];
-    _dock.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.88];
+    _dock.backgroundColor = [ACPanelTint() colorWithAlphaComponent:0.90];
     _dock.layer.cornerRadius = 16;
     _dock.layer.borderWidth = 1.0;
-    _dock.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.14].CGColor;
+    _dock.layer.borderColor = [ACPanelGrey() colorWithAlphaComponent:0.14].CGColor;
     [_bar addSubview:_dock];
     _dock.hidden = YES;
 
@@ -4219,9 +4232,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _delBtn = [self roundButton:@"−" color:ACOrange() action:@selector(onDeleteMode)];
         _runBtn = [self roundButton:@"▶" color:ACGreen() action:@selector(onRun)];
         _runBtn.titleLabel.font = ACMon(16.0);
-        [_runBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
-        _runBtn.backgroundColor = ACNeon();
-        _runBtn.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.90].CGColor;
+        [_runBtn setTitleColor:ACInk() forState:UIControlStateNormal];
+        _runBtn.backgroundColor = ACPanelLite();
+        _runBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.50].CGColor;
 
         [_dock addSubview:bAdd];
         [_dock addSubview:_delBtn];
@@ -4741,7 +4754,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)updateRunBtn
 {
     [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
-    _runBtn.backgroundColor = gRunning ? ACRedC() : ACGreen();
+    _runBtn.backgroundColor = gRunning ? ACRedC() : ACPanelLite();
 }
 
 #pragma mark 列表渲染
@@ -4987,13 +5000,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
             {
                 BOOL fOn = step[@"failOn"] ? [step[@"failOn"] boolValue] : YES;
                 UIButton *fo = [UIButton buttonWithType:UIButtonTypeCustom];
-                UIColor *fc = fOn ? ACGreen() : [UIColor colorWithWhite:1.0 alpha:0.34];
+                UIColor *fc = fOn ? ACPanelLite() : [UIColor colorWithWhite:1.0 alpha:0.34];
 
                 fo.tag = 9402;
                 fo.frame = CGRectMake(cardW - fs - 5 - 6 - ((depth > 0) ? 46 : 54),
                                       (cardH - fs) / 2.0, (depth > 0) ? 46 : 54, fs);
                 fo.backgroundColor = fOn
-                    ? [ACGreen() colorWithAlphaComponent:0.16]
+                    ? [ACPanelLite() colorWithAlphaComponent:0.16]
                     : [UIColor colorWithWhite:1.0 alpha:0.07];
                 fo.layer.cornerRadius = fs / 2.0;
                 fo.layer.borderWidth = 0.8;
@@ -5225,7 +5238,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _dragCross = YES;
     _dragTargetArr = ta;
     _dragSlot = slot;
-    _dragLine.backgroundColor = ACGreen();
+    _dragLine.backgroundColor = ACPanelGrey();
     _dragLine.frame = CGRectMake(indent, lineY, lw, 3);
     _dragLine.hidden = NO;
 }
@@ -6192,7 +6205,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self closeEditors];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.32];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
     dim.tag = 7777;
     [root addSubview:dim];
 
@@ -6202,6 +6215,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     ACGlassify(card, 16);
     card.tag = 8888;
     [root addSubview:card];
+    [self shadeLowerWindows];
 
     t = [self label:title size:14 color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentCenter;
@@ -6213,6 +6227,44 @@ static BOOL ACSetSystemVolume(CGFloat v)
     return card;
 }
 
+/* 多层窗口：除最上层外每层压一层暗，避免半透明互相透字 */
+- (void)shadeLowerWindows
+{
+    UIView *root = self.window.rootViewController.view;
+    NSMutableArray *wins = [NSMutableArray array];
+    NSUInteger i, n;
+
+    for (UIView *v in root.subviews) {
+        if (v.tag == 8888) {
+            [wins addObject:v];
+        } else if (v == _panel && !_panel.hidden) {
+            [wins addObject:v];
+        }
+    }
+
+    n = wins.count;
+    for (i = 0; i < n; i++) {
+        UIView *w = wins[i];
+        UIView *d = [w viewWithTag:9560];
+
+        if (i + 1 < n) {
+            if (!d) {
+                d = [[UIView alloc] initWithFrame:w.bounds];
+                d.tag = 9560;
+                d.userInteractionEnabled = NO;
+                d.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
+                d.layer.cornerRadius = w.layer.cornerRadius;
+                d.layer.masksToBounds = YES;
+                d.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                [w addSubview:d];
+            }
+            [w bringSubviewToFront:d];
+        } else {
+            if (d) [d removeFromSuperview];
+        }
+    }
+}
+
 - (void)closeEditors
 {
     UIView *root = self.window.rootViewController.view;
@@ -6220,6 +6272,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (v.tag == 7777 || v.tag == 8888) {
             [v removeFromSuperview];
         }
+    }
+    if (_panel) {
+        UIView *d = [_panel viewWithTag:9560];
+
+        if (d) [d removeFromSuperview];
     }
 }
 
@@ -6369,7 +6426,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self closeEditors];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
     dim.tag = 7777;
     [root addSubview:dim];
 
@@ -6410,6 +6467,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     card.layer.shadowOffset = CGSizeMake(0, 14);
     card.tag = 8888;
     [root addSubview:card];
+    [self shadeLowerWindows];
 
     ACGlassify(card, 22.0);
 
@@ -7294,6 +7352,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     card.layer.shadowOffset = CGSizeMake(0, 12);
     card.tag = 8888;
     [root addSubview:card];
+    [self shadeLowerWindows];
     _pickCard = card;
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPickCardPan:)];
@@ -16609,6 +16668,7 @@ completionHandler:^(BOOL ok) {
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"AC_panel_open"];
     if (_panel) {
         _panel.hidden = NO;
+    [[_panel viewWithTag:9560] removeFromSuperview];
         _panel.alpha = 1.0;
     }
 
