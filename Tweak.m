@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.10.1";
+static NSString * const kACVersion     = @"1.10.2";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2465,41 +2465,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickDirUp:(UIButton *)b;
 - (void)onPickBandPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
-- (void)onPickPadPan:(UIPanGestureRecognizer *)g
-{
-    CGPoint t = [g translationInView:_mask];
-    CGRect r;
-
-    if (g.state == UIGestureRecognizerStateBegan) {
-        _pickRect0 = _pickRect;
-        return;
-    }
-    if (g.state != UIGestureRecognizerStateChanged &&
-        g.state != UIGestureRecognizerStateEnded) return;
-
-    r = _pickRect0;
-    r.origin.x += t.x;
-    r.origin.y += t.y;
-
-    [self pickApplyRect:r];
-}
-
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t
-{
-    UIView *v = t.view;
-
-    if (g.view.tag != 8888) return YES;
-
-    while (v) {
-        if (v.tag == 9650) return NO;
-        if (v == g.view) break;
-        v = v.superview;
-    }
-
-    return YES;
-}
-
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t;
 - (void)onPickReload:(UIButton *)b;
 - (void)onPickCancel:(UIButton *)b;
 - (void)onPickConfirm:(UIButton *)b;
@@ -7343,6 +7310,40 @@ static BOOL ACSetSystemVolume(CGFloat v)
     r = CGRectMake(x0, y0, x1 - x0, y1 - y0);
 
     [self pickApplyRect:r];
+}
+
+- (void)onPickPadPan:(UIPanGestureRecognizer *)g
+{
+    CGPoint t = [g translationInView:_mask];
+    CGRect r;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _pickRect0 = _pickRect;
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateChanged &&
+        g.state != UIGestureRecognizerStateEnded) return;
+
+    r = _pickRect0;
+    r.origin.x += t.x;
+    r.origin.y += t.y;
+
+    [self pickApplyRect:r];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t
+{
+    UIView *v = t.view;
+
+    if (g.view.tag != 8888) return YES;
+
+    while (v) {
+        if (v.tag == 9650) return NO;
+        if (v == g.view) break;
+        v = v.superview;
+    }
+
+    return YES;
 }
 
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g
