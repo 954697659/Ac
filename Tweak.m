@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.7";
+static NSString * const kACVersion     = @"1.10.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2427,7 +2427,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)setDelegate:(id)d;
 @end
 
-@interface ACManager : NSObject
+@interface ACManager : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIWindow *window;
 - (void)setup;
 - (void)lockDown;
@@ -2458,12 +2458,47 @@ static NSString *ACQQAvatarURL(void)
 - (void)pickRefreshLoupe;
 - (void)pickRefreshText;
 - (void)pickStopTimer;
+- (void)onPickPadPan:(UIPanGestureRecognizer *)g;
 - (void)pickNudgeDir;
 - (void)onPickTick:(NSTimer *)t;
 - (void)onPickDirDown:(UIButton *)b;
 - (void)onPickDirUp:(UIButton *)b;
 - (void)onPickBandPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
+- (void)onPickPadPan:(UIPanGestureRecognizer *)g
+{
+    CGPoint t = [g translationInView:_mask];
+    CGRect r;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _pickRect0 = _pickRect;
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateChanged &&
+        g.state != UIGestureRecognizerStateEnded) return;
+
+    r = _pickRect0;
+    r.origin.x += t.x;
+    r.origin.y += t.y;
+
+    [self pickApplyRect:r];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t
+{
+    UIView *v = t.view;
+
+    if (g.view.tag != 8888) return YES;
+
+    while (v) {
+        if (v.tag == 9650) return NO;
+        if (v == g.view) break;
+        v = v.superview;
+    }
+
+    return YES;
+}
+
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
 - (void)onPickReload:(UIButton *)b;
 - (void)onPickCancel:(UIButton *)b;
@@ -6957,6 +6992,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPickCardPan:)];
     pan.maximumNumberOfTouches = 1;
+    pan.delegate = self;
     [card addGestureRecognizer:pan];
 
     l = [self label:@"取点" size:14 color:[UIColor whiteColor] bold:YES];
@@ -6993,90 +7029,82 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     lv = [self label:@" " size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.86] bold:NO];
     lv.tag = 9631;
-    lv.frame = CGRectMake(82.0, 40.0, w - 98.0, 14.0);
+    lv.frame = CGRectMake(82.0, 40.0, 104.0, 14.0);
     [card addSubview:lv];
     _pickPos = lv;
 
     l = [self label:@" " size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.60] bold:NO];
     l.tag = 9632;
-    l.frame = CGRectMake(82.0, 56.0, w - 98.0, 14.0);
+    l.frame = CGRectMake(82.0, 56.0, 104.0, 14.0);
     [card addSubview:l];
 
-    l = [self label:@"按住选区可拖动" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.38] bold:NO];
-    l.frame = CGRectMake(82.0, 74.0, w - 98.0, 12.0);
+    /* 右上空白区：说明文字 */
+    l = [self label:@"方框内拖动" size:8.5
+             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
+    l.frame = CGRectMake(228.0, 38.0, w - 242.0, 12.0);
     [card addSubview:l];
 
-    l = [self label:@"四角圆点可缩放" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.38] bold:NO];
-    l.frame = CGRectMake(82.0, 86.0, w - 98.0, 12.0);
+    l = [self label:@"选区跟着走" size:8.5
+             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
+    l.frame = CGRectMake(228.0, 52.0, w - 242.0, 12.0);
     [card addSubview:l];
 
+    l = [self label:@"重载重新截图" size:8.5
+             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
+    l.frame = CGRectMake(228.0, 68.0, w - 242.0, 12.0);
+    [card addSubview:l];
+
+    l = [self label:@"确认即采用" size:8.5
+             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
+    l.frame = CGRectMake(228.0, 82.0, w - 242.0, 12.0);
+    [card addSubview:l];
+
+    /* 触控板：方框内按住拖动＝移动选区 */
     {
-        UIView *ln = [[UIView alloc] initWithFrame:CGRectMake(16.0, 104.0, w - 32.0, 1.0)];
-
-        ln.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
-        [card addSubview:ln];
-    }
-
-    /* 方向盘 */
-    {
-        NSArray *dx = @[@27.0, @27.0, @0.0, @54.0];
-        NSArray *dy = @[@0.0, @54.0, @27.0, @27.0];
+        NSArray *dx = @[@49.0, @49.0, @8.0, @90.0];
+        NSArray *dy = @[@8.0, @90.0, @49.0, @49.0];
         NSArray *tt = @[@"↑", @"↓", @"←", @"→"];
+        CGFloat side = 150.0;
+        CGFloat ox = floor((w - side) / 2.0);
+        CGFloat oy = 82.0;
+        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(ox, oy, side, side)];
+
+        box.tag = 9650;
+        box.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.045];
+        box.layer.cornerRadius = 20.0;
+        box.layer.borderWidth = 1.2;
+        box.layer.borderColor = [blue colorWithAlphaComponent:0.34].CGColor;
+        [card addSubview:box];
 
         for (i = 0; i < 4; i++) {
-            b = [UIButton buttonWithType:UIButtonTypeCustom];
-            b.frame = CGRectMake(16.0 + [dx[i] doubleValue], 112.0 + [dy[i] doubleValue],
-                                 30.0, 30.0);
-            b.tag = 9641 + i;
-            b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
-            b.layer.cornerRadius = 9.0;
-            b.layer.borderWidth = 1.0;
-            b.layer.borderColor = [blue colorWithAlphaComponent:0.26].CGColor;
-            b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-            [b setTitle:tt[i] forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.86] forState:UIControlStateNormal];
-            [b addTarget:self action:@selector(onPickDirDown:)
-        forControlEvents:UIControlEventTouchDown];
-            [b addTarget:self action:@selector(onPickDirUp:)
-        forControlEvents:UIControlEventTouchUpInside |
-                         UIControlEventTouchUpOutside |
-                         UIControlEventTouchCancel];
-            [card addSubview:b];
+            UILabel *ar = [self label:tt[i] size:20
+                                color:[UIColor colorWithWhite:1.0 alpha:0.16] bold:NO];
+
+            ar.textAlignment = NSTextAlignmentCenter;
+            ar.frame = CGRectMake([dx[i] doubleValue], [dy[i] doubleValue], 52.0, 52.0);
+            ar.userInteractionEnabled = NO;
+            [box addSubview:ar];
         }
 
-        UIView *hub = [[UIView alloc] initWithFrame:CGRectMake(16.0 + 27.0, 112.0 + 27.0, 30.0, 30.0)];
+        UIView *hub = [[UIView alloc] initWithFrame:CGRectMake(53.0, 53.0, 44.0, 44.0)];
 
-        hub.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.025];
-        hub.layer.cornerRadius = 9.0;
+        hub.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.03];
+        hub.layer.cornerRadius = 12.0;
         hub.layer.borderWidth = 1.0;
-        hub.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
-        [card addSubview:hub];
+        hub.layer.borderColor = [blue colorWithAlphaComponent:0.22].CGColor;
+        hub.userInteractionEnabled = NO;
+        [box addSubview:hub];
 
-        l = [self label:@"✛" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.30] bold:NO];
+        l = [self label:@"拖动" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
         l.textAlignment = NSTextAlignmentCenter;
-        l.frame = CGRectMake(0, 6.0, 30.0, 16.0);
+        l.frame = CGRectMake(0, 13.0, 44.0, 16.0);
         [hub addSubview:l];
+
+        pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                      action:@selector(onPickPadPan:)];
+        pan.maximumNumberOfTouches = 1;
+        [box addGestureRecognizer:pan];
     }
-
-    l = [self label:@"长按方向键连续微调" size:9.5
-             color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    l.frame = CGRectMake(110.0, 114.0, w - 126.0, 13.0);
-    [card addSubview:l];
-
-    l = [self label:@"每格 1 像素，松手即停" size:9
-             color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
-    l.frame = CGRectMake(110.0, 130.0, w - 126.0, 12.0);
-    [card addSubview:l];
-
-    l = [self label:@"重新加载会重新截图当前画面" size:9
-             color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
-    l.frame = CGRectMake(110.0, 148.0, w - 126.0, 12.0);
-    [card addSubview:l];
-
-    l = [self label:@"确认后即可用这块图去搜屏" size:9
-             color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
-    l.frame = CGRectMake(110.0, 164.0, w - 126.0, 12.0);
-    [card addSubview:l];
 
     /* 底部按钮 */
     b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -14790,6 +14818,16 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.10.0", @"d": @"2026-12-13",
+          @"log": @"识图流程按新交互重做：点识图步骤先收起全部弹窗、截下当前画面，再弹出「取点」窗\n"
+                  @"取点窗 300×280：左上 50×50 放大预览、右上「重新加载」、居中大方框方向盘、底部取消与确认\n"
+                  @"预览是放大镜：框多大只看那块，拖动选区、四角缩放、方向微调都实时跟随\n"
+                  @"选区可直接拖动移动，四角白点手柄拖动缩放，最小 12pt；框外压暗，框内保持正常亮度\n"
+                  @"方向盘收进一块 150×150 大方框，四向键 52pt，长按连续微调 1 像素、松手即停\n"
+                  @"重新加载＝重新截当前画面并保留选区；确认＝裁剪成模板回填，随后进阈值参数面板\n"
+                  @"坐标与尺寸数值实时刷新，说明文字统一收到右上空白区\n"
+                  @"修 CI：取点提示标签误声明成 UIView 导致 textAlignment 报错\n"
+                  @"修 CI：音乐卡状态胶囊改 UIButton、等宽字体改 Menlo 兼容 iOS 12"},
         @{@"v": @"1.9.0", @"d": @"2026-12-13",
           @"log": @"识图框选面板整体重做：320×240 双栏、实时预览带框选区与四角手柄、匹配状态胶囊、阈值滑条、点击开关、间隔与次数、取消/完成\n"
                   @"识图面板：点预览换图、点状态胶囊立即测一次；阈值拖动只刷新数字，松手才落盘\n"
