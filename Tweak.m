@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.4";
+static NSString * const kACVersion     = @"1.8.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -12249,8 +12249,7 @@ static UIImage *ACNELogoImage(void)
     [card addSubview:ACMusicCtrlBtn(CGRectMake(180, 268, 72, 32), @"下一首", self, @selector(musicNext))];
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 310, cw, 32),
-                                    ((gMusicSrc == 1) ? @"搜索 网易云"
-                                     : (ACQQLogged() ? @"搜索 QQ 音乐" : @"搜索歌曲")),
+                                    ((gMusicSrc == 1) ? @"搜索 网易云" : @"搜索 QQ 音乐"),
                                     self, @selector(askMusicSearch))];
 
     b = ACMusicCtrlBtn(CGRectMake(12, 350, cw, 30), @"关闭", self, @selector(onMusicClose));
@@ -12494,8 +12493,10 @@ static UIImage *ACNELogoImage(void)
 
     if (!self.window) return;
 
-    al = [UIAlertController alertControllerWithTitle:@"搜索音乐"
-                                             message:@"输入歌名或歌手，回车即可"
+    al = [UIAlertController alertControllerWithTitle:((gMusicSrc == 1) ? @"搜索网易云音乐" : @"搜索 QQ 音乐")
+                                             message:((gMusicSrc == 1)
+                                                      ? @"只在网易云曲库里找，输入歌名或歌手"
+                                                      : @"只在 QQ 音乐曲库里找，输入歌名或歌手")
                                       preferredStyle:UIAlertControllerStyleAlert];
     [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"例如：周杰伦 / 孤勇者";
@@ -12554,53 +12555,14 @@ static UIImage *ACNELogoImage(void)
 
 - (void)musicSearch:(NSString *)kw
 {
+    if (![kw isKindOfClass:[NSString class]] || !kw.length) return;
 
+    /* 用哪个播放器就搜哪个平台，绝不跨平台回落 */
     if (gMusicSrc == 1) {
         [self neSearch:kw];
         return;
     }
-    if (ACQQLogged()) {
-        [self qqSearch:kw];
-        return;
-    }
-
-    NSMutableCharacterSet *allow = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
-    NSString *enc, *url;
-
-    [allow removeCharactersInString:@"&=?+#%"];
-    enc = [kw stringByAddingPercentEncodingWithAllowedCharacters:allow];
-    url = [NSString stringWithFormat:
-           @"https://music.163.com/api/search/get?s=%@&type=1&limit=30&offset=0", enc ?: @""];
-
-    [self updateMusicNow:[NSString stringWithFormat:@"正在搜「%@」…", kw]];
-
-    [[[NSURLSession sharedSession] dataTaskWithRequest:ACMusicReq(url, nil)
-                                    completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        NSDictionary *j = ACJSONDict(d);
-        NSDictionary *res = [j[@"result"] isKindOfClass:[NSDictionary class]] ? j[@"result"] : nil;
-        NSArray *songs = [res[@"songs"] isKindOfClass:[NSArray class]] ? res[@"songs"] : nil;
-        NSMutableArray *out = [NSMutableArray array];
-
-        for (NSDictionary *s in songs) {
-            NSDictionary *t = ACTrackFromSong(s);
-
-            if (t) [out addObject:t];
-            if (out.count >= 30) break;
-        }
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!out.count) {
-                [self updateMusicNow:@"没搜到，换个关键词试试"];
-                return;
-            }
-
-            gMusicTracks = out;
-            gMusicIndex = -1;
-            gMusicListName = [NSString stringWithFormat:@"搜索：%@ · %ld 首", kw, (long)out.count];
-            [self reloadMusicRows];
-            [self updateMusicNow:ACMusicNowText()];
-        });
-    }] resume];
+    [self qqSearch:kw];
 }
 
 - (void)onMusicRow:(UIButton *)b
