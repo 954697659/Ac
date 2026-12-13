@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.9";
+static NSString * const kACVersion     = @"1.13.10";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -7489,7 +7489,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     sz.layer.borderColor = [UIColor colorWithRed:0.50 green:0.80 blue:1.00 alpha:0.55].CGColor;
     [_mask addSubview:sz];
 
-    hint = [self label:@"框内双指长按改框大小 · 空白双指长按缩放画面" size:10.5
+    hint = [self label:@"框内双指改框大小 · 空白双指缩放画面" size:10.5
                  color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
     hint.tag = 999;
@@ -7528,7 +7528,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 initWithTarget:self action:@selector(onPickTwoHold:)];
 
             h2.numberOfTouchesRequired = 2;
-            h2.minimumPressDuration = 0.22;
+            h2.minimumPressDuration = 0.0;
             h2.allowableMovement = 2000.0;
             h2.cancelsTouchesInView = NO;
             h2.delegate = self;
@@ -7607,10 +7607,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 右上空白区：说明文字 */
     {
-        NSArray *ht = @[@"按住拖动", @"单击走格", @"双指缩放", @"框内双指长按",
-                        @"空白双指长按", @"长按移面板", @"重载截图", @"确认采用"];
+        NSArray *ht = @[@"按住拖动", @"单击走格", @"框内双指", @"空白双指",
+                        @"长按移面板", @"重载截图", @"确认采用"];
 
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 7; i++) {
             l = [self label:ht[i] size:8.5
                      color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
 
@@ -18040,7 +18040,7 @@ completionHandler:^(BOOL ok) {
                 initWithTarget:self action:@selector(onPickTwoHold:)];
 
             h2.numberOfTouchesRequired = 2;
-            h2.minimumPressDuration = 0.22;
+            h2.minimumPressDuration = 0.0;
             h2.allowableMovement = 2000.0;
             h2.cancelsTouchesInView = NO;
             h2.delegate = self;
