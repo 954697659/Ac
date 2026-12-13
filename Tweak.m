@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.49";
+static NSString * const kACVersion     = @"1.12.51";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2667,30 +2667,63 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
 @end
 
-/* 统一弹窗卡片：与主面板同款玻璃（深底 62% + 顶部 15%→5%→0 反光 + 细白描边） */
+/* 统一弹窗玻璃：深底 62% 透 + 顶部 15%→5%→0 白色反光 + 1pt 细白描边，图层随卡片尺寸自适应 */
 static void ACGlassify(UIView *v, CGFloat r)
 {
-    CAGradientLayer *g;
+    UIVisualEffectView *blur;
+    CAGradientLayer *tint;
+    CAGradientLayer *sheen;
 
     if (!v) return;
+    if ([v viewWithTag:9551]) {
+        v.layer.cornerRadius = r;
+        v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+        return;
+    }
 
-    v.backgroundColor = [ACInk() colorWithAlphaComponent:0.95];
-    v.layer.cornerRadius = MIN(r, 16.0);
+    v.backgroundColor = [UIColor clearColor];
+    v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.34].CGColor;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
 
-    g = [CAGradientLayer layer];
+    /* 底层薄暗模糊：只压暗不提亮，背景保持可辨 */
+    blur = [[UIVisualEffectView alloc] initWithEffect:
+            [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    blur.frame = v.bounds;
+    blur.layer.cornerRadius = r;
+    blur.clipsToBounds = YES;
+    blur.userInteractionEnabled = NO;
+    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    blur.tag = 9551;
+    [v insertSubview:blur atIndex:0];
 
-    g.frame = v.bounds;
-    g.cornerRadius = MIN(r, 16.0);
-    g.masksToBounds = YES;
-    g.colors = @[(id)[ACNeon() colorWithAlphaComponent:0.10].CGColor,
-                 (id)[ACNeon() colorWithAlphaComponent:0.02].CGColor,
-                 (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor];
-    g.locations = @[@0.0, @0.45, @1.0];
-    g.startPoint = CGPointMake(0.5, 0.0);
-    g.endPoint = CGPointMake(0.5, 1.0);
-    [v.layer insertSublayer:g atIndex:0];
+    /* 深底：62% 透，往下略沉，保证白字对比 */
+    tint = [CAGradientLayer layer];
+    tint.frame = v.bounds;
+    tint.cornerRadius = r;
+    tint.masksToBounds = YES;
+    tint.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    tint.colors = @[(id)[ACInk() colorWithAlphaComponent:0.34].CGColor,
+                    (id)[ACInk() colorWithAlphaComponent:0.39].CGColor,
+                    (id)[ACInk() colorWithAlphaComponent:0.46].CGColor];
+    tint.locations = @[@0.0, @0.52, @1.0];
+    tint.startPoint = CGPointMake(0.5, 0.0);
+    tint.endPoint = CGPointMake(0.5, 1.0);
+    [v.layer addSublayer:tint];
+
+    /* 顶部白色反光 15% → 5% → 0 */
+    sheen = [CAGradientLayer layer];
+    sheen.frame = v.bounds;
+    sheen.cornerRadius = r;
+    sheen.masksToBounds = YES;
+    sheen.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
+                     (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
+                     (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    sheen.locations = @[@0.0, @0.30, @0.62];
+    sheen.startPoint = CGPointMake(0.5, 0.0);
+    sheen.endPoint = CGPointMake(0.5, 1.0);
+    [v.layer addSublayer:sheen];
 }
 
 @implementation ACManager {
@@ -6335,7 +6368,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self closeEditors];
 
     dim = [[UIView alloc] initWithFrame:sb];
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
     dim.tag = 7777;
     [root addSubview:dim];
 
@@ -6346,73 +6379,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
     card.backgroundColor = [UIColor clearColor];
     card.layer.cornerRadius = 22.0;
     card.layer.borderWidth = 1.2;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.52].CGColor;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
     card.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:1.0].CGColor;
-    card.layer.shadowOpacity = 0.34;
-    card.layer.shadowRadius = 24.0;
-    card.layer.shadowOffset = CGSizeMake(0, 12);
+    card.layer.shadowOpacity = 0.40;
+    card.layer.shadowRadius = 26.0;
+    card.layer.shadowOffset = CGSizeMake(0, 14);
     card.tag = 8888;
     [root addSubview:card];
 
-    /* 液态玻璃：亮模糊 + 极淡色调 + 双层亮边 + 斜向反光，全部静态图层不重绘 */
-    {
-        UIVisualEffectView *glass;
-        UIView *rim;
-        UIView *hl;
-        CAGradientLayer *gt;
-        CAGradientLayer *sheen;
-
-        glass = [[UIVisualEffectView alloc] initWithEffect:
-                 [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight]];
-        glass.frame = card.bounds;
-        glass.layer.cornerRadius = 22.0;
-        glass.clipsToBounds = YES;
-        glass.userInteractionEnabled = NO;
-        [card addSubview:glass];
-
-        gt = [CAGradientLayer layer];
-        gt.frame = card.bounds;
-        gt.startPoint = CGPointMake(0.0, 0.0);
-        gt.endPoint = CGPointMake(1.0, 1.0);
-        gt.colors = @[(id)[UIColor colorWithWhite:0.0 alpha:0.10].CGColor,
-                      (id)[[UIColor colorWithRed:0.05 green:0.13 blue:0.09
-                                           alpha:1.0] colorWithAlphaComponent:0.22].CGColor,
-                      (id)[[UIColor colorWithRed:0.04 green:0.10 blue:0.07
-                                           alpha:1.0] colorWithAlphaComponent:0.28].CGColor,
-                      (id)[[UIColor colorWithRed:0.30 green:0.12 blue:0.52
-                                           alpha:1.0] colorWithAlphaComponent:0.16].CGColor,
-                      (id)[[UIColor colorWithRed:0.36 green:0.14 blue:0.62
-                                           alpha:1.0] colorWithAlphaComponent:0.26].CGColor];
-        gt.locations = @[@0.0, @0.30, @0.62, @0.82, @1.0];
-        gt.cornerRadius = 22.0;
-        gt.masksToBounds = YES;
-        [card.layer addSublayer:gt];
-
-        sheen = [CAGradientLayer layer];
-        sheen.frame = card.bounds;
-        sheen.startPoint = CGPointMake(0.10, 0.0);
-        sheen.endPoint = CGPointMake(0.68, 0.80);
-        sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.20].CGColor,
-                         (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-        sheen.locations = @[@0.0, @0.32, @0.64];
-        sheen.cornerRadius = 22.0;
-        sheen.masksToBounds = YES;
-        [card.layer addSublayer:sheen];
-
-        rim = [[UIView alloc] initWithFrame:CGRectInset(card.bounds, 1.7, 1.7)];
-        rim.backgroundColor = [UIColor clearColor];
-        rim.layer.cornerRadius = 20.4;
-        rim.layer.borderWidth = 1.0;
-        rim.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
-        rim.userInteractionEnabled = NO;
-        [card addSubview:rim];
-
-        hl = [[UIView alloc] initWithFrame:CGRectMake(24.0, 0.5, w - 48.0, 1.0)];
-        hl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.46];
-        hl.userInteractionEnabled = NO;
-        [card addSubview:hl];
-    }
+    ACGlassify(card, 22.0);
 
     cw = (w - 28.0 - 10.0) / 2.0;
     x1 = 14.0;
@@ -7087,13 +7062,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     card.center = CGPointMake(sb.size.width / 2.0, sb.size.height - h / 2.0 - 34.0);
     if (card.center.y < h / 2.0 + 20.0) card.center = CGPointMake(sb.size.width / 2.0, h / 2.0 + 20.0);
-    card.backgroundColor = ink;
-    card.layer.cornerRadius = 18.0;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [blue colorWithAlphaComponent:0.30].CGColor;
+    ACGlassify(card, 18.0);
     card.layer.shadowColor = [UIColor blackColor].CGColor;
-    card.layer.shadowOpacity = 0.55;
-    card.layer.shadowRadius = 22.0;
+    card.layer.shadowOpacity = 0.50;
+    card.layer.shadowRadius = 24.0;
     card.layer.shadowOffset = CGSizeMake(0, 12);
     card.tag = 8888;
     [root addSubview:card];
@@ -13341,7 +13313,7 @@ static UIImage *ACNELogoImage(void)
     card.layer.cornerRadius = 22;
     card.layer.masksToBounds = NO;
     card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.38;
     card.layer.shadowRadius = 28;
