@@ -150,7 +150,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.6";
+static NSString * const kACVersion     = @"1.8.7";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -12001,8 +12001,7 @@ static NSDictionary *ACNETrack(NSDictionary *s)
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!out.count) {
-                [self updateMusicNow:(ACNELogged() ? @"网易云没搜到，换个关键词"
-                                                   : @"先登录网易云再搜索")];
+                [self updateMusicNow:@"网易云没搜到，换个关键词"];
                 return;
             }
             gMusicTracks = out;
@@ -12497,8 +12496,7 @@ static UIImage *ACNELogoImage(void)
 
     al = [UIAlertController alertControllerWithTitle:((gMusicSrc == 1) ? @"搜索网易云音乐" : @"搜索 QQ 音乐")
                                              message:((gMusicSrc == 1)
-                                                      ? (ACNELogged() ? @"只在网易云曲库里找，输入歌名或歌手"
-                                                                      : @"还没登录网易云，先去登录才能搜")
+                                                      ? @"只在网易云曲库里找，输入歌名或歌手"
                                                       : (ACQQLogged() ? @"只在 QQ 音乐曲库里找，输入歌名或歌手"
                                                                       : @"还没登录 QQ 音乐，先去登录才能搜"))
                                       preferredStyle:UIAlertControllerStyleAlert];
@@ -12563,11 +12561,7 @@ static UIImage *ACNELogoImage(void)
 
     /* 用哪个播放器就搜哪个平台，绝不跨平台回落 */
     if (gMusicSrc == 1) {
-        if (!ACNELogged()) {
-            [self updateMusicNow:@"先登录网易云再搜索"];
-            [self setHUD:@"先登录网易云，不然搜不到"];
-            return;
-        }
+        /* 网易云搜索不需要登录，直接搜 */
         [self neSearch:kw];
         return;
     }
