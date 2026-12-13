@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.11";
+static NSString * const kACVersion     = @"1.13.12";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2548,6 +2548,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)buildPickCard:(NSMutableDictionary *)step;
 - (CGRect)pickClampRect:(CGRect)r;
 - (void)pickApplyRect:(CGRect)r;
+- (CGRect)pickScreenRect:(CGRect)r;
+- (CGPoint)pickContentPoint:(CGPoint)p;
 - (void)pickRefreshLoupe;
 - (void)pickRefreshText;
 - (void)pickStopTimer;
@@ -2568,6 +2570,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickTwoPan:(UIPanGestureRecognizer *)g;
 - (void)onPickTwoHold:(UILongPressGestureRecognizer *)g;
 - (void)pickApplyZoom:(CGFloat)z offset:(CGPoint)o;
+- (void)pickSyncLimit;
 - (void)pickMoveSizeTag;
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t;
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g;
@@ -7727,6 +7730,50 @@ static BOOL ACSetSystemVolume(CGFloat v)
     return r;
 }
 
+/* 框存的是画面内容的坐标（等于原始截图坐标），画面被双指放大平移之后，
+   显示时要把框一起映射过去，否则框留在原地、内容跑了，两者对不上 */
+- (CGRect)pickScreenRect:(CGRect)r
+{
+    CGRect sb = ACScreenBounds();
+    CGFloat cx = sb.size.width / 2.0;
+    CGFloat cy = sb.size.height / 2.0;
+    CGFloat z = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+
+    return CGRectMake(cx + (r.origin.x - cx) * z + _pickZoomOff.x,
+                      cy + (r.origin.y - cy) * z + _pickZoomOff.y,
+                      r.size.width * z,
+                      r.size.height * z);
+}
+
+- (CGPoint)pickContentPoint:(CGPoint)p
+{
+    CGRect sb = ACScreenBounds();
+    CGFloat cx = sb.size.width / 2.0;
+    CGFloat cy = sb.size.height / 2.0;
+    CGFloat z = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+
+    if (z < 0.01) z = 1.0;
+
+    return CGPointMake(cx + (p.x - _pickZoomOff.x - cx) / z,
+                       cy + (p.y - _pickZoomOff.y - cy) / z);
+}
+
+/* 区域虚线：永远按当前倍数和偏移贴回画面内容上，跟框有没有无关 */
+- (void)pickSyncLimit
+{
+    UIView *lim = [_mask viewWithTag:9710];
+
+    if (!lim) return;
+    if (!gPickHasLimit ||
+        gPickLimitRect.size.width < 2.0 || gPickLimitRect.size.height < 2.0) {
+        lim.hidden = YES;
+        return;
+    }
+
+    lim.hidden = NO;
+    lim.frame = [self pickScreenRect:gPickLimitRect];
+}
+
 - (void)pickApplyRect:(CGRect)r
 {
     CGRect sb = ACScreenBounds();
@@ -7774,6 +7821,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             if ([a isKindOfClass:[UILabel class]]) a.text = @"X --  Y --";
             if ([bb isKindOfClass:[UILabel class]]) bb.text = @"宽 --  高 --";
         }
+        [self pickSyncLimit];
         return;
     }
 
@@ -7782,12 +7830,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (all) all.hidden = YES;
 
-    outs[0] = CGRectMake(0, 0, sb.size.width, MAX(0.0, r.origin.y));
-    outs[1] = CGRectMake(0, CGRectGetMaxY(r), sb.size.width,
-                         MAX(0.0, sb.size.height - CGRectGetMaxY(r)));
-    outs[2] = CGRectMake(0, r.origin.y, MAX(0.0, r.origin.x), r.size.height);
-    outs[3] = CGRectMake(CGRectGetMaxX(r), r.origin.y,
-                         MAX(0.0, sb.size.width - CGRectGetMaxX(r)), r.size.height);
+    {
+        CGRect dr = [self pickScreenRect:r];
+
+        outs[0] = CGRectMake(0, 0, sb.size.width, MAX(0.0, dr.origin.y));
+        outs[1] = CGRectMake(0, CGRectGetMaxY(dr), sb.size.width,
+                             MAX(0.0, sb.size.height - CGRectGetMaxY(dr)));
+        outs[2] = CGRectMake(0, dr.origin.y, MAX(0.0, dr.origin.x), dr.size.height);
+        outs[3] = CGRectMake(CGRectGetMaxX(dr), dr.origin.y,
+                             MAX(0.0, sb.size.width - CGRectGetMaxX(dr)), dr.size.height);
+    }
 
     for (i = 0; i < 4; i++) {
         UIView *v = [_mask viewWithTag:9601 + i];
@@ -7798,7 +7850,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     if (band) band.hidden = NO;
-    band.frame = r;
+    band.frame = [self pickScreenRect:r];
 
     {
         UILabel *hint = (UILabel *)[_mask viewWithTag:999];
@@ -7821,8 +7873,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     {
-        CGFloat bw = r.size.width;
-        CGFloat bh = r.size.height;
+        CGRect dr = [self pickScreenRect:r];
+        CGFloat bw = dr.size.width;
+        CGFloat bh = dr.size.height;
 
         [[_mask viewWithTag:9625] setFrame:CGRectMake(-10.0, -10.0, 20.0, 20.0)];
         [[_mask viewWithTag:9626] setFrame:CGRectMake(bw - 10.0, -10.0, 20.0, 20.0)];
@@ -7835,8 +7888,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
             for (ci = 0; ci < 4; ci++) {
                 UIView *h = [_mask viewWithTag:9625 + ci];
                 UIView *tw = [_mask viewWithTag:9621 + ci];
-                CGFloat cx = ((ci % 2 == 0) ? r.origin.x : CGRectGetMaxX(r));
-                CGFloat cy = ((ci < 2) ? r.origin.y : CGRectGetMaxY(r));
+                CGFloat cx = ((ci % 2 == 0) ? dr.origin.x : CGRectGetMaxX(dr));
+                CGFloat cy = ((ci < 2) ? dr.origin.y : CGRectGetMaxY(dr));
 
                 if (h) h.hidden = NO;
                 if (tw) {
@@ -7846,6 +7899,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 }
             }
         }
+
+        /* 区域虚线也跟着画面走，不然放大后和内容错位 */
+        [self pickSyncLimit];
     }
 
     [self pickMoveSizeTag];
@@ -7941,7 +7997,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onPickMaskPan:(UIPanGestureRecognizer *)g
 {
-    CGPoint p = [g locationInView:_mask];
+    CGPoint p = [self pickContentPoint:[g locationInView:_mask]];
     CGRect br;
 
     if (!_mask || !_band) return;
@@ -7975,7 +8031,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                         fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
         br = [self pickClampRect:br];
         _band.hidden = NO;
-        _band.frame = br;
+        _band.frame = [self pickScreenRect:br];
         if (_pickPreview) _pickPreview.hidden = YES;
         return;
     }
@@ -7986,7 +8042,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _pickMode = 0;
         if (_pickPreview) _pickPreview.hidden = NO;
 
-        br = _band.frame;
+        {
+            CGRect fr = _band.frame;
+            CGPoint p1 = [self pickContentPoint:fr.origin];
+            CGPoint p2 = [self pickContentPoint:CGPointMake(CGRectGetMaxX(fr),
+                                                           CGRectGetMaxY(fr))];
+
+            br = CGRectMake(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
+        }
         if (br.size.width < 3.0 || br.size.height < 3.0) {
             br = _pickRect0;
             [self pickApplyRect:br];
@@ -8013,6 +8076,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
         g.state != UIGestureRecognizerStateEnded) return;
     if (_pickLongOn) return;
 
+    {
+        CGFloat z = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+
+        if (z < 0.01) z = 1.0;
+        t.x /= z;
+        t.y /= z;
+    }
+
     r = _pickRect0;
     r.origin.x += t.x;
     r.origin.y += t.y;
@@ -8023,7 +8094,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g
 {
     NSInteger c = g.view.tag - 9621;
-    CGPoint p = [g locationInView:_mask];
+    CGPoint p = [self pickContentPoint:[g locationInView:_mask]];
     CGRect r0;
     CGFloat x0, y0, x1, y1, minS = 3.0;
     CGRect r;
@@ -8114,6 +8185,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
         zv.transform = t;
     }
     if (zw) zw.transform = t;
+
+    /* 画面一动，区域虚线先无条件贴回去（有没有选目标框都要贴） */
+    [self pickSyncLimit];
+
+    /* 有框才需要重排框、四角、尺寸胶囊 */
+    if (_pickRect.size.width > 2.0 && _pickRect.size.height > 2.0) {
+        [self pickApplyRect:_pickRect];
+    }
 }
 
 - (void)pickMoveSizeTag
@@ -8128,7 +8207,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!lb) return;
     if (r.size.width < 8.0 || r.size.height < 8.0) return;
 
-    sr = r;   /* 框本身不跟画面缩放，尺寸胶囊贴在框下 */
+    sr = [self pickScreenRect:r];   /* 胶囊贴在映射后的框下面，字仍写内容尺寸 */
 
     /* 尺寸贴在框外的屏幕位置：画面放大时它只跟着框跑，字本身不放大 */
     sy = CGRectGetMaxY(sr) + 7.0;
@@ -8337,7 +8416,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onPickBandLong:(UILongPressGestureRecognizer *)g
 {
-    CGPoint p = [g locationInView:_mask];
+    CGPoint p = [self pickContentPoint:[g locationInView:_mask]];
     CGFloat grab = 36.0;
     CGFloat minS = 3.0;
     CGRect r;
@@ -8497,7 +8576,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             _pickHoldD0 = d;
 
             if (_pickRect.size.width > 2.0 && _pickRect.size.height > 2.0 &&
-                CGRectContainsPoint(_pickRect, p)) {
+                CGRectContainsPoint(_pickRect, [self pickContentPoint:p])) {
                 /* 情况一：框选内双指长按 → 改选框大小 */
                 _pickHoldMode = 1;
                 _pickHoldRect0 = _pickRect;
