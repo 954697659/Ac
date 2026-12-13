@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.51";
+static NSString * const kACVersion     = @"1.12.52";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2667,63 +2667,37 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
 @end
 
-/* 统一弹窗玻璃：深底 62% 透 + 顶部 15%→5%→0 白色反光 + 1pt 细白描边，图层随卡片尺寸自适应 */
+/* 统一弹窗玻璃：深底 62% 透 + 顶部 15%→5%→0 白色反光 + 1pt 细白描边 */
 static void ACGlassify(UIView *v, CGFloat r)
 {
-    UIVisualEffectView *blur;
-    CAGradientLayer *tint;
-    CAGradientLayer *sheen;
+    CAGradientLayer *g;
+    UIView *mk;
 
     if (!v) return;
-    if ([v viewWithTag:9551]) {
-        v.layer.cornerRadius = r;
-        v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
-        return;
-    }
+    if ([v viewWithTag:9552]) return;
 
-    v.backgroundColor = [UIColor clearColor];
+    v.backgroundColor = [ACInk() colorWithAlphaComponent:0.38];
     v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
     v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
 
-    /* 底层薄暗模糊：只压暗不提亮，背景保持可辨 */
-    blur = [[UIVisualEffectView alloc] initWithEffect:
-            [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    blur.frame = v.bounds;
-    blur.layer.cornerRadius = r;
-    blur.clipsToBounds = YES;
-    blur.userInteractionEnabled = NO;
-    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    blur.tag = 9551;
-    [v insertSubview:blur atIndex:0];
+    g = [CAGradientLayer layer];
+    g.frame = v.bounds;
+    g.cornerRadius = r;
+    g.masksToBounds = YES;
+    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
+                 (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
+                 (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    g.locations = @[@0.0, @0.30, @0.62];
+    g.startPoint = CGPointMake(0.5, 0.0);
+    g.endPoint = CGPointMake(0.5, 1.0);
+    [v.layer insertSublayer:g atIndex:0];
 
-    /* 深底：62% 透，往下略沉，保证白字对比 */
-    tint = [CAGradientLayer layer];
-    tint.frame = v.bounds;
-    tint.cornerRadius = r;
-    tint.masksToBounds = YES;
-    tint.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-    tint.colors = @[(id)[ACInk() colorWithAlphaComponent:0.34].CGColor,
-                    (id)[ACInk() colorWithAlphaComponent:0.39].CGColor,
-                    (id)[ACInk() colorWithAlphaComponent:0.46].CGColor];
-    tint.locations = @[@0.0, @0.52, @1.0];
-    tint.startPoint = CGPointMake(0.5, 0.0);
-    tint.endPoint = CGPointMake(0.5, 1.0);
-    [v.layer addSublayer:tint];
-
-    /* 顶部白色反光 15% → 5% → 0 */
-    sheen = [CAGradientLayer layer];
-    sheen.frame = v.bounds;
-    sheen.cornerRadius = r;
-    sheen.masksToBounds = YES;
-    sheen.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-    sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
-                     (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                     (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-    sheen.locations = @[@0.0, @0.30, @0.62];
-    sheen.startPoint = CGPointMake(0.5, 0.0);
-    sheen.endPoint = CGPointMake(0.5, 1.0);
-    [v.layer addSublayer:sheen];
+    mk = [[UIView alloc] initWithFrame:CGRectZero];
+    mk.tag = 9552;
+    mk.userInteractionEnabled = NO;
+    mk.hidden = YES;
+    [v addSubview:mk];
 }
 
 @implementation ACManager {
@@ -6344,7 +6318,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     UIButton *b, *close;
     UISlider *sl;
     UISwitch *sw;
-    UIColor *blue, *ink;
+    UIColor *blue;
     CGFloat w, h, x1, cw, x2, y;
     NSString *img;
     BOOL has, regional;
@@ -6363,7 +6337,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _editingStep = step;
 
     blue = [UIColor colorWithRed:0.32 green:0.64 blue:1.00 alpha:1.0];
-    ink  = [UIColor colorWithRed:0.055 green:0.104 blue:0.079 alpha:0.99];
 
     [self closeEditors];
 
@@ -6942,7 +6915,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     UIView *root = self.window.rootViewController.view;
     CGRect sb = ACScreenBounds();
-    UIColor *blue, *ink;
+    UIColor *blue;
     UIView *card, *loupe, *sel, *bar;
     UIImageView *iv;
     UILabel *l, *lv, *hint, *sz;
@@ -6958,7 +6931,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self closeEditors];
 
     blue = [UIColor colorWithRed:0.32 green:0.64 blue:1.00 alpha:1.0];
-    ink  = [UIColor colorWithRed:0.055 green:0.065 blue:0.105 alpha:0.99];
 
     w = 300.0;
     h = 280.0;
