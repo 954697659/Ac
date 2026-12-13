@@ -153,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.68";
+static NSString * const kACVersion     = @"1.12.73";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -351,6 +351,12 @@ static BOOL gBallHidden = NO;
 static CGRect gPickInitRect;
 static BOOL gPickHasInit = NO;
 
+/* 识图浮卡拖过的位置：换步骤、重建卡片之后还落回原处 */
+static CGPoint gFindCardOff = {0.0, 0.0};
+static BOOL gFindCardMoved = NO;
+static CGPoint gFindCardBase = {0.0, 0.0};
+static BOOL gFindCardLoaded = NO;
+
 static CGRect gPickLimitRect;
 static BOOL gPickHasLimit = NO;
 
@@ -530,10 +536,10 @@ static CGRect ACStepRegion(NSDictionary *step, BOOL *hasRegion)
 
     if (hasRegion) *hasRegion = NO;
     if (![step[@"regional"] boolValue]) return CGRectZero;
-    if (r.size.width < 8 || r.size.height < 8) return CGRectZero;
+    if (r.size.width < 3 || r.size.height < 3) return CGRectZero;
 
     r = CGRectIntersection(r, ACScreenBounds());
-    if (r.size.width < 8 || r.size.height < 8) return CGRectZero;
+    if (r.size.width < 3 || r.size.height < 3) return CGRectZero;
     if (hasRegion) *hasRegion = YES;
 
     return r;
@@ -2475,6 +2481,9 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickBandPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
+- (void)onPickPinch:(UIPinchGestureRecognizer *)g;
+- (void)pickApplyZoom:(CGFloat)z offset:(CGPoint)o;
+- (void)pickMoveSizeTag;
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t;
 - (void)onPickReload:(UIButton *)b;
 - (void)onPickCancel:(UIButton *)b;
@@ -2677,7 +2686,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     if (!v) return;
     if ([v viewWithTag:9552]) return;
 
-    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.55];
+    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.52];
     v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
     v.layer.borderColor = ACGlassEdge().CGColor;
@@ -2729,6 +2738,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     UILabel       *_pickPos;
     UIImage       *_pickShot;
     id             _pickDone;
+    BOOL           _pickRegionOnly;
     CGRect         _pickRect;
     CGRect         _pickRect0;
     CGPoint        _dragStart;
@@ -2737,6 +2747,14 @@ static void ACGlassify(UIView *v, CGFloat r)
     NSInteger      _pickCorner;
     NSTimer       *_pickTimer;
     NSInteger      _pickDir;
+    CGFloat        _pickZoom;
+    CGPoint        _pickZoomOff;
+    CGPoint        _findDragHome;
+    CGPoint        _findDragPt;
+    BOOL           _findDragOn;
+    CGFloat        _pickZoom0;
+    CGPoint        _pickZoomStart;
+    CGPoint        _pickZoomCenter;
     BOOL           _panelOpen;
     id              _volSession;
     NSTimer        *_volTimer;
@@ -3504,8 +3522,8 @@ static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 bl
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
 
 /* ---- 黑蓝玻璃主题：深蓝黑底 + 冷蓝白描边，保持半透明 ---- */
-static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.05 green:0.07 blue:0.13 alpha:1.0]; }
-static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.66 green:0.77 blue:0.96 alpha:0.30]; }
+static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.30 green:0.32 blue:0.37 alpha:1.0]; }
+static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.90 green:0.93 blue:0.99 alpha:0.55]; }
 /* 等宽字体走 Menlo，避开 iOS 13 才有的 monospacedSystemFontOfSize:weight:
    （部署目标是 iOS 12，用新 API 会被可用性检查拦成 error） */
 static UIFont *ACMonFace(CGFloat sz, BOOL bold)
@@ -4031,7 +4049,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.62];
+    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.58];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
 
@@ -4186,7 +4204,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_bar addSubview:_tip];
 
     _dock = [[UIView alloc] initWithFrame:CGRectMake(12, 20, w - 24, 62)];
-    _dock.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.88];
+    _dock.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.82];
     _dock.layer.cornerRadius = 16;
     _dock.layer.borderWidth = 1.0;
     _dock.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.14].CGColor;
@@ -5560,7 +5578,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         NSString *name;
         NSMutableDictionary *step;
 
-        if (!shot || rect.size.width < 8 || rect.size.height < 8) {
+        if (!shot || rect.size.width < 3 || rect.size.height < 3) {
             [self setHUD:@"框选太小，取消"];
             return;
         }
@@ -6277,8 +6295,73 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!step) return;
 
     _editingStep = step;
+    _pickRegionOnly = NO;
 
     [self openPickCard:step];
+}
+
+- (void)onFindCardDrag:(UILongPressGestureRecognizer *)g
+{
+    UIView *card = g.view;
+    UIView *root;
+    CGRect sb = ACScreenBounds();
+    CGPoint p;
+    CGSize sz;
+    CGPoint c;
+
+    if (!card) return;
+
+    root = self.window.rootViewController.view;
+    p = [g locationInView:root];
+    sz = card.frame.size;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        UIView *v = [card hitTest:[g locationInView:card] withEvent:nil];
+        BOOL onControl = NO;
+
+        while (v && v != card) {
+            if ([v isKindOfClass:[UISlider class]] || [v isKindOfClass:[UISwitch class]]) {
+                onControl = YES;
+                break;
+            }
+            v = v.superview;
+        }
+
+        _findDragOn = !onControl;
+        if (!_findDragOn) return;
+
+        _findDragHome = card.center;
+        _findDragPt = p;
+        card.alpha = 0.94;
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        if (!_findDragOn) return;
+
+        c = CGPointMake(_findDragHome.x + (p.x - _findDragPt.x),
+                        _findDragHome.y + (p.y - _findDragPt.y));
+        c.x = MAX(sz.width / 2.0 + 6.0, MIN(sb.size.width - sz.width / 2.0 - 6.0, c.x));
+        c.y = MAX(sz.height / 2.0 + 26.0, MIN(sb.size.height - sz.height / 2.0 - 10.0, c.y));
+        card.center = c;
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        if (!_findDragOn) return;
+        _findDragOn = NO;
+        card.alpha = 1.0;
+
+        gFindCardOff = CGPointMake(card.center.x - gFindCardBase.x,
+                                   card.center.y - gFindCardBase.y);
+        gFindCardMoved = (fabs(gFindCardOff.x) > 2.0 || fabs(gFindCardOff.y) > 2.0);
+
+        [[NSUserDefaults standardUserDefaults] setObject:
+            @{@"x": @(gFindCardOff.x), @"y": @(gFindCardOff.y)}
+                                                  forKey:@"acFindCardOff"];
+    }
 }
 
 - (void)rebuildFindCard:(NSMutableDictionary *)step
@@ -6328,8 +6411,31 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     w = MIN(sb.size.width - 24.0, 320.0);
     h = 240.0;
+
+    if (!gFindCardLoaded) {
+        NSDictionary *d = nil;
+
+        gFindCardLoaded = YES;
+        d = [[NSUserDefaults standardUserDefaults] objectForKey:@"acFindCardOff"];
+        if ([d isKindOfClass:[NSDictionary class]]) {
+            gFindCardOff = CGPointMake([d[@"x"] doubleValue], [d[@"y"] doubleValue]);
+            gFindCardMoved = YES;
+        }
+    }
+
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     card.center = [self sheetCenterForSize:card.frame.size];
+    gFindCardBase = card.center;
+
+    /* 上次拖到哪就落回哪，重复打开都停在同一处 */
+    if (gFindCardMoved) {
+        CGPoint c = CGPointMake(gFindCardBase.x + gFindCardOff.x,
+                                gFindCardBase.y + gFindCardOff.y);
+
+        c.x = MAX(w / 2.0 + 6.0, MIN(sb.size.width - w / 2.0 - 6.0, c.x));
+        c.y = MAX(h / 2.0 + 26.0, MIN(sb.size.height - h / 2.0 - 10.0, c.y));
+        card.center = c;
+    }
     card.backgroundColor = [UIColor clearColor];
     card.layer.cornerRadius = 22.0;
     card.layer.borderWidth = 1.2;
@@ -6342,6 +6448,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [root addSubview:card];
 
     ACGlassify(card, 22.0);
+
+    {
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(onFindCardDrag:)];
+
+        lp.minimumPressDuration = 0.26;
+        lp.allowableMovement = 2000.0;
+        lp.cancelsTouchesInView = NO;
+        [card addGestureRecognizer:lp];
+    }
 
     cw = (w - 28.0 - 10.0) / 2.0;
     x1 = 14.0;
@@ -6779,7 +6895,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onFindSetRegion:(UIButton *)sender
 {
     NSMutableDictionary *step = _editingStep;
-    CGRect oldReg;
 
     if (!step) return;
 
@@ -6788,16 +6903,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
         return;
     }
 
-    oldReg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
-                        [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
-
-    /* 区域已经框过：直接进微调窗，不再逼着重框一遍；要改范围长按这个按钮 */
-    if (oldReg.size.width >= 8 && oldReg.size.height >= 8) {
-        [self openPickCard:step];
-        return;
-    }
-
-    [self beginRegionPick:step];
+    /* 直接进微调卡：卡里拖框、拖角、双指放大就能定范围，不用先在全屏拖一遍再点确认。
+       确认后只更新搜索范围，不动原来的模板图。想只改范围、不重取模板的，长按走全屏重框。 */
+    _pickRegionOnly = YES;
+    [self openPickCard:step];
 }
 
 - (void)onFindRegionLong:(UILongPressGestureRecognizer *)g
@@ -6818,12 +6927,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     [self closeEditors];
+    _pickRegionOnly = NO;
 
     {
         CGRect old = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
                                 [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
 
-        gPickHasInit = (old.size.width >= 8 && old.size.height >= 8);
+        gPickHasInit = (old.size.width >= 3 && old.size.height >= 3);
         gPickInitRect = gPickHasInit ? old : CGRectZero;
         gPickHasLimit = NO;
     }
@@ -6833,7 +6943,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         [self restoreOverlayAfterPick];
 
-        if (rect.size.width < 8 || rect.size.height < 8) {
+        if (rect.size.width < 3 || rect.size.height < 3) {
             [self setHUD:@"框选太小，已取消"];
             [self rebuildFindCard:step];
             return;
@@ -6850,7 +6960,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             CGRect tb = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
                                    [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
 
-            if ((tb.size.width >= 8 || tb.size.height >= 8) &&
+            if ((tb.size.width >= 3 || tb.size.height >= 3) &&
                 !CGRectIntersectsRect(tb, rect)) {
                 [self setHUD:@"范围已保存，原图不在范围内，重新选图"];
                 [self rebuildFindCard:step];
@@ -6955,13 +7065,27 @@ static BOOL ACSetSystemVolume(CGFloat v)
     h = 280.0;
     if (w > sb.size.width - 20.0) w = sb.size.width - 20.0;
 
-    /* 起始选区 */
+    /* 起始选区：改区域就落在原区域上，改模板就落在原模板上，都没有给居中默认框 */
     r = CGRectZero;
-    if (step[@"tx"] && step[@"ty"] && step[@"tw"] && step[@"th"]) {
-        r = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
-                       [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
+    {
+        CGRect t = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
+                              [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
+        CGRect g = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                              [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+        BOOL hasT = (t.size.width >= 4.0 && t.size.height >= 4.0);
+        BOOL hasG = (g.size.width >= 4.0 && g.size.height >= 4.0);
+
+        if (_pickRegionOnly && hasG) {
+            r = g;
+        } else if (!_pickRegionOnly && hasT) {
+            r = t;
+        } else if (hasG) {
+            r = g;
+        } else if (hasT) {
+            r = t;
+        }
     }
-    if (r.size.width < 24.0 || r.size.height < 24.0) {
+    if (r.size.width < 4.0 || r.size.height < 4.0) {
         CGFloat dw = floor(sb.size.width * 0.44);
         CGFloat dh = floor(dw * 0.62);
 
@@ -6980,12 +7104,34 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _mask.userInteractionEnabled = YES;
     [root addSubview:_mask];
 
+    _pickZoom = 1.0;
+    _pickZoomOff = CGPointZero;
+
+    /* 截图铺底 + 一个跟着一起缩放的画框层：双指捏合时画面放大，框始终贴着同一处内容 */
+    {
+        UIImageView *zv = [[UIImageView alloc] initWithFrame:sb];
+
+        zv.tag = 9700;
+        zv.image = _pickShot;
+        zv.contentMode = UIViewContentModeScaleToFill;
+        zv.userInteractionEnabled = NO;
+        zv.hidden = YES;
+        [_mask addSubview:zv];
+
+        UIView *zw = [[UIView alloc] initWithFrame:sb];
+
+        zw.tag = 9701;
+        zw.backgroundColor = [UIColor clearColor];
+        zw.userInteractionEnabled = YES;
+        [_mask addSubview:zw];
+    }
+
     sel = [[UIView alloc] initWithFrame:sb];
     sel.tag = 9600;
     sel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.50];
     sel.userInteractionEnabled = NO;
     sel.hidden = YES;
-    [_mask addSubview:sel];
+    [[_mask viewWithTag:9701] addSubview:sel];
 
     for (i = 0; i < 4; i++) {
         UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
@@ -6993,7 +7139,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         v.tag = 9601 + i;
         v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.50];
         v.userInteractionEnabled = NO;
-        [_mask addSubview:v];
+        [[_mask viewWithTag:9701] addSubview:v];
     }
 
     bar = [[UIView alloc] initWithFrame:_pickRect];
@@ -7034,7 +7180,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         inner.userInteractionEnabled = NO;
         [bar addSubview:inner];
     }
-    [_mask addSubview:bar];
+    [[_mask viewWithTag:9701] addSubview:bar];
     _band = bar;
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPickBandPan:)];
@@ -7114,7 +7260,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             tw.tag = 9621 + i;
             tw.backgroundColor = [UIColor clearColor];
             tw.userInteractionEnabled = YES;
-            [_mask addSubview:tw];
+            [[_mask viewWithTag:9701] addSubview:tw];
 
             pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                           action:@selector(onPickCornerPan:)];
@@ -7150,6 +7296,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
         rp.maximumNumberOfTouches = 1;
         rp.delegate = self;
         [_mask addGestureRecognizer:rp];
+    }
+
+    {
+        /* 双指捏合放大画面：框选时看细节用，框会跟着同一块内容走 */
+        UIPinchGestureRecognizer *pz = [[UIPinchGestureRecognizer alloc] initWithTarget:self
+                                                                                action:@selector(onPickPinch:)];
+        [_mask addGestureRecognizer:pz];
     }
 
     /* ---------- 取点面板 ---------- */
@@ -7317,7 +7470,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (CGRect)pickClampRect:(CGRect)r
 {
     CGRect sb = ACScreenBounds();
-    CGFloat minS = 12.0;
+    CGFloat minS = 3.0;
 
     if (r.size.width < minS) r.size.width = minS;
     if (r.size.height < minS) r.size.height = minS;
@@ -7337,7 +7490,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
     UIView *band = [_mask viewWithTag:9605];
     UIView *all = [_mask viewWithTag:9600];
     CGRect outs[4];
-    UILabel *sz;
     int i;
 
     r = [self pickClampRect:r];
@@ -7392,25 +7544,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
                 if (tw) {
                     tw.frame = CGRectMake(cx - 22.0, cy - 22.0, 44.0, 44.0);
                     tw.hidden = NO;
-                    [_mask bringSubviewToFront:tw];
+                    [[_mask viewWithTag:9701] bringSubviewToFront:tw];
                 }
             }
         }
     }
 
-    sz = (UILabel *)[_mask viewWithTag:9630];
-    if ([sz isKindOfClass:[UILabel class]]) {
-        CGFloat sw = 92.0, sh = 20.0, sy;
-
-        /* 尺寸压在框外面、正中下方；下方没地方就翻到框上方 */
-        sy = CGRectGetMaxY(r) + 7.0;
-        if (sy + sh > sb.size.height - 6.0) sy = r.origin.y - sh - 7.0;
-        if (sy < 24.0) sy = CGRectGetMaxY(r) + 6.0;
-
-        sz.text = [NSString stringWithFormat:@"%.0f × %.0f", r.size.width, r.size.height];
-        sz.frame = CGRectMake(CGRectGetMidX(r) - sw / 2.0, sy, sw, sh);
-        [_mask bringSubviewToFront:sz];
-    }
+    [self pickMoveSizeTag];
 
     [self pickRefreshLoupe];
     [self pickRefreshText];
@@ -7503,7 +7643,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onPickMaskPan:(UIPanGestureRecognizer *)g
 {
-    CGPoint p = [g locationInView:_mask];
+    UIView *zw = [_mask viewWithTag:9701];
+    CGPoint p = [g locationInView:(zw ? zw : _mask)];
     CGRect br;
 
     if (!_mask || !_band) return;
@@ -7548,7 +7689,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (_pickPreview) _pickPreview.hidden = NO;
 
         br = _band.frame;
-        if (br.size.width < 24.0 || br.size.height < 24.0) {
+        if (br.size.width < 3.0 || br.size.height < 3.0) {
             br = _pickRect0;
             [self pickApplyRect:br];
             [self setHUD:@"框太小，已还原"];
@@ -7563,7 +7704,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onPickBandPan:(UIPanGestureRecognizer *)g
 {
-    CGPoint t = [g translationInView:_mask];
+    UIView *zw = [_mask viewWithTag:9701];
+    CGPoint t = [g translationInView:(zw ? zw : _mask)];
     CGRect r;
 
     if (g.state == UIGestureRecognizerStateBegan) {
@@ -7583,9 +7725,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g
 {
     NSInteger c = g.view.tag - 9621;
-    CGPoint p = [g locationInView:_mask];
+    UIView *zw = [_mask viewWithTag:9701];
+    CGPoint p = [g locationInView:(zw ? zw : _mask)];
     CGRect r0;
-    CGFloat x0, y0, x1, y1, minS = 12.0;
+    CGFloat x0, y0, x1, y1, minS = 3.0;
     CGRect r;
 
     if (g.state == UIGestureRecognizerStateBegan) {
@@ -7659,6 +7802,88 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     [self pickApplyRect:r];
+}
+
+- (void)pickApplyZoom:(CGFloat)z offset:(CGPoint)o
+{
+    UIView *zv = [_mask viewWithTag:9700];
+    UIView *zw = [_mask viewWithTag:9701];
+    CGAffineTransform t = CGAffineTransformMake(z, 0.0, 0.0, z, o.x, o.y);
+
+    if (zv) {
+        /* 只有真放大了才用截图替换实时画面，1x 时跟以前一模一样 */
+        zv.hidden = (z <= 1.001);
+        zv.transform = t;
+    }
+    if (zw) zw.transform = t;
+}
+
+- (void)pickMoveSizeTag
+{
+    CGRect sb = ACScreenBounds();
+    CGRect r = _pickRect;
+    UILabel *lb = (UILabel *)[_mask viewWithTag:9630];
+    CGFloat z = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+    CGFloat sw = 92.0, sh = 20.0, sy;
+    CGRect sr;
+
+    if (_mask && ![lb isKindOfClass:[UILabel class]]) lb = nil;
+    if (!lb) return;
+    if (r.size.width < 8.0 || r.size.height < 8.0) return;
+
+    sr = CGRectMake(r.origin.x * z + _pickZoomOff.x, r.origin.y * z + _pickZoomOff.y,
+                    r.size.width * z, r.size.height * z);
+
+    /* 尺寸贴在框外的屏幕位置：画面放大时它只跟着框跑，字本身不放大 */
+    sy = CGRectGetMaxY(sr) + 7.0;
+    if (sy + sh > sb.size.height - 6.0) sy = sr.origin.y - sh - 7.0;
+    if (sy < 24.0) sy = CGRectGetMaxY(sr) + 6.0;
+
+    lb.text = [NSString stringWithFormat:@"%.0f × %.0f", r.size.width, r.size.height];
+    lb.frame = CGRectMake(CGRectGetMidX(sr) - sw / 2.0, sy, sw, sh);
+    [_mask bringSubviewToFront:lb];
+}
+
+- (void)onPickPinch:(UIPinchGestureRecognizer *)g
+{
+    CGRect sb = ACScreenBounds();
+    CGFloat z;
+    CGPoint c, o;
+
+    if (!_mask) return;
+    /* 没截到图就不缩放，免得框在空白上乱跑 */
+    if (![_mask viewWithTag:9700]) return;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _pickZoom0 = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+        _pickZoomCenter = [g locationInView:_mask];
+        /* 记住手指中心压住的那一点画面坐标，缩放全程钉住它 */
+        _pickZoomStart = CGPointMake((_pickZoomCenter.x - _pickZoomOff.x) / _pickZoom0,
+                                     (_pickZoomCenter.y - _pickZoomOff.y) / _pickZoom0);
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateChanged &&
+        g.state != UIGestureRecognizerStateEnded) return;
+
+    z = _pickZoom0 * g.scale;
+    if (z < 1.0) z = 1.0;
+    if (z > 5.0) z = 5.0;
+
+    c = [g locationInView:_mask];
+    o.x = c.x - _pickZoomStart.x * z;
+    o.y = c.y - _pickZoomStart.y * z;
+
+    /* 画面不能露出屏幕外：放大后偏移只允许负值，且拖不出边界 */
+    if (o.x > 0.0) o.x = 0.0;
+    if (o.y > 0.0) o.y = 0.0;
+    if (o.x < sb.size.width - sb.size.width * z) o.x = sb.size.width - sb.size.width * z;
+    if (o.y < sb.size.height - sb.size.height * z) o.y = sb.size.height - sb.size.height * z;
+
+    _pickZoom = z;
+    _pickZoomOff = o;
+
+    [self pickApplyZoom:z offset:o];
+    [self pickMoveSizeTag];
 }
 
 - (void)onPickPadPinch:(UIPinchGestureRecognizer *)g
@@ -7763,6 +7988,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onPickCancel:(UIButton *)b
 {
     [self pickStopTimer];
+    _pickRegionOnly = NO;
     _pickShot = nil;
     [self setHUD:@"已取消取点"];
     [self endFindEditor];
@@ -7781,12 +8007,36 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (!step) return;
 
-    if (!shot || r.size.width < 8.0 || r.size.height < 8.0) {
-        [self setHUD:@"区域太小，拖大一点"];
+    if (!shot || r.size.width < 3.0 || r.size.height < 3.0) {
+        [self setHUD:@"框太小了，拖大一点"];
         return;
     }
 
     [self pickStopTimer];
+
+    /* 从「识图区域」进来的：只改搜索范围，模板图和阈值全都不动 */
+    if (_pickRegionOnly) {
+        _pickRegionOnly = NO;
+        step[@"regional"] = @YES;
+        step[@"rx"] = @(r.origin.x);
+        step[@"ry"] = @(r.origin.y);
+        step[@"rw"] = @(r.size.width);
+        step[@"rh"] = @(r.size.height);
+
+        [_mask removeFromSuperview];
+        _mask = nil;
+        _band = nil;
+        _pickPreview = nil;
+        _pickShot = nil;
+        [_pickCard removeFromSuperview];
+        _pickCard = nil;
+
+        ACSaveScript();
+        [self refreshList];
+        [self setHUD:@"搜索区域已更新"];
+        [self rebuildFindCard:step];
+        return;
+    }
 
     cg = CGImageCreateWithImageInRect(shot.CGImage,
                                       CGRectMake(r.origin.x * sc, r.origin.y * sc,
@@ -7817,10 +8067,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
     step[@"tscale"] = @(sc);
 
     if ([step[@"regional"] boolValue]) {
-        step[@"rx"] = @(r.origin.x);
-        step[@"ry"] = @(r.origin.y);
-        step[@"rw"] = @(r.size.width);
-        step[@"rh"] = @(r.size.height);
+        CGRect old = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                                [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+        BOOL has = (old.size.width >= 3.0 && old.size.height >= 3.0);
+
+        /* 已经有搜区、且新框在搜区之内：保留原搜区，只换模板图。
+           没有搜区、或新框超出去：搜区直接跟着这个框走，省一步。 */
+        if (!has || !CGRectContainsRect(old, r)) {
+            step[@"rx"] = @(r.origin.x);
+            step[@"ry"] = @(r.origin.y);
+            step[@"rw"] = @(r.size.width);
+            step[@"rh"] = @(r.size.height);
+        }
     }
 
     [_mask removeFromSuperview];
@@ -7834,13 +8092,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
     ACMarkOrigin(step);
     ACSaveScript();
     [self refreshList];
-    [self setHUD:@"识图区域已保存"];
+    [self setHUD:@"区域与模板已更新"];
 
     [self rebuildFindCard:step];
 }
 
 - (void)onFindReframe:(UIButton *)b
 {
+    _pickRegionOnly = NO;
     if (_editingStep) [self openPickCard:_editingStep];
 }
 
@@ -7856,6 +8115,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_pickCard removeFromSuperview];
     _pickCard = nil;
     _pickOpening = NO;
+    _pickRegionOnly = NO;
     [self restoreOverlayAfterPick];
     [self refreshList];
 }
@@ -7978,6 +8238,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     [self closeEditors];
+    _pickRegionOnly = NO;
 
     {
         BOOL regional = [step[@"regional"] boolValue];
@@ -7986,26 +8247,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
         CGRect old = CGRectMake([step[@"tx"] doubleValue], [step[@"ty"] doubleValue],
                                 [step[@"tw"] doubleValue], [step[@"th"] doubleValue]);
 
-        if (regional && !(reg.size.width >= 8 && reg.size.height >= 8)) {
-            [self setHUD:@"先点识图区域框范围，再点识图目标"];
-            gPickHasLimit = NO;
-            [self rebuildFindCard:step];
-            return;
-        }
-
         /* 目标框已经有了：直接进微调窗，别每次重新框一遍 */
-        if (old.size.width >= 8 && old.size.height >= 8) {
+        if (old.size.width >= 3 && old.size.height >= 3) {
             [self openPickCard:step];
             return;
         }
 
-        gPickHasLimit = regional;
+        /* 取目标不受区域限位：先在哪儿框到图案都行，区域随后自动跟着走 */
+        gPickHasLimit = NO;
         gPickLimitRect = reg;
 
-        if (old.size.width >= 8 && old.size.height >= 8) {
-            gPickInitRect = ACClampRectToLimit(old, reg, regional);
-            gPickHasInit = YES;
-        } else if (regional) {
+        if (regional && reg.size.width >= 3 && reg.size.height >= 3) {
             gPickInitRect = reg;
             gPickHasInit = YES;
         } else {
@@ -8027,7 +8279,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         s = ACShotScale();
         [self restoreOverlayAfterPick];
 
-        if (!shot || rect.size.width < 8 || rect.size.height < 8) {
+        if (!shot || rect.size.width < 3 || rect.size.height < 3) {
             [self setHUD:@"框选太小，已取消"];
             [self rebuildFindCard:step];
             return;
@@ -8054,6 +8306,20 @@ static BOOL ACSetSystemVolume(CGFloat v)
             step[@"tw"] = @(rect.size.width);
             step[@"th"] = @(rect.size.height);
             step[@"tscale"] = @(s);
+
+            if ([step[@"regional"] boolValue]) {
+                CGRect orr = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                                        [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+                BOOL hasr = (orr.size.width >= 3 && orr.size.height >= 3);
+
+                if (!hasr || !CGRectContainsRect(orr, rect)) {
+                    step[@"rx"] = @(rect.origin.x);
+                    step[@"ry"] = @(rect.origin.y);
+                    step[@"rw"] = @(rect.size.width);
+                    step[@"rh"] = @(rect.size.height);
+                }
+            }
+
             ACMarkOrigin(step);
             ACSaveScript();
             [self refreshList];
@@ -15292,6 +15558,16 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.12.70", @"d": @"2026-12-14",
+          @"log": @"弹窗卡片与主面板玻璃改荧光灰：底色调成 0.30/0.32/0.37，描边改亮灰 0.90/0.93/0.99，去掉原来的黑蓝\n"
+                  @"全局主色从荧光绿换成冷蓝：顶栏按钮、三角播放键、状态胶囊、分隔线、底部提示一起换，黄加号红减号紫功能键保留区分\n"
+                  @"框选改发光框：三层边框叠加做光晕，四角改 L 形角标垫蓝光，全程不用离屏阴影\n"
+                  @"尺寸胶囊移出选区，贴在框外正中下方，下方没位置自动翻到框上方，字号不随画面缩放变大\n"
+                  @"四角触摸区放大到 44pt，一半在框外也能抓住，拖角缩放不再被框内拖动抢走\n"
+                  @"框选时支持双指捏合放大画面：1x 到 5x，可双指平移，框和画面同步缩放，1x 时仍显示实时画面\n"
+                  @"放开最小框限制：拖框与拖角最小 3pt，拖多小都不会被还原\n"
+                  @"识图入口已有区域时直接进取点窗，长按识图区域按钮才重新框选，去掉两句多余提示\n"
+                  @"音乐面板补一份可交给 AI 的功能说明文档，接口、状态字段、已知坑全部落纸\n"},
         @{@"v": @"1.12.0", @"d": @"2026-12-13",
           @"log": @"识图面板匹配阈值整块移到左栏底部：标签与滑条左右通栏，左端对齐“取消”、右端对齐“完成”\n"
                   @"匹配状态行（匹配 ✓ 1.00 坐标）从左栏下方挪到“匹配阈值”标签右侧\n"
@@ -17052,6 +17328,28 @@ completionHandler:^(BOOL ok) {
     [self makeMask];
     _pickingRect = YES;
 
+    _pickZoom = 1.0;
+    _pickZoomOff = CGPointZero;
+
+    /* 识图框选也用截图打底：双指捏合放大画面，框跟着同一处内容 */
+    {
+        UIImageView *zv = [[UIImageView alloc] initWithFrame:ACScreenBounds()];
+
+        zv.tag = 9700;
+        zv.image = _pickShot;
+        zv.contentMode = UIViewContentModeScaleToFill;
+        zv.userInteractionEnabled = NO;
+        zv.hidden = YES;
+        [_mask addSubview:zv];
+
+        UIView *zw = [[UIView alloc] initWithFrame:ACScreenBounds()];
+
+        zw.tag = 9701;
+        zw.backgroundColor = [UIColor clearColor];
+        zw.userInteractionEnabled = YES;
+        [_mask addSubview:zw];
+    }
+
     /* 进来先清空旧框，确认前每次拖都是新框，避免误提交上一轮的框 */
     if (!gPickHasInit) {
         _pickRect = CGRectZero;
@@ -17063,7 +17361,7 @@ completionHandler:^(BOOL ok) {
     _band.layer.borderWidth = 1.5;
     _band.layer.borderColor = [UIColor colorWithRed:0.40 green:0.75 blue:1.0 alpha:1.0].CGColor;
     _band.userInteractionEnabled = NO;
-    [_mask addSubview:_band];
+    [[_mask viewWithTag:9701] addSubview:_band];
 
     if ([_mask viewWithTag:999]) {
         UILabel *h = (UILabel *)[_mask viewWithTag:999];
@@ -17083,11 +17381,19 @@ completionHandler:^(BOOL ok) {
         h.layer.borderColor = [UIColor colorWithRed:0.20 green:0.55 blue:1.0 alpha:1.0].CGColor;
         h.hidden = YES;
         h.userInteractionEnabled = NO;
-        [_mask addSubview:h];
+        [[_mask viewWithTag:9701] addSubview:h];
     }
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
+    pan.maximumNumberOfTouches = 1;
+    pan.delegate = self;
     [_mask addGestureRecognizer:pan];
+
+    {
+        UIPinchGestureRecognizer *pz = [[UIPinchGestureRecognizer alloc] initWithTarget:self
+                                                                                action:@selector(onPickPinch:)];
+        [_mask addGestureRecognizer:pz];
+    }
 
     if (gPickHasLimit) {
         CGRect lim = gPickLimitRect;
@@ -17101,7 +17407,7 @@ completionHandler:^(BOOL ok) {
         box.tag = 9410;
         box.userInteractionEnabled = NO;
         box.backgroundColor = [UIColor clearColor];
-        [_mask addSubview:box];
+        [[_mask viewWithTag:9701] addSubview:box];
 
         dash = [CAShapeLayer layer];
         dash.frame = box.bounds;
@@ -17125,7 +17431,7 @@ completionHandler:^(BOOL ok) {
             sh.tag = 9420 + i;
             sh.userInteractionEnabled = NO;
             sh.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.30];
-            [_mask addSubview:sh];
+            [[_mask viewWithTag:9701] addSubview:sh];
         }
 
         lb = [self label:[NSString stringWithFormat:@"搜索范围 %.0f × %.0f，只能在这里面选",
@@ -17137,7 +17443,7 @@ completionHandler:^(BOOL ok) {
         lb.userInteractionEnabled = NO;
         lb.frame = CGRectMake(lim.origin.x, MAX(2.0, lim.origin.y - 16.0),
                               MAX(lim.size.width, 120.0), 14.0);
-        [_mask addSubview:lb];
+        [[_mask viewWithTag:9701] addSubview:lb];
     }
 
     /* 底部确认条：没点确认前可以一直重画框 */
@@ -17205,7 +17511,8 @@ completionHandler:^(BOOL ok) {
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
 {
     CGRect sb = ACScreenBounds();
-    CGPoint p = [g locationInView:_mask];
+    UIView *zw = [_mask viewWithTag:9701];
+    CGPoint p = [g locationInView:(zw ? zw : _mask)];
     CGFloat grab = 26.0;
     CGRect r;
     int k;
@@ -17271,10 +17578,10 @@ completionHandler:^(BOOL ok) {
             p.x = MAX(0.0, MIN(sb.size.width, p.x));
             p.y = MAX(0.0, MIN(sb.size.height, p.y));
 
-            if (_pickCorner == 0) { x1 = MIN(p.x, x2 - 8.0); y1 = MIN(p.y, y2 - 8.0); }
-            else if (_pickCorner == 1) { x2 = MAX(p.x, x1 + 8.0); y1 = MIN(p.y, y2 - 8.0); }
-            else if (_pickCorner == 2) { x1 = MIN(p.x, x2 - 8.0); y2 = MAX(p.y, y1 + 8.0); }
-            else { x2 = MAX(p.x, x1 + 8.0); y2 = MAX(p.y, y1 + 8.0); }
+            if (_pickCorner == 0) { x1 = MIN(p.x, x2 - 3.0); y1 = MIN(p.y, y2 - 3.0); }
+            else if (_pickCorner == 1) { x2 = MAX(p.x, x1 + 3.0); y1 = MIN(p.y, y2 - 3.0); }
+            else if (_pickCorner == 2) { x1 = MIN(p.x, x2 - 3.0); y2 = MAX(p.y, y1 + 3.0); }
+            else { x2 = MAX(p.x, x1 + 3.0); y2 = MAX(p.y, y1 + 3.0); }
 
             r = CGRectMake(x1, y1, x2 - x1, y2 - y1);
         }
@@ -17336,7 +17643,7 @@ completionHandler:^(BOOL ok) {
 {
     CGRect sb = ACScreenBounds();
 
-    if (r.size.width < 8 || r.size.height < 8) {
+    if (r.size.width < 3 || r.size.height < 3) {
         UILabel *h = (UILabel *)[_mask viewWithTag:999];
         if (h) h.text = @"框太小了，重新拖一个";
         return;
@@ -17377,6 +17684,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)cancelPick:(UIButton *)b
 {
+    _pickRegionOnly = NO;
     [_pickCard removeFromSuperview];
     [_pickCard removeFromSuperview];
     _pickCard = nil;
