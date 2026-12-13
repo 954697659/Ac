@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.53";
+static NSString * const kACVersion     = @"1.12.55";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2667,6 +2667,37 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
 @end
 
+/* 顶部反光层：backing layer 就是渐变，尺寸随 view 自适应，无需手动改 frame */
+@interface ACSheenView : UIView
+@end
+
+@implementation ACSheenView
+
++ (Class)layerClass
+{
+    return [CAGradientLayer class];
+}
+
+- (id)initWithFrame:(CGRect)f
+{
+    self = [super initWithFrame:f];
+    if (self) {
+        CAGradientLayer *g = (CAGradientLayer *)self.layer;
+
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
+                     (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
+                     (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        g.locations = @[@0.0, @0.30, @0.62];
+        g.startPoint = CGPointMake(0.5, 0.0);
+        g.endPoint = CGPointMake(0.5, 1.0);
+    }
+    return self;
+}
+
+@end
+
 /* 统一弹窗玻璃：深底 62% 透 + 顶部 15%→5%→0 白色反光 + 1pt 细白描边 */
 static void ACGlassify(UIView *v, CGFloat r)
 {
@@ -2721,6 +2752,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     UILabel       *_badgeLabel;
     NSInteger      _badgeToken;
     BOOL           _deleteMode;
+    BOOL           _pickOpening;
     UIScrollView  *_scroll;
     UIView        *_holder;
     UILabel       *_tip;
@@ -4043,17 +4075,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 顶部白色反光 15%→5%→0，随面板尺寸自适应 */
     {
-        CAGradientLayer *gl = [CAGradientLayer layer];
+        ACSheenView *shv = [[ACSheenView alloc] initWithFrame:_panelInner.bounds];
 
-        gl.frame = _panelInner.bounds;
-        gl.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
-                      (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-                      (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-        gl.locations = @[@0.0, @0.30, @0.62];
-        gl.startPoint = CGPointMake(0.5, 0.0);
-        gl.endPoint = CGPointMake(0.5, 1.0);
-        gl.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-        [_panelInner.layer addSublayer:gl];
+        shv.layer.cornerRadius = 20;
+        shv.layer.masksToBounds = YES;
+        shv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [_panelInner addSubview:shv];
     }
 
     _accent = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 3)];
@@ -6797,7 +6824,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (!step) return;
 
-    if (_pickCard || _pickingRect) {
+    if (_pickCard || _pickingRect || _pickOpening) {
         [self setHUD:@"先确认或取消当前框选"];
         return;
     }
@@ -6893,12 +6920,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     if (!step) return;
 
-    if (_pickCard || _pickingRect) {
+    if (_pickCard || _pickingRect || _pickOpening) {
         [self setHUD:@"先确认或取消当前框选"];
         return;
     }
 
-
+    _pickOpening = YES;
     _editingStep = step;
 
     [self pickStopTimer];
@@ -6907,7 +6934,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
+        _pickOpening = NO;
         if (_editingStep != step) return;
+        if (_pickCard || _pickingRect) return;
         _pickShot = ACSnapshot();
         [self buildPickCard:step];
     });
@@ -7604,6 +7633,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _band = nil;
     _pickPreview = nil;
     _pickShot = nil;
+    [_pickCard removeFromSuperview];
     _pickCard = nil;
 
     ACMarkOrigin(step);
@@ -7628,7 +7658,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     [self closeEditors];
     _editingStep = nil;
+    [_pickCard removeFromSuperview];
     _pickCard = nil;
+    _pickOpening = NO;
     [self restoreOverlayAfterPick];
     [self refreshList];
 }
@@ -7745,7 +7777,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (!step) return;
 
-    if (_pickCard || _pickingRect) {
+    if (_pickCard || _pickingRect || _pickOpening) {
         [self setHUD:@"先确认或取消当前框选"];
         return;
     }
@@ -16039,6 +16071,7 @@ completionHandler:^(BOOL ok) {
     _band = nil;
 
     [_pickCard removeFromSuperview];
+    [_pickCard removeFromSuperview];
     _pickCard = nil;
     _pickPreview = nil;
     _pickPos = nil;
@@ -16790,17 +16823,20 @@ completionHandler:^(BOOL ok) {
 
 - (void)pickRectThen:(void (^)(CGRect))done
 {
-    if (_pickCard || _pickingRect) {
+    if (_pickCard || _pickingRect || _pickOpening) {
         [self setHUD:@"先完成当前框选"];
         return;
     }
 
+    _pickOpening = YES;
     _pickDone = [done copy];
     _pickShot = nil;
     [self hidePanelForPick];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
+        _pickOpening = NO;
+        if (_pickCard || _pickingRect) return;
         _pickShot = ACSnapshot();
         [self setupPickMask];
     });
@@ -17081,6 +17117,7 @@ completionHandler:^(BOOL ok) {
 - (void)cancelPick:(UIButton *)b
 {
     [_pickCard removeFromSuperview];
+    [_pickCard removeFromSuperview];
     _pickCard = nil;
     _pickPreview = nil;
     _pickPos = nil;
@@ -17089,6 +17126,7 @@ completionHandler:^(BOOL ok) {
 
     [self removeMask];
     _pickingRect = NO;
+    _pickOpening = NO;
     gPickHasLimit = NO;
     [self restoreOverlayAfterPick];
     [self setHUD:@"已取消框选"];
@@ -17100,6 +17138,7 @@ completionHandler:^(BOOL ok) {
     void (^done)(CGRect) = (void (^)(CGRect))_pickDone;
 
     [_pickCard removeFromSuperview];
+    [_pickCard removeFromSuperview];
     _pickCard = nil;
     _pickPreview = nil;
     _pickPos = nil;
@@ -17108,6 +17147,7 @@ completionHandler:^(BOOL ok) {
 
     [self removeMask];
     _pickingRect = NO;
+    _pickOpening = NO;
     gPickHasLimit = NO;
     [self restoreOverlayAfterPick];
 
