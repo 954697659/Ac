@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.7";
+static NSString * const kACVersion     = @"1.13.9";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2857,6 +2857,8 @@ static void ACGlassify(UIView *v, CGFloat r)
     CGFloat        _pickHoldZ0;
     CGPoint        _pickHoldO0;
     CGPoint        _pickHoldC0;
+    NSInteger      _pickHoldMode;
+    CGRect         _pickHoldRect0;
     BOOL           _panelOpen;
     id              _volSession;
     NSTimer        *_volTimer;
@@ -7388,7 +7390,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         lp.minimumPressDuration = 0.18;
         lp.allowableMovement = 2000.0;
         lp.cancelsTouchesInView = NO;
-        lp.tag = 9770;
+        lp.name = @"acBandLong";
         [bar addGestureRecognizer:lp];
     }
 
@@ -7487,7 +7489,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     sz.layer.borderColor = [UIColor colorWithRed:0.50 green:0.80 blue:1.00 alpha:0.55].CGColor;
     [_mask addSubview:sz];
 
-    hint = [self label:@"按住框内拖动 · 长按角缩放 · 双指长按空白缩放画面" size:10.5
+    hint = [self label:@"框内双指长按改框大小 · 空白双指长按缩放画面" size:10.5
                  color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
     hint.tag = 999;
@@ -7605,10 +7607,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 右上空白区：说明文字 */
     {
-        NSArray *ht = @[@"按住拖动", @"单击走格", @"双指缩放", @"双指长按",
-                        @"长按移面板", @"重载截图", @"确认采用"];
+        NSArray *ht = @[@"按住拖动", @"单击走格", @"双指缩放", @"框内双指长按",
+                        @"空白双指长按", @"长按移面板", @"重载截图", @"确认采用"];
 
-        for (i = 0; i < 7; i++) {
+        for (i = 0; i < 8; i++) {
             l = [self label:ht[i] size:8.5
                      color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
 
@@ -8226,7 +8228,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g
 {
     /* 选框上的长按只在四个角生效：框内按住在中间直接拖动就行，不用等长按 */
-    if (g.tag == 9770 && _band) {
+    if ([g.name isEqualToString:@"acBandLong"] && _band) {
         CGPoint p = [g locationInView:_band];
         CGRect b = _band.bounds;
         CGFloat grab = 44.0;
@@ -8423,11 +8425,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
     p = [g locationInView:_mask];
 
     if (g.state == UIGestureRecognizerStateBegan) {
-        /* 落在选框或面板上的双指不管，免得调画面时把框带跑 */
         _pickTwoHoldOn = NO;
+        _pickHoldMode = 0;
+
+        /* 落在面板上的双指不管 */
         if (_pickCard && CGRectContainsPoint(_pickCard.frame, p)) return;
-        if (_pickRect.size.width > 2.0 && _pickRect.size.height > 2.0 &&
-            CGRectContainsPoint(_pickRect, p)) return;
         if (g.numberOfTouches < 2) return;
 
         {
@@ -8438,13 +8440,23 @@ static BOOL ACSetSystemVolume(CGFloat v)
             CGFloat d = sqrt(dx * dx + dy * dy);
 
             if (d < 20.0) d = 20.0;
-
             _pickHoldD0 = d;
-            _pickHoldZ0 = (_pickZoom > 0.0) ? _pickZoom : 1.0;
-            _pickHoldO0 = _pickZoomOff;
-            _pickHoldC0 = CGPointMake((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+
+            if (_pickRect.size.width > 2.0 && _pickRect.size.height > 2.0 &&
+                CGRectContainsPoint(_pickRect, p)) {
+                /* 情况一：框选内双指长按 → 改选框大小 */
+                _pickHoldMode = 1;
+                _pickHoldRect0 = _pickRect;
+            } else {
+                /* 情况二：空白处双指长按 → 缩放并移动截图画面 */
+                _pickHoldMode = 2;
+                _pickHoldZ0 = (_pickZoom > 0.0) ? _pickZoom : 1.0;
+                _pickHoldO0 = _pickZoomOff;
+                _pickHoldC0 = CGPointMake((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                _pickTwoPanOn = NO;
+            }
+
             _pickTwoHoldOn = YES;
-            _pickTwoPanOn = NO;
         }
         return;
     }
@@ -8459,38 +8471,58 @@ static BOOL ACSetSystemVolume(CGFloat v)
             CGFloat dx = b.x - a.x;
             CGFloat dy = b.y - a.y;
             CGFloat d = sqrt(dx * dx + dy * dy);
-            CGFloat cx = sb.size.width / 2.0;
-            CGFloat cy = sb.size.height / 2.0;
-            CGFloat z = _pickHoldZ0 * (d / _pickHoldD0);
-            CGFloat k;
-            CGPoint c, o;
+            CGFloat k = d / _pickHoldD0;
 
-            if (z < 1.0) z = 1.0;
-            if (z > 5.0) z = 5.0;
+            if (_pickHoldMode == 1) {
+                CGRect r0 = _pickHoldRect0;
+                CGFloat cx = CGRectGetMidX(r0);
+                CGFloat cy = CGRectGetMidY(r0);
+                CGFloat nw = r0.size.width * k;
+                CGFloat nh = r0.size.height * k;
 
-            k = z / _pickHoldZ0;
-            c = CGPointMake((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                /* 中心钉住，只按两指分开的倍数放大缩小选框 */
+                if (nw < 3.0) nw = 3.0;
+                if (nh < 3.0) nh = 3.0;
 
-            /* 按下时两指中间那一点原地不动，四周跟着倍数涨；
-               两指一起挪的时候整幅画面跟着走 */
-            o.x = (c.x - cx) - k * (_pickHoldC0.x - cx - _pickHoldO0.x);
-            o.y = (c.y - cy) - k * (_pickHoldC0.y - cy - _pickHoldO0.y);
-
-            {
-                CGFloat hx = cx * (z - 1.0);
-                CGFloat hy = cy * (z - 1.0);
-
-                if (o.x > hx) o.x = hx;
-                if (o.x < -hx) o.x = -hx;
-                if (o.y > hy) o.y = hy;
-                if (o.y < -hy) o.y = -hy;
+                [self pickApplyRect:CGRectMake(cx - nw / 2.0, cy - nh / 2.0, nw, nh)];
+                return;
             }
 
-            _pickZoom = z;
-            _pickZoomOff = o;
+            if (_pickHoldMode == 2) {
+                CGFloat cx = sb.size.width / 2.0;
+                CGFloat cy = sb.size.height / 2.0;
+                CGFloat z = _pickHoldZ0 * k;
+                CGFloat kk;
+                CGPoint c, o;
 
-            [self pickApplyZoom:z offset:o];
-            [self pickMoveSizeTag];
+                if (z < 1.0) z = 1.0;
+                if (z > 5.0) z = 5.0;
+
+                kk = z / _pickHoldZ0;
+                c = CGPointMake((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+
+                /* 按下时两指中间那一点原地不动，四周跟着倍数涨；
+                   两指一起挪，整幅画面跟着走 */
+                o.x = (c.x - cx) - kk * (_pickHoldC0.x - cx - _pickHoldO0.x);
+                o.y = (c.y - cy) - kk * (_pickHoldC0.y - cy - _pickHoldO0.y);
+
+                {
+                    CGFloat hx = cx * (z - 1.0);
+                    CGFloat hy = cy * (z - 1.0);
+
+                    if (o.x > hx) o.x = hx;
+                    if (o.x < -hx) o.x = -hx;
+                    if (o.y > hy) o.y = hy;
+                    if (o.y < -hy) o.y = -hy;
+                }
+
+                _pickZoom = z;
+                _pickZoomOff = o;
+
+                [self pickApplyZoom:z offset:o];
+                [self pickMoveSizeTag];
+                return;
+            }
         }
         return;
     }
@@ -8499,6 +8531,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         g.state == UIGestureRecognizerStateCancelled ||
         g.state == UIGestureRecognizerStateFailed) {
         _pickTwoHoldOn = NO;
+        _pickHoldMode = 0;
         return;
     }
 }
