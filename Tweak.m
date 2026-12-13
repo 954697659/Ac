@@ -153,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.57";
+static NSString * const kACVersion     = @"1.12.58";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -16803,6 +16803,12 @@ completionHandler:^(BOOL ok) {
     [self makeMask];
     _pickingRect = YES;
 
+    /* 进来先清空旧框，确认前每次拖都是新框，避免误提交上一轮的框 */
+    if (!gPickHasInit) {
+        _pickRect = CGRectZero;
+        _pickMode = 0;
+    }
+
     _band = [[UIView alloc] initWithFrame:CGRectZero];
     _band.backgroundColor = [UIColor colorWithRed:0.20 green:0.55 blue:1.0 alpha:0.28];
     _band.layer.borderWidth = 1.5;
@@ -16833,14 +16839,6 @@ completionHandler:^(BOOL ok) {
 
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMaskPan:)];
     [_mask addGestureRecognizer:pan];
-
-    {
-        /* 双击空白重画：框好之后想改，双击清空再拖，避免直接重拖叠框 */
-        UITapGestureRecognizer *dt = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                            action:@selector(onMaskDoubleTap:)];
-        dt.numberOfTapsRequired = 2;
-        [_mask addGestureRecognizer:dt];
-    }
 
     if (gPickHasLimit) {
         CGRect lim = gPickLimitRect;
@@ -16891,6 +16889,54 @@ completionHandler:^(BOOL ok) {
         lb.frame = CGRectMake(lim.origin.x, MAX(2.0, lim.origin.y - 16.0),
                               MAX(lim.size.width, 120.0), 14.0);
         [_mask addSubview:lb];
+    }
+
+    /* 底部确认条：没点确认前可以一直重画框 */
+    {
+        CGRect sb2 = ACScreenBounds();
+        UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, sb2.size.height - 108,
+                                                               sb2.size.width, 48)];
+
+        bar.tag = 9916;   /* 框选确认条，别和 sheet 遮罩的 9901 撞 tag */
+        bar.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleWidth;
+        [_mask addSubview:bar];
+
+        {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+
+            b.frame = CGRectMake((sb2.size.width - 260) / 2.0, 0, 124, 46);
+            [b setTitle:@"取消" forState:UIControlStateNormal];
+            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.92] forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+            b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+            b.layer.cornerRadius = 23;
+            b.layer.borderWidth = 1.0;
+            b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+            [b addTarget:self action:@selector(cancelPick:)
+                forControlEvents:UIControlEventTouchUpInside];
+            [bar addSubview:b];
+        }
+
+        {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+
+            b.frame = CGRectMake((sb2.size.width - 260) / 2.0 + 136, 0, 124, 46);
+            [b setTitle:@"确认" forState:UIControlStateNormal];
+            [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+            b.backgroundColor = [UIColor colorWithRed:0.28 green:0.55 blue:0.98 alpha:1.0];
+            b.layer.cornerRadius = 23;
+            [b addTarget:self action:@selector(confirmPick:)
+                forControlEvents:UIControlEventTouchUpInside];
+            [bar addSubview:b];
+        }
+
+        if ([_mask viewWithTag:999]) {
+            UILabel *h = (UILabel *)[_mask viewWithTag:999];
+
+            h.frame = CGRectMake(0, sb2.size.height - 146, sb2.size.width, 20);
+            h.text = @"拖出框后继续拖可以重画，点确认生效";
+        }
     }
 
     if (gPickHasInit) {
@@ -16944,12 +16990,6 @@ completionHandler:^(BOOL ok) {
                 _pickGrab = p;
                 _pickRect0 = _pickRect;
             }
-            if (_pickMode == 0) {
-                /* 框已经存在：框外拖动不再重画，只能拖角/拖框内，避免反复框选 */
-                _pickMode = 3;
-                [self setHUD:@"框已选好，拖角改大小；双击空白可重画"];
-                return;
-            }
         }
 
         if (_pickMode == 0) {
@@ -16959,8 +16999,6 @@ completionHandler:^(BOOL ok) {
     }
 
     if (g.state == UIGestureRecognizerStateChanged) {
-        if (_pickMode == 3) return;
-
         if (_pickMode == 0) {
             CGRect br = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
                                    fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
@@ -17006,8 +17044,6 @@ completionHandler:^(BOOL ok) {
 
     if (g.state == UIGestureRecognizerStateEnded ||
         g.state == UIGestureRecognizerStateCancelled) {
-        if (_pickMode == 3) return;
-
         if (_pickMode == 0) {
             r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
                            fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
@@ -17016,34 +17052,6 @@ completionHandler:^(BOOL ok) {
             [self beginAdjustRect:_pickRect];
         }
     }
-}
-
-- (void)onMaskDoubleTap:(UITapGestureRecognizer *)g
-{
-    CGPoint p;
-
-    if (!_mask || !g) return;
-    if (_pickRect.size.width < 1 && _pickRect.size.height < 1) return;
-
-    /* 双击落在已有框上就当成移动，不清空 */
-    p = [g locationInView:_mask];
-    if (CGRectContainsPoint(_pickRect, p)) return;
-
-    _pickRect = CGRectZero;
-    _pickMode = 0;
-    _band.frame = CGRectZero;
-    [self movePickCorners];
-
-    if (_pickPos) _pickPos.text = @"拖一个框出来";
-
-    {
-        UIView *h = [_mask viewWithTag:999];
-
-        if (h && [h isKindOfClass:[UILabel class]]) {
-            ((UILabel *)h).text = @"已清空，重新拖一个框";
-        }
-    }
-    [self setHUD:@"已清空，重新拖一个框"];
 }
 
 - (void)movePickCorners
@@ -17093,8 +17101,12 @@ completionHandler:^(BOOL ok) {
     r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
     _pickRect = r;
 
-    /* 拖完即生效，不再弹第二层「框选区域」微调窗 */
-    [self confirmPick:nil];
+    /* 拖完先不提交：确认前可以继续重画 / 调大小 */
+    if ([_mask viewWithTag:999]) {
+        UILabel *h = (UILabel *)[_mask viewWithTag:999];
+
+        h.text = @"框好了：拖角改大小，拖框外重画，点确认生效";
+    }
 }
 
 - (UIButton *)padBtn:(NSString *)glyph tag:(NSInteger)tag action:(SEL)sel
