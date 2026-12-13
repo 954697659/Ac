@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.89";
+static NSString * const kACVersion     = @"1.12.93";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2486,6 +2486,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
 - (void)onPickPinch:(UIPinchGestureRecognizer *)g;
+- (void)onMaskDoubleTap:(UITapGestureRecognizer *)g;
 - (void)onPickTwoPan:(UIPanGestureRecognizer *)g;
 - (void)pickApplyZoom:(CGFloat)z offset:(CGPoint)o;
 - (void)pickMoveSizeTag;
@@ -6335,18 +6336,21 @@ static BOOL ACSetSystemVolume(CGFloat v)
     hasReg = ([step[@"regional"] boolValue] &&
               reg.size.width >= 3.0 && reg.size.height >= 3.0);
 
-    if (!hasReg) {
-        /* 还没范围：先全屏框一次区域，框完回识图卡 */
-        [self beginRegionPick:step];
+    if (hasReg) {
+        /* 已经有搜索范围：直接弹识图卡，不用再取一次点 */
+        gPickHasLimit = YES;
+        gPickLimitRect = reg;
+        gPickInitRect = reg;
+        gPickHasInit = YES;
+        [self rebuildFindCard:step];
         return;
     }
 
-    /* 已经有范围：直接弹识图卡，不再强制走一遍取点 */
-    gPickHasLimit = YES;
-    gPickLimitRect = reg;
-    gPickInitRect = reg;
-    gPickHasInit = YES;
-    [self rebuildFindCard:step];
+    /* 还没有范围：先进取点卡取目标，确认后自己就落到识图卡 */
+    gPickHasLimit = NO;
+    gPickInitRect = CGRectZero;
+    gPickHasInit = NO;
+    [self openPickCard:step];
 }
 
 - (void)onFindCardDrag:(UILongPressGestureRecognizer *)g
@@ -6582,7 +6586,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
 
-    if (regional) {
+    {
     b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.frame = CGRectMake(x2, 44.0, 65.0, 22.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
@@ -7938,13 +7942,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (![_mask viewWithTag:9700]) return;
 
     if (g.state == UIGestureRecognizerStateBegan) {
+        CGFloat cx = sb.size.width / 2.0;
+        CGFloat cy = sb.size.height / 2.0;
+
         _pickTwoPanOn = NO;
         _pickZoom0 = (_pickZoom > 0.0) ? _pickZoom : 1.0;
         /* 捏合锚点钉死在屏幕正中：不管两指从哪儿落下，画面都从中心往外长 */
-        _pickZoomCenter = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
-        /* 记住屏幕中心压住的那一点画面坐标，缩放全程钉住它 */
-        _pickZoomStart = CGPointMake((_pickZoomCenter.x - _pickZoomOff.x) / _pickZoom0,
-                                     (_pickZoomCenter.y - _pickZoomOff.y) / _pickZoom0);
+        _pickZoomCenter = CGPointMake(cx, cy);
+        /* 反算中心下面压着的那一点原图坐标：截图的 transform 是以自身中心为基点的，
+           所以换算是 (位置 - 中心 - 已有偏移) / 当前倍数 + 中心 */
+        _pickZoomStart = CGPointMake(cx - _pickZoomOff.x / _pickZoom0,
+                                     cy - _pickZoomOff.y / _pickZoom0);
         return;
     }
     if (g.state == UIGestureRecognizerStateCancelled ||
@@ -7959,16 +7967,25 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (z < 1.0) z = 1.0;
     if (z > 5.0) z = 5.0;
 
-    /* 锚点固定为屏幕中心：放大缩小都从正中往外长，画面不往角落跑 */
+    /* 锚点固定为屏幕中心：换算成以截图中心为基点的偏移，
+       这样 z 变化时中心那一点原地不动，四周一起往外涨，不会往右下跑 */
     c = _pickZoomCenter;
-    o.x = c.x - _pickZoomStart.x * z;
-    o.y = c.y - _pickZoomStart.y * z;
+    {
+        CGFloat cx = sb.size.width / 2.0;
+        CGFloat cy = sb.size.height / 2.0;
+        CGFloat hx, hy;
 
-    /* 画面不能露出屏幕外：放大后偏移只允许负值，且拖不出边界 */
-    if (o.x > 0.0) o.x = 0.0;
-    if (o.y > 0.0) o.y = 0.0;
-    if (o.x < sb.size.width - sb.size.width * z) o.x = sb.size.width - sb.size.width * z;
-    if (o.y < sb.size.height - sb.size.height * z) o.y = sb.size.height - sb.size.height * z;
+        o.x = (c.x - cx) - z * (_pickZoomStart.x - cx);
+        o.y = (c.y - cy) - z * (_pickZoomStart.y - cy);
+
+        /* 画面不能露出屏幕外：偏移上限 = 中心 × (倍数 - 1)，左右上下对称 */
+        hx = cx * (z - 1.0);
+        hy = cy * (z - 1.0);
+        if (o.x > hx) o.x = hx;
+        if (o.x < -hx) o.x = -hx;
+        if (o.y > hy) o.y = hy;
+        if (o.y < -hy) o.y = -hy;
+    }
 
     _pickZoom = z;
     _pickZoomOff = o;
@@ -8007,10 +8024,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
     o.x = _pickZoomOff.x + t.x;
     o.y = _pickZoomOff.y + t.y;
 
-    if (o.x > 0.0) o.x = 0.0;
-    if (o.y > 0.0) o.y = 0.0;
-    if (o.x < sb.size.width - sb.size.width * z) o.x = sb.size.width - sb.size.width * z;
-    if (o.y < sb.size.height - sb.size.height * z) o.y = sb.size.height - sb.size.height * z;
+    {
+        CGFloat hx = sb.size.width / 2.0 * (z - 1.0);
+        CGFloat hy = sb.size.height / 2.0 * (z - 1.0);
+
+        if (o.x > hx) o.x = hx;
+        if (o.x < -hx) o.x = -hx;
+        if (o.y > hy) o.y = hy;
+        if (o.y < -hy) o.y = -hy;
+    }
 
     _pickZoomOff = o;
     [self pickApplyZoom:z offset:o];
@@ -17525,6 +17547,16 @@ completionHandler:^(BOOL ok) {
     [_mask addGestureRecognizer:pan];
 
     {
+        /* 双击空白退出框选，替代原来那排取消键 */
+        UITapGestureRecognizer *dt = [[UITapGestureRecognizer alloc]
+            initWithTarget:self action:@selector(onMaskDoubleTap:)];
+
+        dt.numberOfTapsRequired = 2;
+        dt.delegate = self;
+        [_mask addGestureRecognizer:dt];
+    }
+
+    {
         UIPinchGestureRecognizer *pz = [[UIPinchGestureRecognizer alloc] initWithTarget:self
                                                                                 action:@selector(onPickPinch:)];
         [_mask addGestureRecognizer:pz];
@@ -17591,51 +17623,29 @@ completionHandler:^(BOOL ok) {
         [_mask addSubview:lb];
     }
 
-    /* 底部确认条：没点确认前可以一直重画框 */
+    /* 底部不再压一整条取消/确认，只留右下角一颗确认键，双击空白可取消 */
     {
         CGRect sb2 = ACScreenBounds();
-        UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, sb2.size.height - 108,
-                                                               sb2.size.width, 48)];
+        UIButton *ok = [UIButton buttonWithType:UIButtonTypeCustom];
 
-        bar.tag = 9916;   /* 框选确认条，别和 sheet 遮罩的 9901 撞 tag */
-        bar.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleWidth;
-        [_mask addSubview:bar];
-
-        {
-            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-
-            b.frame = CGRectMake((sb2.size.width - 260) / 2.0, 0, 124, 46);
-            [b setTitle:@"取消" forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.92] forState:UIControlStateNormal];
-            b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
-            b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-            b.layer.cornerRadius = 23;
-            b.layer.borderWidth = 1.0;
-            b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
-            [b addTarget:self action:@selector(cancelPick:)
-                forControlEvents:UIControlEventTouchUpInside];
-            [bar addSubview:b];
-        }
-
-        {
-            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-
-            b.frame = CGRectMake((sb2.size.width - 260) / 2.0 + 136, 0, 124, 46);
-            [b setTitle:@"确认" forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-            b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-            b.backgroundColor = [UIColor colorWithRed:0.28 green:0.55 blue:0.98 alpha:1.0];
-            b.layer.cornerRadius = 23;
-            [b addTarget:self action:@selector(confirmPick:)
-                forControlEvents:UIControlEventTouchUpInside];
-            [bar addSubview:b];
-        }
+        ok.frame = CGRectMake(sb2.size.width - 74.0, sb2.size.height - 156.0, 56.0, 56.0);
+        ok.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        ok.layer.cornerRadius = 28.0;
+        ok.layer.borderWidth = 1.0;
+        ok.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.34].CGColor;
+        ok.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
+        [ok setTitle:@"✓" forState:UIControlStateNormal];
+        [ok setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        ok.tag = 9916;
+        [ok addTarget:self action:@selector(confirmPick:)
+     forControlEvents:UIControlEventTouchUpInside];
+        [_mask addSubview:ok];
 
         if ([_mask viewWithTag:999]) {
             UILabel *h = (UILabel *)[_mask viewWithTag:999];
 
-            h.frame = CGRectMake(0, sb2.size.height - 146, sb2.size.width, 20);
-            h.text = @"拖出框后继续拖可以重画，点确认生效";
+            h.frame = CGRectMake(0, 12.0, sb2.size.width, 18.0);
+            h.text = @"拖一个框框住要识别的区域 · 双击空白取消";
         }
     }
 
@@ -17651,6 +17661,12 @@ completionHandler:^(BOOL ok) {
                                     : @"上次的框还在，拖角改大小 / 拖框内移动");
         }
     }
+}
+
+- (void)onMaskDoubleTap:(UITapGestureRecognizer *)g
+{
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    [self cancelPick:nil];
 }
 
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
