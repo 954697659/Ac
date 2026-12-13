@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.86";
+static NSString * const kACVersion     = @"1.12.89";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2745,6 +2745,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     id             _pickDone;
     id             _pickNewStep;
     BOOL           _pickRegionOnly;
+    BOOL           _regionOnlyPick;
     CGRect         _pickRect;
     CGRect         _pickRect0;
     CGPoint        _dragStart;
@@ -6327,6 +6328,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _editingStep = step;
     _pickRegionOnly = NO;
+    _regionOnlyPick = NO;
 
     reg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
                      [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
@@ -6334,16 +6336,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
               reg.size.width >= 3.0 && reg.size.height >= 3.0);
 
     if (!hasReg) {
-        /* 还没有搜索范围：先框一次区域，框好直接进取点卡，不再回识图卡 */
+        /* 还没范围：先全屏框一次区域，框完回识图卡 */
         [self beginRegionPick:step];
         return;
     }
 
+    /* 已经有范围：直接弹识图卡，不再强制走一遍取点 */
     gPickHasLimit = YES;
     gPickLimitRect = reg;
     gPickInitRect = reg;
     gPickHasInit = YES;
-    [self openPickCard:step];
+    [self rebuildFindCard:step];
 }
 
 - (void)onFindCardDrag:(UILongPressGestureRecognizer *)g
@@ -6944,11 +6947,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
         return;
     }
 
-    /* 直接进微调卡：卡里拖框、拖角、双指放大就能定范围，不用先在全屏拖一遍再点确认。
-       确认后只更新搜索范围，不动原来的模板图。想只改范围、不重取模板的，长按走全屏重框。 */
+    /* 点识图区域也先进全屏框选，旧范围预置成初始框；
+       框完只更新搜索范围，模板图和阈值都不动 */
     _pickRegionOnly = YES;
+    _regionOnlyPick = YES;
     gPickHasLimit = NO;
-    [self openPickCard:step];
+    [self beginRegionPick:step];
 }
 
 - (void)onFindRegionLong:(UILongPressGestureRecognizer *)g
@@ -6956,6 +6960,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (g.state != UIGestureRecognizerStateBegan) return;
     if (!_editingStep) return;
 
+    _regionOnlyPick = YES;
     [self beginRegionPick:_editingStep];
 }
 
@@ -6969,7 +6974,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     [self closeEditors];
-    _pickRegionOnly = NO;
+    _pickRegionOnly = _regionOnlyPick;
 
     {
         CGRect old = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
@@ -7013,8 +7018,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         gPickLimitRect = rect;
         gPickInitRect = rect;
         gPickHasInit = YES;
-        [self setHUD:@"范围已保存，接着框识图目标"];
-        [self openPickCard:step];
+        [self setHUD:@"范围已保存"];
+        [self rebuildFindCard:step];
     }];
 }
 
@@ -7935,8 +7940,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (g.state == UIGestureRecognizerStateBegan) {
         _pickTwoPanOn = NO;
         _pickZoom0 = (_pickZoom > 0.0) ? _pickZoom : 1.0;
-        _pickZoomCenter = [g locationInView:_mask];
-        /* 记住手指中心压住的那一点画面坐标，缩放全程钉住它 */
+        /* 捏合锚点钉死在屏幕正中：不管两指从哪儿落下，画面都从中心往外长 */
+        _pickZoomCenter = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
+        /* 记住屏幕中心压住的那一点画面坐标，缩放全程钉住它 */
         _pickZoomStart = CGPointMake((_pickZoomCenter.x - _pickZoomOff.x) / _pickZoom0,
                                      (_pickZoomCenter.y - _pickZoomOff.y) / _pickZoom0);
         return;
@@ -7953,7 +7959,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (z < 1.0) z = 1.0;
     if (z > 5.0) z = 5.0;
 
-    /* 锚点用开始时两指中心：按住哪块就放大哪块，捏合过程画面不跟着手漂 */
+    /* 锚点固定为屏幕中心：放大缩小都从正中往外长，画面不往角落跑 */
     c = _pickZoomCenter;
     o.x = c.x - _pickZoomStart.x * z;
     o.y = c.y - _pickZoomStart.y * z;
