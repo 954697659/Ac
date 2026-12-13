@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.9.4";
+static NSString * const kACVersion     = @"1.9.5";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -6258,6 +6258,32 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)editFind:(NSMutableDictionary *)step
 {
+    if (!step) return;
+
+    _editingStep = step;
+
+    /* 第一步：收起所有弹窗 → 截当前画面 → 再弹识图框选 */
+    [self closeEditors];
+    [self hidePanelForPick];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (_editingStep != step) return;
+        _pickShot = ACSnapshot();
+        [self buildFindCard:step];
+    });
+}
+
+- (void)rebuildFindCard:(NSMutableDictionary *)step
+{
+    if (!step) return;
+    _editingStep = step;
+    [self closeEditors];
+    [self buildFindCard:step];
+}
+
+- (void)buildFindCard:(NSMutableDictionary *)step
+{
     UIView *root = self.window.rootViewController.view;
     CGRect sb = ACScreenBounds();
     UIView *dim, *card, *pv, *sel, *dot;
@@ -6467,7 +6493,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         lv.text = @"--";
     }
 
-    b = [self mini:@"重新框选" action:@selector(onFindSetRegion:)];
+    b = [self mini:@"重新框选" action:@selector(onFindReframe:)];
     b.frame = CGRectMake(x1, 162.0, cw, 26.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
     b.layer.cornerRadius = 13.0;
@@ -6627,6 +6653,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:b];
 
     [self enableDragResize:card stripHeight:26.0];
+
+    [self inlinePickStartWithCard:card];
 }
 
 - (void)onFindMode:(UIButton *)sender
@@ -6636,7 +6664,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!step) return;
     step[@"regional"] = @(sender.tag == 1);
     ACSaveScript();
-    [self editFind:step];
+    [self rebuildFindCard:step];
 }
 
 - (void)onFindSwitchClick:(UISwitch *)sw
@@ -6696,7 +6724,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         if (rect.size.width < 8 || rect.size.height < 8) {
             [self setHUD:@"框选太小，已取消"];
-            [self editFind:step];
+            [self rebuildFindCard:step];
             return;
         }
 
@@ -6714,12 +6742,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
             if ((tb.size.width >= 8 || tb.size.height >= 8) &&
                 !CGRectIntersectsRect(tb, rect)) {
                 [self setHUD:@"范围已保存，原图不在范围内，重新选图"];
-                [self editFind:step];
+                [self rebuildFindCard:step];
                 return;
             }
         }
         [self setHUD:@"搜索范围已保存"];
-        [self editFind:step];
+        [self rebuildFindCard:step];
     }];
 }
 
@@ -6737,7 +6765,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
               apply:^(double v) {
         step[@"retry"] = @(v);
         ACSaveScript();
-        [self editFind:step];
+        [self rebuildFindCard:step];
     }];
 }
 
@@ -6755,7 +6783,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
               apply:^(double v) {
         step[@"retryCnt"] = @((NSInteger)v);
         ACSaveScript();
-        [self editFind:step];
+        [self rebuildFindCard:step];
     }];
 }
 
@@ -6765,6 +6793,294 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self askNote:_editingStep isFind:YES];
 }
 
+- (void)inlinePickStartWithCard:(UIView *)card
+{
+    CGRect sb = ACScreenBounds();
+    UIView *root = self.window.rootViewController.view;
+    UIView *shade, *band, *hint;
+    UIPanGestureRecognizer *pan;
+
+    [_mask removeFromSuperview];
+    _mask = nil;
+    _band = nil;
+
+    _mask = [[UIView alloc] initWithFrame:sb];
+    _mask.backgroundColor = [UIColor clearColor];
+    _mask.userInteractionEnabled = YES;
+    [root insertSubview:_mask belowSubview:card];
+
+    shade = [[UIView alloc] initWithFrame:sb];
+    shade.tag = 9600;
+    shade.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.38];
+    shade.userInteractionEnabled = NO;
+    [_mask addSubview:shade];
+
+    band = [[UIView alloc] initWithFrame:CGRectZero];
+    band.tag = 9605;
+    band.backgroundColor = [UIColor clearColor];
+    band.layer.borderWidth = 1.5;
+    band.layer.borderColor = [UIColor colorWithRed:0.32 green:0.64 blue:1.00 alpha:1.0].CGColor;
+    band.userInteractionEnabled = NO;
+    band.hidden = YES;
+    [_mask addSubview:band];
+    _band = band;
+
+    hint = [self label:@"在面板外按住拖动，框住要识别的区域" size:11
+                 color:[UIColor colorWithWhite:1.0 alpha:0.80] bold:NO];
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.tag = 999;
+    hint.frame = CGRectMake(0, 24, sb.size.width, 18);
+    [_mask addSubview:hint];
+
+    pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onInlinePan:)];
+    pan.maximumNumberOfTouches = 1;
+    [_mask addGestureRecognizer:pan];
+}
+
+- (void)inlineShadesForRect:(CGRect)r
+{
+    CGRect sb = ACScreenBounds();
+    UIView *all = [_mask viewWithTag:9600];
+    CGRect outs[4];
+    int i;
+
+    if (r.size.width < 4 || r.size.height < 4) {
+        all.hidden = NO;
+        for (i = 0; i < 4; i++) [[_mask viewWithTag:9601 + i] setHidden:YES];
+        return;
+    }
+
+    all.hidden = YES;
+
+    outs[0] = CGRectMake(0, 0, sb.size.width, MAX(0.0, r.origin.y));
+    outs[1] = CGRectMake(0, CGRectGetMaxY(r), sb.size.width,
+                         MAX(0.0, sb.size.height - CGRectGetMaxY(r)));
+    outs[2] = CGRectMake(0, r.origin.y, MAX(0.0, r.origin.x), r.size.height);
+    outs[3] = CGRectMake(CGRectGetMaxX(r), r.origin.y,
+                         MAX(0.0, sb.size.width - CGRectGetMaxX(r)), r.size.height);
+
+    for (i = 0; i < 4; i++) {
+        UIView *v = [_mask viewWithTag:9601 + i];
+
+        if (!v) {
+            v = [[UIView alloc] initWithFrame:CGRectZero];
+            v.tag = 9601 + i;
+            v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.56];
+            v.userInteractionEnabled = NO;
+            [_mask insertSubview:v belowSubview:[_mask viewWithTag:9605]];
+        }
+        v.hidden = NO;
+        v.frame = outs[i];
+    }
+}
+
+- (void)inlineShowBarForRect:(CGRect)r
+{
+    CGRect sb = ACScreenBounds();
+    UIView *bar = [_mask viewWithTag:9610];
+    CGFloat bw = 132.0, bh = 34.0, x, y;
+    UIButton *no, *yes;
+    UILabel *sz;
+
+    if (!bar) {
+        bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, bw, bh)];
+        bar.tag = 9610;
+        bar.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.96];
+        bar.layer.cornerRadius = 17.0;
+        bar.layer.borderWidth = 1.0;
+        bar.layer.borderColor = [[UIColor colorWithRed:0.32 green:0.64 blue:1.00 alpha:1.0]
+                                 colorWithAlphaComponent:0.35].CGColor;
+        [_mask addSubview:bar];
+
+        no = [UIButton buttonWithType:UIButtonTypeCustom];
+        no.tag = 9611;
+        no.frame = CGRectMake(4, 4, 60, 26);
+        no.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        no.layer.cornerRadius = 13.0;
+        no.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        [no setTitle:@"取消" forState:UIControlStateNormal];
+        [no setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+        [no addTarget:self action:@selector(onInlineCancel:)
+    forControlEvents:UIControlEventTouchUpInside];
+        [bar addSubview:no];
+
+        yes = [UIButton buttonWithType:UIButtonTypeCustom];
+        yes.tag = 9612;
+        yes.frame = CGRectMake(bw - 64, 4, 60, 26);
+        yes.backgroundColor = [UIColor colorWithRed:0.32 green:0.64 blue:1.00 alpha:1.0];
+        yes.layer.cornerRadius = 13.0;
+        yes.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        [yes setTitle:@"确认" forState:UIControlStateNormal];
+        [yes setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [yes addTarget:self action:@selector(onInlineCommit:)
+     forControlEvents:UIControlEventTouchUpInside];
+        [bar addSubview:yes];
+    }
+
+    sz = (UILabel *)[_mask viewWithTag:9615];
+    if (![sz isKindOfClass:[UILabel class]]) {
+        sz = [self label:@" " size:9 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
+        sz.tag = 9615;
+        sz.textAlignment = NSTextAlignmentCenter;
+        sz.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+        sz.layer.cornerRadius = 7.0;
+        sz.layer.masksToBounds = YES;
+        [_mask addSubview:sz];
+    }
+    sz.text = [NSString stringWithFormat:@"%.0f × %.0f", r.size.width, r.size.height];
+    sz.frame = CGRectMake(r.origin.x, MAX(0.0, r.origin.y - 20.0), r.size.width, 16);
+
+    x = r.origin.x + r.size.width / 2.0 - bw / 2.0;
+    x = MAX(8.0, MIN(sb.size.width - bw - 8.0, x));
+    y = CGRectGetMaxY(r) + 10.0;
+    if (y + bh > sb.size.height - 8.0) y = r.origin.y - bh - 10.0;
+    y = MAX(8.0, y);
+
+    bar.frame = CGRectMake(x, y, bw, bh);
+    bar.hidden = NO;
+}
+
+- (void)onInlinePan:(UIPanGestureRecognizer *)g
+{
+    CGRect sb = ACScreenBounds();
+    CGPoint p = [g locationInView:_mask];
+    UIView *band = [_mask viewWithTag:9605];
+    UIView *bar = [_mask viewWithTag:9610];
+    CGRect r;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _dragStart = p;
+        bar.hidden = YES;
+        band.hidden = NO;
+        band.frame = CGRectMake(p.x, p.y, 0, 0);
+        [self inlineShadesForRect:CGRectZero];
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        p.x = MAX(0.0, MIN(sb.size.width, p.x));
+        p.y = MAX(0.0, MIN(sb.size.height, p.y));
+
+        r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
+                       fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+        _pickRect = r;
+        band.frame = r;
+        [self inlineShadesForRect:r];
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled) {
+        p.x = MAX(0.0, MIN(sb.size.width, p.x));
+        p.y = MAX(0.0, MIN(sb.size.height, p.y));
+
+        r = CGRectMake(MIN(_dragStart.x, p.x), MIN(_dragStart.y, p.y),
+                       fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
+        _pickRect = r;
+
+        if (r.size.width < 8.0 || r.size.height < 8.0) {
+            band.hidden = YES;
+            [self inlineShadesForRect:CGRectZero];
+
+            {
+                UILabel *h = (UILabel *)[_mask viewWithTag:999];
+                if ([h isKindOfClass:[UILabel class]]) h.text = @"框太小了，重新拖一个";
+            }
+            return;
+        }
+
+        band.frame = r;
+        [self inlineShowBarForRect:r];
+    }
+}
+
+- (void)onInlineCancel:(UIButton *)b
+{
+    [_mask removeFromSuperview];
+    _mask = nil;
+    _band = nil;
+
+    [self setHUD:@"已退出框选"];
+}
+
+- (void)onInlineCommit:(UIButton *)b
+{
+    NSMutableDictionary *step = _editingStep;
+    UIImage *shot = _pickShot;
+    CGRect r = _pickRect;
+    CGFloat sc = ACShotScale();
+    CGImageRef cg;
+    UIImage *crop;
+    NSData *png;
+    NSString *name;
+
+    if (!step) return;
+
+    if (!shot || r.size.width < 8.0 || r.size.height < 8.0) {
+        [self setHUD:@"框太小，重拖一个"];
+        return;
+    }
+
+    cg = CGImageCreateWithImageInRect(shot.CGImage,
+                                      CGRectMake(r.origin.x * sc, r.origin.y * sc,
+                                                 r.size.width * sc, r.size.height * sc));
+    if (!cg) {
+        [self setHUD:@"裁剪失败，再拖一次"];
+        return;
+    }
+
+    crop = [UIImage imageWithCGImage:cg scale:sc orientation:UIImageOrientationUp];
+    CGImageRelease(cg);
+
+    png = UIImagePNGRepresentation(crop);
+    name = [NSString stringWithFormat:@"tpl_%ld.png",
+            (long)[[NSDate date] timeIntervalSince1970]];
+
+    if (!png || ![png writeToFile:[ACDir() stringByAppendingPathComponent:name]
+                       atomically:YES]) {
+        [self setHUD:@"保存图片失败"];
+        return;
+    }
+
+    step[@"image"] = name;
+    step[@"tx"] = @(r.origin.x);
+    step[@"ty"] = @(r.origin.y);
+    step[@"tw"] = @(r.size.width);
+    step[@"th"] = @(r.size.height);
+    step[@"tscale"] = @(sc);
+
+    if ([step[@"regional"] boolValue]) {
+        step[@"rx"] = @(r.origin.x);
+        step[@"ry"] = @(r.origin.y);
+        step[@"rw"] = @(r.size.width);
+        step[@"rh"] = @(r.size.height);
+    }
+
+    ACMarkOrigin(step);
+    ACSaveScript();
+    [self refreshList];
+    [self setHUD:@"识图区域已保存"];
+
+    [self rebuildFindCard:step];
+}
+
+- (void)onFindReframe:(UIButton *)b
+{
+    if (_editingStep) [self rebuildFindCard:_editingStep];
+}
+
+- (void)endFindEditor
+{
+    [_mask removeFromSuperview];
+    _mask = nil;
+    _band = nil;
+
+    [self closeEditors];
+    _editingStep = nil;
+    [self restoreOverlayAfterPick];
+    [self refreshList];
+}
+
 - (void)onFindPick:(UIButton *)sender
 {
     [self onFindRepick:sender];
@@ -6772,9 +7088,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onDone:(UIButton *)sender
 {
-    [self closeEditors];
-    [self closeSheets];
-    _editingStep = nil;
+    [self endFindEditor];
 }
 
 - (void)onCloseSheetBtn:(UIButton *)sender
@@ -6784,9 +7098,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         return;
     }
 
-    [self closeSheets];
-    [self closeEditors];
-    _editingStep = nil;
+    [self endFindEditor];
 }
 
 - (void)onFindThreshCustom:(id)sender
@@ -6818,7 +7130,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         gAllowWindowKey = NO;
         if (appWin) [appWin makeKeyWindow];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+                       dispatch_get_main_queue(), ^{ [self rebuildFindCard:step]; });
     }]];
 
     [al addAction:[UIAlertAction actionWithTitle:@"确定"
@@ -6840,7 +7152,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (appWin) [appWin makeKeyWindow];
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self editFind:step]; });
+                       dispatch_get_main_queue(), ^{ [self rebuildFindCard:step]; });
     }]];
 
     appWin = [self appKeyWindow];
@@ -6891,7 +7203,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if (regional && !(reg.size.width >= 8 && reg.size.height >= 8)) {
             [self setHUD:@"先框选识图范围，再选图像"];
             gPickHasLimit = NO;
-            [self editFind:step];
+            [self rebuildFindCard:step];
             return;
         }
 
@@ -6925,7 +7237,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         if (!shot || rect.size.width < 8 || rect.size.height < 8) {
             [self setHUD:@"框选太小，已取消"];
-            [self editFind:step];
+            [self rebuildFindCard:step];
             return;
         }
 
@@ -6934,7 +7246,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                                                      rect.size.width * s, rect.size.height * s));
         if (!cg) {
             [self setHUD:@"裁剪失败，再试一次"];
-            [self editFind:step];
+            [self rebuildFindCard:step];
             return;
         }
         crop = [UIImage imageWithCGImage:cg scale:s orientation:UIImageOrientationUp];
@@ -6954,10 +7266,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
             ACSaveScript();
             [self refreshList];
             [self setHUD:@"图片已更新"];
-            [self editFind:step];
+            [self rebuildFindCard:step];
         } else {
             [self setHUD:@"模板保存失败"];
-            [self editFind:step];
+            [self rebuildFindCard:step];
         }
     }];
 }
@@ -7044,7 +7356,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         gOverlayMuted = NO;
         self.window.alpha = 1.0;
         [self raiseOverlay];
-        [self editFind:step];
+        [self rebuildFindCard:step];
     });
 }
 
