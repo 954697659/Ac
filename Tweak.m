@@ -153,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.59";
+static NSString * const kACVersion     = @"1.12.61";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2669,7 +2669,7 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
 @end
 
-/* 统一弹窗玻璃：灰蓝纯色底 + 1pt 蓝白细描边，无渐变 */
+/* 统一弹窗玻璃：黑蓝纯色底 + 1pt 冷蓝白细描边，无渐变 */
 static void ACGlassify(UIView *v, CGFloat r)
 {
     UIView *mk;
@@ -2677,7 +2677,7 @@ static void ACGlassify(UIView *v, CGFloat r)
     if (!v) return;
     if ([v viewWithTag:9552]) return;
 
-    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.45];
+    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.55];
     v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
     v.layer.borderColor = ACGlassEdge().CGColor;
@@ -3503,8 +3503,8 @@ static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.13 green:0.93 bl
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
 
-/* ---- 灰蓝玻璃主题：冷灰蓝底 + 蓝白描边，透明度仍在 62% 一线 ---- */
-static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.18 green:0.23 blue:0.38 alpha:1.0]; }
+/* ---- 黑蓝玻璃主题：深蓝黑底 + 冷蓝白描边，保持半透明 ---- */
+static UIColor *ACGlassTint(void) { return [UIColor colorWithRed:0.05 green:0.07 blue:0.13 alpha:1.0]; }
 static UIColor *ACGlassEdge(void) { return [UIColor colorWithRed:0.66 green:0.77 blue:0.96 alpha:0.30]; }
 /* 等宽字体走 Menlo，避开 iOS 13 才有的 monospacedSystemFontOfSize:weight:
    （部署目标是 iOS 12，用新 API 会被可用性检查拦成 error） */
@@ -4031,7 +4031,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.45];
+    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.55];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
 
@@ -6975,7 +6975,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     {
         for (i = 0; i < 4; i++) {
-            UIView *hd = [[UIView alloc] initWithFrame:CGRectMake(-10.0, -10.0, 20.0, 20.0)];
+            /* 四个角手柄一开始就按四角摆好，别全堆在左上角等触摸才散开 */
+            CGFloat hx = (i % 2 == 0) ? -10.0 : (_pickRect.size.width - 10.0);
+            CGFloat hy = (i < 2) ? -10.0 : (_pickRect.size.height - 10.0);
+            UIView *hd = [[UIView alloc] initWithFrame:CGRectMake(hx, hy, 20.0, 20.0)];
 
             hd.tag = 9621 + i;
             hd.backgroundColor = [UIColor clearColor];
@@ -7239,6 +7242,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [[_mask viewWithTag:9622] setFrame:CGRectMake(bw - 10.0, -10.0, 20.0, 20.0)];
         [[_mask viewWithTag:9623] setFrame:CGRectMake(-10.0, bh - 10.0, 20.0, 20.0)];
         [[_mask viewWithTag:9624] setFrame:CGRectMake(bw - 10.0, bh - 10.0, 20.0, 20.0)];
+
+        {
+            int ci;
+
+            for (ci = 0; ci < 4; ci++) {
+                UIView *h = [_mask viewWithTag:9621 + ci];
+
+                if (h) h.hidden = NO;
+            }
+        }
     }
 
     sz = (UILabel *)[_mask viewWithTag:9630];
@@ -7353,6 +7366,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _dragStart = p;
         _pickRect0 = _pickRect;
         _pickMode = 4;
+
+        {
+            int ci;
+
+            for (ci = 0; ci < 4; ci++) {
+                UIView *h = [_mask viewWithTag:9621 + ci];
+
+                if (h) h.hidden = YES;
+            }
+        }
         return;
     }
 
@@ -7363,6 +7386,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                         fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
         br = [self pickClampRect:br];
         _band.frame = br;
+        if (_pickPreview) _pickPreview.hidden = YES;
         return;
     }
 
@@ -7370,6 +7394,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         g.state == UIGestureRecognizerStateCancelled) {
         if (_pickMode != 4) return;
         _pickMode = 0;
+        if (_pickPreview) _pickPreview.hidden = NO;
 
         br = _band.frame;
         if (br.size.width < 24.0 || br.size.height < 24.0) {
