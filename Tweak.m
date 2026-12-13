@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.96";
+static NSString * const kACVersion     = @"1.13.4";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -6601,7 +6601,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
 
-    {
+    if (regional) {
     b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.frame = CGRectMake(x2, 44.0, 65.0, 22.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
@@ -6671,30 +6671,31 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [pill addTarget:self action:@selector(onFindTest:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:pill];
 
-    dot = [[UIView alloc] initWithFrame:CGRectMake(10, 10, 6, 6)];
-    dot.layer.cornerRadius = 3.0;
+    /* 不再画圆点，整条胶囊只放一行字，水平垂直都居中 */
+    dot = [[UIView alloc] initWithFrame:CGRectZero];
+    dot.hidden = YES;
     dot.userInteractionEnabled = NO;
     [pill addSubview:dot];
 
-    l = [self label:@"" size:11.5 color:[UIColor whiteColor] bold:YES];
-    l.frame = CGRectMake(22, 6, cw - 60, 14);
+    l = [self label:@"" size:12 color:[UIColor whiteColor] bold:YES];
+    l.frame = CGRectMake(0.0, 0.0, cw, 26.0);
+    l.textAlignment = NSTextAlignmentCenter;
     l.tag = 1202;
     [pill addSubview:l];
 
-    lv = [self label:@"" size:10 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
-    lv.textAlignment = NSTextAlignmentRight;
-    lv.frame = CGRectMake(cw - 46, 6.5, 38, 13);
+    lv = [self label:@"" size:10 color:[UIColor clearColor] bold:NO];
+    lv.frame = CGRectZero;
+    lv.hidden = YES;
     [pill addSubview:lv];
 
     if (gFindTestMsg.length > 0) {
-        dot.backgroundColor = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.78 blue:1.00 alpha:1.0]
-                                           : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0]);
-        l.text = (gFindTestOK ? @"匹配成功" : @"失败 × 最高");
-        lv.text = [NSString stringWithFormat:@"%.2f", gFindTestScore];
+        l.textColor = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.85 blue:0.52 alpha:1.0]
+                                   : [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]);
+        l.text = (gFindTestOK ? @"匹配成功" : @"匹配失败");
     } else {
-        dot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.30];
-        l.text = @"待测一次";
-        lv.text = @"--";
+        l.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        /* 还没测过：只留一句等待 */
+        l.text = @"等待测试匹配";
     }
 
     b = [self mini:@"重新框选" action:@selector(onFindReframe:)];
@@ -6710,8 +6711,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     /* ---------- 右栏：参数 ---------- */
     y = 169.0;
 
-    l = [self label:@"匹配阈值" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.75] bold:NO];
-    l.frame = CGRectMake(x1, y, w - 28.0 - 54.0, 14.0);
+    l = [self label:@"匹配阈值" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.95] bold:NO];
+    l.frame = CGRectMake(x1, y, 56.0, 14.0);
     l.tag = 1204;
     [card addSubview:l];
 
@@ -6731,13 +6732,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:b];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(w - 134.0, y - 8.0, 60.0, 22.0);
+    b.frame = CGRectMake(w - 142.0, y - 8.0, 68.0, 22.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
     b.layer.cornerRadius = 11.0;
     b.layer.borderWidth = 1.0;
     b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
-    b.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
-    [b setTitle:@"测试匹配" forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightSemibold];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.80;
+    [b setTitle:@"测试是否匹配" forState:UIControlStateNormal];
     [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
     b.tag = 1207;
     [b addTarget:self action:@selector(onFindTest:)
@@ -6837,22 +6840,20 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     l = [self label:@"成功 · --" size:11.0
              color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:YES];
-    l.frame = CGRectMake(66.0, 169.0, w - 208.0, 13.0);
+    l.frame = CGRectMake(x1 + 60.0, 169.0, w - 142.0 - x1 - 64.0, 13.0);
     ((UILabel *)l).textAlignment = NSTextAlignmentLeft;
     l.tag = 1203;
     [card addSubview:l];
 
     if (gFindTestMsg.length > 0) {
-        UIColor *mc = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.78 blue:1.00 alpha:1.0]
-                                   : [UIColor colorWithRed:0.96 green:0.55 blue:0.32 alpha:1.0]);
-        UIView *th = [card viewWithTag:1204];
+        UIColor *mc = (gFindTestOK ? [UIColor colorWithRed:0.30 green:0.85 blue:0.52 alpha:1.0]
+                                   : [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]);
 
-        /* 有结果就把这行的「匹配阈值」顶掉，宽度放到测试按钮左边，避免两条文字叠在一起 */
-        if (th) th.hidden = YES;
-        l.frame = CGRectMake(x1, 169.0, w - 134.0 - x1 - 6.0, 14.0);
+        /* 阈值标题留着，结果跟在它右边：「成功 相似度最高0.96」 */
+        l.frame = CGRectMake(x1 + 60.0, 169.0, w - 142.0 - x1 - 64.0, 13.0);
         ((UILabel *)l).font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
         ((UILabel *)l).adjustsFontSizeToFitWidth = YES;
-        ((UILabel *)l).minimumScaleFactor = 0.72;
+        ((UILabel *)l).minimumScaleFactor = 0.70;
         l.text = gFindTestMsg;
         l.textColor = mc;
     }
@@ -8303,6 +8304,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _pickOpening = NO;
     _pickRegionOnly = NO;
     _pickNewStep = nil;
+    /* 关掉识图卡就清掉上一次的测试结果，下次打开从「等待测试匹配」开始 */
+    gFindTestMsg = nil;
+    gFindTestOK = NO;
+    gFindTestScore = 0.0;
     [self restoreOverlayAfterPick];
     [self refreshList];
 }
@@ -8572,12 +8577,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
             if (n > 0) {
                 (void)regOff;
                 best = hits[0].score;
-                msg = [NSString stringWithFormat:@"成功 ✓ 最高%.2f", best];
+                msg = [NSString stringWithFormat:@"成功 相似度最高%.2f", best];
             } else {
                 MatchHit probe[8];
                 int m = MatchTemplateGray(sbuf, sw, sh, tbuf, tw, th, 0.0, probe, 8);
                 if (m > 0) best = probe[0].score;
-                msg = [NSString stringWithFormat:@"失败 × 最高%.2f", best];
+                msg = [NSString stringWithFormat:@"失败 相似度最高%.2f", best];
             }
         } else {
             msg = @"截图或模板读取失败，再试一次";
@@ -15738,6 +15743,18 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.13.0", @"d": @"2026-12-14",
+          @"log": @"主面板改深灰单色：面板底 0.228 / 0.232 / 0.242，描边、顶栏三键、分隔线、提示、dock、播放键全部换灰，弹窗仍保持亮蓝玻璃\n"
+                  @"左上三个功能键改浅蓝圈：底 0.30 / 0.40 / 0.50 半透明，描边 0.56 / 0.80 / 0.94\n"
+                  @"右上三键改浅色底加同色描边圆环：绿播放、黄加号、红减号，从左到右就是这个顺序\n"
+                  @"叠两层以上窗口时，除最上层外每层加 22% 黑罩，避免透明底看不清文字\n"
+                  @"取点缩放改以屏幕中心为支点：锚点固定屏幕正中，偏移按截图自身中心推导，放大缩小不再往右下跑\n"
+                  @"框、区域虚线、尺寸胶囊钉在屏幕坐标，不随画面缩放；放大后双指可平移，边界上下左右对称\n"
+                  @"识图入口重排：新建默认全局；已有搜索范围或已取过目标图就直接弹识图卡，两样都没有才先弹取点、确认后进卡\n"
+                  @"识图卡里的识图区域、识图目标两键只在区域模式显示\n"
+                  @"全屏框选删掉底部整条取消与确认，改右下角圆形对勾，双击空白退出\n"
+                  @"匹配结果行：匹配阈值恢复白字，右侧并列显示成功或失败加最高相似度，成功绿、失败红\n"
+                  @"并入 1.12.0 之后全部补丁修复"},
         @{@"v": @"1.12.70", @"d": @"2026-12-14",
           @"log": @"弹窗卡片与主面板玻璃改荧光灰：底色调成 0.30/0.32/0.37，描边改亮灰 0.90/0.93/0.99，去掉原来的黑蓝\n"
                   @"全局主色从荧光绿换成冷蓝：顶栏按钮、三角播放键、状态胶囊、分隔线、底部提示一起换，黄加号红减号紫功能键保留区分\n"
