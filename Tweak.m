@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.10.2";
+static NSString * const kACVersion     = @"1.10.3";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -2459,6 +2459,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)pickRefreshText;
 - (void)pickStopTimer;
 - (void)onPickPadPan:(UIPanGestureRecognizer *)g;
+- (void)onPickPadTap:(UITapGestureRecognizer *)g;
+- (void)onPickPadPinch:(UIPinchGestureRecognizer *)g;
 - (void)pickNudgeDir;
 - (void)onPickTick:(NSTimer *)t;
 - (void)onPickDirDown:(UIButton *)b;
@@ -7006,25 +7008,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:l];
 
     /* 右上空白区：说明文字 */
-    l = [self label:@"方框内拖动" size:8.5
-             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
-    l.frame = CGRectMake(228.0, 38.0, w - 242.0, 12.0);
-    [card addSubview:l];
+    {
+        NSArray *ht = @[@"拖动移动", @"单击走格", @"双指缩放", @"重载截图", @"确认采用"];
 
-    l = [self label:@"选区跟着走" size:8.5
-             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
-    l.frame = CGRectMake(228.0, 52.0, w - 242.0, 12.0);
-    [card addSubview:l];
+        for (i = 0; i < 5; i++) {
+            l = [self label:ht[i] size:8.5
+                     color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
 
-    l = [self label:@"重载重新截图" size:8.5
-             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
-    l.frame = CGRectMake(228.0, 68.0, w - 242.0, 12.0);
-    [card addSubview:l];
-
-    l = [self label:@"确认即采用" size:8.5
-             color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
-    l.frame = CGRectMake(228.0, 82.0, w - 242.0, 12.0);
-    [card addSubview:l];
+            l.frame = CGRectMake(228.0, 38.0 + i * 13.0, w - 242.0, 12.0);
+            [card addSubview:l];
+        }
+    }
 
     /* 触控板：方框内按住拖动＝移动选区 */
     {
@@ -7071,6 +7065,21 @@ static BOOL ACSetSystemVolume(CGFloat v)
                                                       action:@selector(onPickPadPan:)];
         pan.maximumNumberOfTouches = 1;
         [box addGestureRecognizer:pan];
+
+        {
+            UITapGestureRecognizer *tp = [[UITapGestureRecognizer alloc]
+                initWithTarget:self action:@selector(onPickPadTap:)];
+
+            tp.numberOfTapsRequired = 1;
+            tp.numberOfTouchesRequired = 1;
+            tp.cancelsTouchesInView = NO;
+            [box addGestureRecognizer:tp];
+
+            UIPinchGestureRecognizer *pn = [[UIPinchGestureRecognizer alloc]
+                initWithTarget:self action:@selector(onPickPadPinch:)];
+
+            [box addGestureRecognizer:pn];
+        }
     }
 
     /* 底部按钮 */
@@ -7327,6 +7336,60 @@ static BOOL ACSetSystemVolume(CGFloat v)
     r = _pickRect0;
     r.origin.x += t.x;
     r.origin.y += t.y;
+
+    [self pickApplyRect:r];
+}
+
+- (void)onPickPadTap:(UITapGestureRecognizer *)g
+{
+    UIView *box = g.view;
+    CGPoint p = [g locationInView:box];
+    CGFloat cx = box.bounds.size.width / 2.0;
+    CGFloat cy = box.bounds.size.height / 2.0;
+    CGFloat dx = p.x - cx;
+    CGFloat dy = p.y - cy;
+    CGFloat step = 2.0;
+    CGRect r = _pickRect;
+
+    if (fabs(dx) < 7.0 && fabs(dy) < 7.0) return;
+
+    if (fabs(dx) > fabs(dy)) {
+        r.origin.x += (dx > 0 ? step : -step);
+    } else {
+        r.origin.y += (dy > 0 ? step : -step);
+    }
+
+    [self pickApplyRect:r];
+}
+
+- (void)onPickPadPinch:(UIPinchGestureRecognizer *)g
+{
+    CGRect sb = ACScreenBounds();
+    CGRect r0;
+    CGRect r;
+    CGFloat k;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _pickRect0 = _pickRect;
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateChanged &&
+        g.state != UIGestureRecognizerStateEnded) return;
+
+    r0 = _pickRect0;
+    if (r0.size.width < 1.0 || r0.size.height < 1.0) return;
+
+    k = g.scale;
+    if (k * r0.size.width < 12.0) k = 12.0 / r0.size.width;
+    if (k * r0.size.height < 12.0) k = 12.0 / r0.size.height;
+    if (k * r0.size.width > sb.size.width) k = sb.size.width / r0.size.width;
+    if (k * r0.size.height > sb.size.height) k = sb.size.height / r0.size.height;
+    if (k <= 0.0) return;
+
+    r.size.width = r0.size.width * k;
+    r.size.height = r0.size.height * k;
+    r.origin.x = r0.origin.x + (r0.size.width - r.size.width) / 2.0;
+    r.origin.y = r0.origin.y + (r0.size.height - r.size.height) / 2.0;
 
     [self pickApplyRect:r];
 }
