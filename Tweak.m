@@ -153,7 +153,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.12.61";
+static NSString * const kACVersion     = @"1.12.66";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4031,7 +4031,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     shade = [[UIView alloc] initWithFrame:_panelInner.bounds];
     shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.55];
+    shade.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.62];
     shade.userInteractionEnabled = NO;
     [_panelInner addSubview:shade];
 
@@ -4186,7 +4186,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_bar addSubview:_tip];
 
     _dock = [[UIView alloc] initWithFrame:CGRectMake(12, 20, w - 24, 62)];
-    _dock.backgroundColor = [ACInk() colorWithAlphaComponent:0.85];
+    _dock.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.88];
     _dock.layer.cornerRadius = 16;
     _dock.layer.borderWidth = 1.0;
     _dock.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.14].CGColor;
@@ -6429,6 +6429,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
     b.tag = 1208;
     [b addTarget:self action:@selector(onFindSetRegion:)
  forControlEvents:UIControlEventTouchUpInside];
+    {
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+                                             initWithTarget:self action:@selector(onFindRegionLong:)];
+        lp.minimumPressDuration = 0.45;
+        [b addGestureRecognizer:lp];
+    }
     [card addSubview:b];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -6773,7 +6779,37 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)onFindSetRegion:(UIButton *)sender
 {
     NSMutableDictionary *step = _editingStep;
+    CGRect oldReg;
 
+    if (!step) return;
+
+    if (_pickCard || _pickingRect || _pickOpening) {
+        [self setHUD:@"先确认或取消当前框选"];
+        return;
+    }
+
+    oldReg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                        [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+
+    /* 区域已经框过：直接进微调窗，不再逼着重框一遍；要改范围长按这个按钮 */
+    if (oldReg.size.width >= 8 && oldReg.size.height >= 8) {
+        [self openPickCard:step];
+        return;
+    }
+
+    [self beginRegionPick:step];
+}
+
+- (void)onFindRegionLong:(UILongPressGestureRecognizer *)g
+{
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (!_editingStep) return;
+
+    [self beginRegionPick:_editingStep];
+}
+
+- (void)beginRegionPick:(NSMutableDictionary *)step
+{
     if (!step) return;
 
     if (_pickCard || _pickingRect || _pickOpening) {
@@ -6946,7 +6982,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     sel = [[UIView alloc] initWithFrame:sb];
     sel.tag = 9600;
-    sel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.56];
+    sel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.50];
     sel.userInteractionEnabled = NO;
     sel.hidden = YES;
     [_mask addSubview:sel];
@@ -6955,7 +6991,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
 
         v.tag = 9601 + i;
-        v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.56];
+        v.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.50];
         v.userInteractionEnabled = NO;
         [_mask addSubview:v];
     }
@@ -6964,8 +7000,40 @@ static BOOL ACSetSystemVolume(CGFloat v)
     bar.tag = 9605;
     bar.backgroundColor = [UIColor clearColor];
     bar.layer.borderWidth = 1.5;
-    bar.layer.borderColor = [blue colorWithAlphaComponent:0.95].CGColor;
+    bar.layer.borderColor = [UIColor colorWithRed:0.72 green:0.92 blue:1.00 alpha:1.00].CGColor;
     bar.userInteractionEnabled = YES;
+    {
+        /* 两层外扩光晕：近处浓、远处散，纯边框叠加，不走离屏阴影 */
+        UIView *ga = [[UIView alloc] initWithFrame:CGRectInset(bar.bounds, -9.0, -9.0)];
+        UIView *gb = [[UIView alloc] initWithFrame:CGRectInset(bar.bounds, -4.0, -4.0)];
+
+        ga.tag = 9640;
+        ga.backgroundColor = [UIColor clearColor];
+        ga.userInteractionEnabled = NO;
+        ga.layer.borderWidth = 9.0;
+        ga.layer.borderColor = [UIColor colorWithRed:0.30 green:0.66 blue:1.00 alpha:0.14].CGColor;
+        ga.layer.cornerRadius = 16.0;
+        [bar addSubview:ga];
+
+        gb.tag = 9641;
+        gb.backgroundColor = [UIColor clearColor];
+        gb.userInteractionEnabled = NO;
+        gb.layer.borderWidth = 5.0;
+        gb.layer.borderColor = [UIColor colorWithRed:0.40 green:0.76 blue:1.00 alpha:0.30].CGColor;
+        gb.layer.cornerRadius = 11.0;
+        [bar addSubview:gb];
+    }
+    {
+        /* 内侧一道白细线，边框有厚度不发平 */
+        UIView *inner = [[UIView alloc] initWithFrame:CGRectInset(bar.bounds, 1.4, 1.4)];
+
+        inner.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        inner.backgroundColor = [UIColor clearColor];
+        inner.layer.borderWidth = 1.0;
+        inner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        inner.userInteractionEnabled = NO;
+        [bar addSubview:inner];
+    }
     [_mask addSubview:bar];
     _band = bar;
 
@@ -6985,14 +7053,54 @@ static BOOL ACSetSystemVolume(CGFloat v)
             hd.userInteractionEnabled = YES;
             [bar addSubview:hd];
 
-            UIView *dt = [[UIView alloc] initWithFrame:CGRectMake(5.5, 5.5, 9.0, 9.0)];
+            /* L 形角标：两条白色小臂，比圆点更像取景框 */
+            {
+                CGFloat arm = 14.0, thk = 2.6;
+                CGRect bhf, bvf;
+                UIView *bh, *bv;
 
-            dt.backgroundColor = [UIColor whiteColor];
-            dt.layer.cornerRadius = 4.5;
-            dt.layer.borderWidth = 1.5;
-            dt.layer.borderColor = blue.CGColor;
-            dt.userInteractionEnabled = NO;
-            [hd addSubview:dt];
+                if (i == 0) {
+                    bhf = CGRectMake(0.0, 0.0, arm, thk);
+                    bvf = CGRectMake(0.0, 0.0, thk, arm);
+                } else if (i == 1) {
+                    bhf = CGRectMake(20.0 - arm, 0.0, arm, thk);
+                    bvf = CGRectMake(20.0 - thk, 0.0, thk, arm);
+                } else if (i == 2) {
+                    bhf = CGRectMake(0.0, 20.0 - thk, arm, thk);
+                    bvf = CGRectMake(0.0, 20.0 - arm, thk, arm);
+                } else {
+                    bhf = CGRectMake(20.0 - arm, 20.0 - thk, arm, thk);
+                    bvf = CGRectMake(20.0 - thk, 20.0 - arm, thk, arm);
+                }
+
+                /* 角标先垫一层蓝色光，再压白色，看起来是发光的角 */
+                {
+                    UIView *g1 = [[UIView alloc] initWithFrame:CGRectInset(bhf, -1.6, -1.6)];
+                    UIView *g2 = [[UIView alloc] initWithFrame:CGRectInset(bvf, -1.6, -1.6)];
+
+                    g1.backgroundColor = [UIColor colorWithRed:0.35 green:0.72 blue:1.00 alpha:0.32];
+                    g1.layer.cornerRadius = 3.0;
+                    g1.userInteractionEnabled = NO;
+                    [hd addSubview:g1];
+
+                    g2.backgroundColor = [UIColor colorWithRed:0.35 green:0.72 blue:1.00 alpha:0.32];
+                    g2.layer.cornerRadius = 3.0;
+                    g2.userInteractionEnabled = NO;
+                    [hd addSubview:g2];
+                }
+
+                bh = [[UIView alloc] initWithFrame:bhf];
+                bh.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.98];
+                bh.layer.cornerRadius = thk / 2.0;
+                bh.userInteractionEnabled = NO;
+                [hd addSubview:bh];
+
+                bv = [[UIView alloc] initWithFrame:bvf];
+                bv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.98];
+                bv.layer.cornerRadius = thk / 2.0;
+                bv.userInteractionEnabled = NO;
+                [hd addSubview:bv];
+            }
 
             pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                           action:@selector(onPickCornerPan:)];
@@ -7001,12 +7109,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
 
-    sz = [self label:@" " size:9 color:[UIColor whiteColor] bold:NO];
+    sz = [self label:@" " size:10 color:[UIColor colorWithWhite:1.0 alpha:0.96] bold:YES];
     sz.tag = 9630;
     sz.textAlignment = NSTextAlignmentCenter;
-    sz.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
-    sz.layer.cornerRadius = 7.0;
+    sz.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.78];
+    sz.layer.cornerRadius = 8.0;
     sz.layer.masksToBounds = YES;
+    sz.layer.borderWidth = 1.0;
+    sz.layer.borderColor = [UIColor colorWithRed:0.50 green:0.80 blue:1.00 alpha:0.55].CGColor;
     [_mask addSubview:sz];
 
     hint = [self label:@"拖动选区移动 · 拖四角缩放 · 框外拖动重新框选" size:10.5
@@ -7235,6 +7345,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
     band.frame = r;
 
     {
+        UIView *ga = [_mask viewWithTag:9640];
+        UIView *gb = [_mask viewWithTag:9641];
+
+        if (ga) ga.frame = CGRectInset(band.bounds, -9.0, -9.0);
+        if (gb) gb.frame = CGRectInset(band.bounds, -4.0, -4.0);
+    }
+
+    {
         CGFloat bw = r.size.width;
         CGFloat bh = r.size.height;
 
@@ -7257,8 +7375,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     sz = (UILabel *)[_mask viewWithTag:9630];
     if ([sz isKindOfClass:[UILabel class]]) {
         sz.text = [NSString stringWithFormat:@"%.0f × %.0f", r.size.width, r.size.height];
-        sz.frame = CGRectMake(r.origin.x, MAX(0.0, r.origin.y - 19.0),
-                              MAX(72.0, r.size.width), 15.0);
+        sz.frame = CGRectMake(r.origin.x + 7.0, r.origin.y + 7.0,
+                              MAX(76.0, r.size.width - 14.0), 18.0);
     }
 
     [self pickRefreshLoupe];
@@ -7828,6 +7946,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
             [self setHUD:@"先点识图区域框范围，再点识图目标"];
             gPickHasLimit = NO;
             [self rebuildFindCard:step];
+            return;
+        }
+
+        /* 目标框已经有了：直接进微调窗，别每次重新框一遍 */
+        if (old.size.width >= 8 && old.size.height >= 8) {
+            [self openPickCard:step];
             return;
         }
 
