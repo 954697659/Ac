@@ -151,7 +151,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.8.9";
+static NSString * const kACVersion     = @"1.9.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static char kACRectsKey;
@@ -3478,15 +3478,25 @@ static UIColor *ACNeon(void)   { return [UIColor colorWithRed:0.13 green:0.93 bl
 static UIColor *ACGreen(void)  { return [UIColor colorWithRed:0.13 green:0.93 blue:0.62 alpha:1.0]; }
 static UIColor *ACRedC(void)   { return [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]; }
 static UIColor *ACCyan(void)   { return [UIColor colorWithRed:0.24 green:0.90 blue:0.86 alpha:1.0]; }
+/* 等宽字体走 Menlo，避开 iOS 13 才有的 monospacedSystemFontOfSize:weight:
+   （部署目标是 iOS 12，用新 API 会被可用性检查拦成 error） */
+static UIFont *ACMonFace(CGFloat sz, BOOL bold)
+{
+    UIFont *f = [UIFont fontWithName:(bold ? @"Menlo-Bold" : @"Menlo") size:sz];
+
+    if (f) return f;
+    return [UIFont systemFontOfSize:sz weight:(bold ? UIFontWeightBold : UIFontWeightMedium)];
+}
+
 static UIFont *ACMon(CGFloat sz)
 {
-    return [UIFont monospacedSystemFontOfSize:sz weight:UIFontWeightMedium];
+    return ACMonFace(sz, NO);
 }
 
 /* 顶部标题用：等宽 + 略粗，字重比正文重一档 */
 static UIFont *ACMonBold(CGFloat sz)
 {
-    return [UIFont monospacedSystemFontOfSize:sz weight:UIFontWeightSemibold];
+    return ACMonFace(sz, YES);
 }
 
 static void ACAllowOpenURLFor(double sec)
@@ -14094,6 +14104,17 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"1.9.0", @"d": @"2026-12-13",
+          @"log": @"识图框选面板整体重做：320×240 双栏、实时预览带框选区与四角手柄、匹配状态胶囊、阈值滑条、点击开关、间隔与次数、取消/完成\n"
+                  @"识图面板：点预览换图、点状态胶囊立即测一次；阈值拖动只刷新数字，松手才落盘\n"
+                  @"主面板顶栏标题随面板宽度自动缩放，并加大加粗（新增 ACMonBold）\n"
+                  @"音乐卡搜索按平台分流：QQ 模式只搜 QQ 曲库，网易云模式只搜网易云，不再跨平台回落\n"
+                  @"QQ 未登录时直接提示先登录，不再报「没搜到」；网易云免登录可搜\n"
+                  @"歌词：内存 + 沙盒两级缓存（上限 240 首）、切歌预热、同曲去重、超时 12s 降到 6s\n"
+                  @"歌词加载中再点「歌词」只收起列表，不会卡在「正在获取歌词」\n"
+                  @"整套 UI 换黑底荧光绿 HUD：玻璃卡片改近黑底 + 1px 荧光绿细线，标题等宽加字距\n"
+                  @"修复混淆脚本方括号校验失败（源码内不再出现方括号字面量）\n"
+                  @"等宽字体改用 Menlo，兼容 iOS 12 部署目标，修 CI 可用性报错"},
         @{@"v": @"1.8.0", @"d": @"2026-12-13",
           @"log": @"清理无用代码：删掉从不调用的音乐键盘图标生成函数，连同它 24KB 的内嵌 base64 图片\n"
                   @"清理无用代码：删掉早期的事件派发 + 异步触摸注入旧通道（约 54 行，已被现行点击管线取代）\n"
