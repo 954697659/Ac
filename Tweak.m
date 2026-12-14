@@ -2568,6 +2568,14 @@ static NSString *ACProbeText(void)
             (long)gProbeHit, (long)gProbePass, (gProbeWho.length ? gProbeWho : @"—")];
 }
 
+static NSString *ACProbeDesc(UIView *v)
+{
+    CGRect r = v.frame;
+
+    return [NSString stringWithFormat:@"%@#%ld %.0fx%.0f",
+            NSStringFromClass([v class]), (long)v.tag, r.size.width, r.size.height];
+}
+
 @interface ACRootVC : UIViewController
 @end
 
@@ -2642,6 +2650,15 @@ static UIImage *ACRewardQRImage(void)
 
     gProbeHit++;
 
+    /* 纯遮罩一律不接管，跟尺寸无关 —— 尺寸在 iPad 上可能和窗口对不齐 */
+    if (v && (v.tag == 7777 || v.tag == 7778)) {
+        v.hidden = YES;
+        v.userInteractionEnabled = NO;
+        gProbePass++;
+        gProbeWho = ACProbeDesc(v);
+        return nil;
+    }
+
     if (!v) {
         gProbePass++;
         gProbeWho = @"空";
@@ -2660,19 +2677,22 @@ static UIImage *ACRewardQRImage(void)
 
     /* 满屏的纯遮罩：不许它接管触摸，就地关掉再放行给下面的 App。
        否则它会像一层玻璃盖住整个系统，人点哪都没反应（注入的点击却照样能打到）。 */
-    if (bs.width > 0.0 && bs.height > 0.0 &&
-        v.frame.size.width >= bs.width - 2.0 &&
-        v.frame.size.height >= bs.height - 2.0) {
-        if (v.tag == 7777 || v.tag == 7778 || v.subviews.count == 0) {
+    {
+        CGSize rb = self.rootViewController.view.bounds.size;
+
+        if (rb.width > 0.0 && rb.height > 0.0 &&
+            v.frame.size.width >= rb.width - 2.0 &&
+            v.frame.size.height >= rb.height - 2.0 &&
+            v.subviews.count == 0) {
             v.hidden = YES;
             v.userInteractionEnabled = NO;
             gProbePass++;
-            gProbeWho = [NSString stringWithFormat:@"满屏%@#%ld", NSStringFromClass([v class]), (long)v.tag];
+            gProbeWho = ACProbeDesc(v);
             return nil;
         }
     }
 
-    gProbeWho = [NSString stringWithFormat:@"接管%@#%ld", NSStringFromClass([v class]), (long)v.tag];
+    gProbeWho = [NSString stringWithFormat:@"接管%@", ACProbeDesc(v)];
     return v;
 }
 - (BOOL)canBecomeKeyWindow
