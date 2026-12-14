@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.25";
+static NSString * const kACVersion     = @"1.13.30";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4345,9 +4345,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
 
         {
-            UIView *hl = [[UIView alloc] initWithFrame:CGRectMake(14, 33, w - 28, 1)];
+            UIView *hl = [[UIView alloc] initWithFrame:CGRectMake(14, 33, w - 28, 1.5)];
 
-            hl.backgroundColor = [ACPanelGrey() colorWithAlphaComponent:0.14];
+            hl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.30];
             hl.userInteractionEnabled = NO;
             hl.tag = 9130;
             [_panelHeader addSubview:hl];
@@ -5222,21 +5222,25 @@ static BOOL ACSetSystemVolume(CGFloat v)
             {
                 BOOL fOn = step[@"failOn"] ? [step[@"failOn"] boolValue] : YES;
                 UIButton *fo = [UIButton buttonWithType:UIButtonTypeCustom];
-                UIColor *fc = fOn ? ACPanelLite() : [UIColor colorWithWhite:1.0 alpha:0.34];
 
                 fo.tag = 9402;
                 fo.frame = CGRectMake(cardW - fs - 5 - 6 - ((depth > 0) ? 46 : 54),
                                       (cardH - fs) / 2.0, (depth > 0) ? 46 : 54, fs);
+                /* 开：底色压亮、描边满、字接近纯白；关：整体沉下去，只留个轮廓 */
                 fo.backgroundColor = fOn
-                    ? [ACPanelLite() colorWithAlphaComponent:0.16]
-                    : [UIColor colorWithWhite:1.0 alpha:0.07];
+                    ? [ACPanelLite() colorWithAlphaComponent:0.30]
+                    : [UIColor colorWithWhite:1.0 alpha:0.03];
                 fo.layer.cornerRadius = fs / 2.0;
-                fo.layer.borderWidth = 0.8;
-                fo.layer.borderColor = [fc colorWithAlphaComponent:(fOn ? 0.62 : 0.28)].CGColor;
+                fo.layer.borderWidth = fOn ? 1.0 : 0.8;
+                fo.layer.borderColor = fOn
+                    ? [ACPanelLite() colorWithAlphaComponent:0.90].CGColor
+                    : [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
                 fo.titleLabel.font = [UIFont systemFontOfSize:((depth > 0) ? 9 : 10)
                                                          weight:UIFontWeightBold];
                 [fo setTitle:(fOn ? @"失败 开" : @"失败 关") forState:UIControlStateNormal];
-                [fo setTitleColor:fc forState:UIControlStateNormal];
+                [fo setTitleColor:(fOn ? [UIColor colorWithWhite:1.0 alpha:0.96]
+                                       : [UIColor colorWithWhite:1.0 alpha:0.26])
+                         forState:UIControlStateNormal];
                 objc_setAssociatedObject(fo, "step", step, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [fo addTarget:self action:@selector(onToggleFail:)
                      forControlEvents:UIControlEventTouchUpInside];
@@ -6768,14 +6772,24 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:tb];
     }
 
-    close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setTitle:@"✕" forState:UIControlStateNormal];
-    [close setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
-    close.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    close = [UIButton buttonWithType:UIButtonTypeCustom];
+    {
+        UIImage *ci = ACSymW(@"minus", 11.0, UIImageSymbolWeightSemibold);
+
+        if (ci) {
+            [close setImage:[ci imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+                   forState:UIControlStateNormal];
+            close.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+        } else {
+            [close setTitle:@"−" forState:UIControlStateNormal];
+            [close setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
+            close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+        }
+    }
+    close.backgroundColor = [[UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0] colorWithAlphaComponent:0.50];
     close.layer.cornerRadius = 11.0;
-    close.layer.borderWidth = 1.0;
-    close.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    close.layer.borderWidth = 1.2;
+    close.layer.borderColor = [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0].CGColor;
     close.frame = CGRectMake(w - 14.0 - 22.0, 7.0, 22.0, 22.0);
     [close addTarget:self action:@selector(onCloseSheetBtn:)
     forControlEvents:UIControlEventTouchUpInside];
@@ -9006,8 +9020,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onCloseSheetBtn:(UIButton *)sender
 {
-    if (sender.superview && sender.superview.tag == 9904) {
-        [self closeTopSheet];
+    /* 只看这颗按钮是不是长在某层弹窗卡片里，是就关那一层（原来只认 9904，普通弹窗关不掉） */
+    NSInteger idx = [self sheetIndexOfCard:sender.superview];
+
+    if (idx >= 0) {
+        [self closeSheetsFrom:idx];
         return;
     }
 
@@ -9978,21 +9995,23 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     UIImage *icon;
 
+    /* 和主面板右上那颗收起重键同一副长相：红实心半透 + 满色红描边 + 白色横杠 */
     b.frame = CGRectMake(card.frame.size.width - 44, 10, 30, 30);
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    b.backgroundColor = [[UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0] colorWithAlphaComponent:0.50];
     b.layer.cornerRadius = 15;
-    b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [ACNeon() colorWithAlphaComponent:0.34].CGColor;
+    b.layer.borderWidth = 1.5;
+    b.layer.borderColor = [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0].CGColor;
     b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
 
-    icon = ACSym(@"xmark");
+    icon = ACSymW(@"minus", 14.0, UIImageSymbolWeightSemibold);
     if (icon) {
-        [b setImage:icon forState:UIControlStateNormal];
-        b.tintColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        [b setImage:[icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+           forState:UIControlStateNormal];
+        b.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
     } else {
-        [b setTitle:@"✕" forState:UIControlStateNormal];
-        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        [b setTitle:@"−" forState:UIControlStateNormal];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
     }
 
     [b addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
@@ -17110,19 +17129,7 @@ completionHandler:^(BOOL ok) {
         }
     }
 
-    {
-        UIButton *x = [UIButton buttonWithType:UIButtonTypeCustom];
-
-        [x setTitle:@"✕" forState:UIControlStateNormal];
-        [x setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
-        x.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-        x.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-        x.layer.cornerRadius = 15;
-        x.frame = CGRectMake(w - 46, 11, 30, 30);
-        [x addTarget:self action:@selector(onCloseSheetBtn:) forControlEvents:UIControlEventTouchUpInside];
-        [card addSubview:x];
-        [card bringSubviewToFront:x];
-    }
+    [self sheetCloseBtn:card];
 
     (void)sec;
 
@@ -17301,7 +17308,8 @@ completionHandler:^(BOOL ok) {
     }
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    hh = 52 + (manage ? 64 : 0) + 64 + items.count * 64 + 62;
+    /* 配置管理页不再放大按钮，直接从列表开始；导入页保留「从文件导入」 */
+    hh = 52 + (manage ? 0 : 64) + items.count * 64 + 62;
     if (items.count == 0) hh += 44;
     if (hh > ACScreenBounds().size.height - 60) {
         hh = ACScreenBounds().size.height - 60;
@@ -17310,23 +17318,13 @@ completionHandler:^(BOOL ok) {
     card = [self sheetCard:(manage ? @"配置管理" : @"导入配置") height:hh];
 
     y = 52;
-    if (manage) {
+    if (!manage) {
         y = [self sheetRow:card y:y width:w
-                     title:@"保存当前为新配置"
-                       sub:@"相当于先导出一份留档"
-                     color:[ACGreen() colorWithAlphaComponent:0.85]
-                     block:^{
-            NSString *p = ACSaveConfigFile();
-            [self setHUD:p ? @"已保存新配置" : @"保存失败"];
-            [self showConfigs:YES];
-        }];
+                     title:@"从文件导入"
+                       sub:@"选一个 .eyac 加密脚本（QQ / 微信存到「文件」）"
+                     color:[ACBlue() colorWithAlphaComponent:0.85]
+                     block:^{ [self onImportFile]; }];
     }
-
-    y = [self sheetRow:card y:y width:w
-                 title:@"从文件导入"
-                   sub:@"选一个 .eyac 加密脚本（QQ / 微信存到「文件」）"
-                 color:[ACBlue() colorWithAlphaComponent:0.85]
-                 block:^{ [self onImportFile]; }];
 
     if (items.count == 0) {
         e = [self label:@"还没有配置，先点「导出」存一份"
