@@ -2661,13 +2661,11 @@ static BOOL gInPointInside = NO;
 
     if (![super pointInside:point withEvent:event]) return NO;
 
-    /* 面板 / 快捷键展开了：整窗参与，这样“点空白收面板”才收得掉 */
+    /* 快捷键展开了：整窗参与，让它那层遮罩能收掉“点空白关掉快捷键” */
     {
         __weak id u = gUI;
         if (u && [u respondsToSelector:@selector(dockExpanded)] &&
             [(id<ACDockKnower>)u dockExpanded]) return YES;
-        if (u && [u respondsToSelector:@selector(panelOpen)] &&
-            [(id<ACDockKnower>)u panelOpen]) return YES;
     }
 
     if (gInPointInside) return YES;
@@ -2694,12 +2692,6 @@ static BOOL gInPointInside = NO;
             gProbePass++;
             return nil;
         }
-        return v;
-    }
-
-    /* 面板打开时铺在最底那层：接住“点面板外面就把面板收起来” */
-    if (v && v.tag == 9761) {
-        gProbeWho = ACProbeDesc(v);
         return v;
     }
 
@@ -5956,41 +5948,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
 /* 面板开着的时候，在它下面铺一层透明底：点面板外面就收起面板 */
 - (void)syncPanelMask
 {
-    UIView *root;
-
-    if (!self.window || !self.window.rootViewController) return;
-    root = self.window.rootViewController.view;
-    if (!root) return;
-
-    if (!_panelOpen || !_panel || _panel.hidden) {
-        if (_panelMask) {
-            [_panelMask removeFromSuperview];
-            _panelMask = nil;
-        }
-        return;
-    }
-
-    if (_panelMask && _panelMask.superview == root) {
-        _panelMask.frame = root.bounds;
-        [root bringSubviewToFront:_panelMask];
-        if (_panel) [root bringSubviewToFront:_panel];
-        if (_ball) [root bringSubviewToFront:_ball];
-        return;
-    }
-
+    /* 现在点面板外面不再收起面板，直接让触摸穿到 App，
+       这层透明底彻底不用了，留着只是把以前可能残留的清掉 */
     if (_panelMask) {
         [_panelMask removeFromSuperview];
         _panelMask = nil;
     }
-
-    _panelMask = [[UIView alloc] initWithFrame:root.bounds];
-    _panelMask.tag = 9761;
-    _panelMask.backgroundColor = [UIColor clearColor];
-    [_panelMask addGestureRecognizer:
-        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onPanelMaskTap:)]];
-    [root insertSubview:_panelMask atIndex:0];
-    if (_panel) [root bringSubviewToFront:_panel];
-    if (_ball) [root bringSubviewToFront:_ball];
 }
 
 - (void)onPanelMaskTap:(UITapGestureRecognizer *)g
