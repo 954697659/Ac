@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.23";
+static NSString * const kACVersion     = @"1.13.24";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4292,8 +4292,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
             b.frame = CGRectMake(14.0 + k * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [UIColor colorWithRed:0.30 green:0.40 blue:0.50 alpha:0.28];
-            b.layer.borderColor = [UIColor colorWithRed:0.56 green:0.80 blue:0.94 alpha:0.92].CGColor;
+            b.backgroundColor = [UIColor colorWithRed:0.30 green:0.40 blue:0.50 alpha:0.50];
+            b.layer.borderColor = [UIColor colorWithRed:0.56 green:0.80 blue:0.94 alpha:1.0].CGColor;
             b.titleLabel.font = ACMon(13.0);
             b.tag = 9110 + k;
             if (ic) {
@@ -4324,10 +4324,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
             b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
             b.layer.cornerRadius = bd / 2.0;
-            b.backgroundColor = [cc colorWithAlphaComponent:0.20];
+            b.backgroundColor = [cc colorWithAlphaComponent:0.50];
             b.layer.borderColor = cc.CGColor;
             b.layer.borderWidth = 1.5;
-            b.layer.borderWidth = 1.0;
             b.titleLabel.font = ACMon(13.0);
             b.tag = 9120 + k;
             if (ic) {
@@ -4973,10 +4972,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
     }
 
-    top.backgroundColor = gRunning ? [ACRedC() colorWithAlphaComponent:0.55]
-                                   : [grn colorWithAlphaComponent:0.20];
+    top.backgroundColor = gRunning ? [ACRedC() colorWithAlphaComponent:0.50]
+                                   : [grn colorWithAlphaComponent:0.50];
     top.layer.borderColor = (gRunning ? ACRedC() : grn).CGColor;
-    top.layer.borderWidth = gRunning ? 2.0 : 1.0;
+    top.layer.borderWidth = 1.5;
 }
 
 #pragma mark 列表渲染
