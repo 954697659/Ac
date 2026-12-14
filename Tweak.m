@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.2.1";
+static NSString * const kACVersion     = @"2.0.0";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -19077,9 +19077,9 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
-        @{@"v": @"1.2.1", @"d": @"2026-12-14",
+        @{@"v": @"2.0.0", @"d": @"2026-12-14",
           @"log": @"增加识字功能\n"
-                  @"优化识图功能：全局 / 区域 / 取点窗口 / 悬浮球展开等功能优化…"},
+                  @"优化面板UI、识图功能：全局 / 区域 / 取点窗口 / 悬浮球展开功能等优化…"},
         @{@"v": @"1.2.0", @"d": @"2026-12-12",
           @"log": @"添加音乐模块功能"},
         @{@"v": @"1.1.1", @"d": @"2026-12-11",
