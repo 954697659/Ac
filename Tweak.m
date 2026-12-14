@@ -178,7 +178,7 @@ static const CGFloat kACOverlayLevel = 1999.0;
 
 /* ---- 新建弹窗的默认规格：所有新窗口都按这一套做 ----
  * 尺寸 320×260（屏幕窄时自动收到屏宽-24）
- * 左上角 标题 14 粗 + 右边 45° 铅笔（标题图标，贴最后一个字 3pt）
+ * 左上角 标题 14 粗（不挂铅笔图标；只有动作步骤窗才补）
  * 标题下面一条 1pt 白 30% 横线
  * 右上角 蓝圈调整键（点开可编辑大小） + 红圈关闭键
  * 直接调 [self acNewCard:@"标题"] 拿到的就是套好这套头的空卡
@@ -574,11 +574,17 @@ static UIImage *ACSnapshotSync(void)
     return img;
 }
 
+/* 灰度缓冲按线程复用：识图/识字每帧都要一块 3MB 上下，别每次都 calloc + memset。
+ * 调用方不要再 free，缓冲归这层管，下次同一线程直接接着用。 */
+static __thread uint8_t *tGrayPool = NULL;
+static __thread size_t tGrayPoolCap = 0;
+
 static uint8_t *ACGrayBuffer(UIImage *img, int *outW, int *outH)
 {
     CGImageRef cg;
     int w, h;
     uint8_t *buf;
+    size_t need;
     CGColorSpaceRef cs;
     CGContextRef ctx;
 
@@ -590,13 +596,20 @@ static uint8_t *ACGrayBuffer(UIImage *img, int *outW, int *outH)
     h = (int)CGImageGetHeight(cg);
     if (w <= 0 || h <= 0) return NULL;
 
-    buf = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
+    need = (size_t)w * (size_t)h;
+    if (need > tGrayPoolCap) {
+        uint8_t *nb = (uint8_t *)realloc(tGrayPool, need);
+
+        if (!nb) return NULL;
+        tGrayPool = nb;
+        tGrayPoolCap = need;
+    }
+    buf = tGrayPool;
     if (!buf) return NULL;
 
     cs = CGColorSpaceCreateDeviceGray();
     ctx = CGBitmapContextCreate(buf, (size_t)w, (size_t)h, 8, (size_t)w, cs, kCGImageAlphaNone);
     if (!ctx) {
-        free(buf);
         CGColorSpaceRelease(cs);
         return NULL;
     }
@@ -639,8 +652,17 @@ static BOOL ACSetKey(id obj, NSString *key, id value)
 
 static void ACNotify(NSString *msg)
 {
+    static NSString *lastMsg = nil;
+    static CFAbsoluteTime lastAt = 0.0;
+    CFAbsoluteTime now;
     __weak id ui = gUI;
+
     if (!msg) return;
+    /* 同一条字反复发没意义，120ms 内直接吞掉，少打主线程 */
+    now = CFAbsoluteTimeGetCurrent();
+    if (lastMsg && [lastMsg isEqualToString:msg] && now - lastAt < 0.12) return;
+    lastMsg = msg;
+    lastAt = now;
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([ui respondsToSelector:@selector(setHUD:)]) {
             [ui performSelector:@selector(setHUD:) withObject:msg];
@@ -1662,7 +1684,7 @@ static BOOL ACWait(int ms)
     while (left > 0) {
         int slice;
         if (!gRunning) return NO;
-        slice = left > 25 ? 25 : left;
+        slice = left > 40 ? 40 : left;
         usleep((useconds_t)slice * 1000);
         left -= slice;
     }
@@ -1706,6 +1728,23 @@ static NSMutableDictionary *ACNewStep(NSString *type)
     } else if ([type isEqualToString:@"text"]) {
         d[@"text"] = @"提示";
         d[@"dur"]  = @(2.0);
+    } else if ([type isEqualToString:@"read"]) {
+        d[@"word"] = @"";
+        d[@"mode"] = @(1);
+        d[@"click"] = @YES;
+        d[@"pick"] = @(1);
+        d[@"thresh"] = @(0.85);
+        d[@"ok"] = [NSMutableArray array];
+        d[@"fail"] = [NSMutableArray array];
+        d[@"failOn"] = @YES;
+        d[@"regional"] = @NO;
+        d[@"rx"] = @0;
+        d[@"ry"] = @0;
+        d[@"rw"] = @0;
+        d[@"rh"] = @0;
+        d[@"retry"] = @(0);
+        d[@"retryCnt"] = @(0);
+        d[@"note"] = @"";
     } else if ([type isEqualToString:@"wait"]) {
         d[@"ms"] = @(300);
     }
@@ -1987,19 +2026,15 @@ static NSArray *ACTemplateGray(NSString *name, CGFloat f)
     if (f != 1.0) img = ACScaleImage(img, f);
 
     buf = ACGrayBuffer(img, &w, &h);
-    if (!buf || w <= 2 || h <= 2) {
-        if (buf) free(buf);
-        return nil;
-    }
+    if (!buf || w <= 2 || h <= 2) return nil;
 
     data = [NSData dataWithBytes:buf length:(NSUInteger)w * (NSUInteger)h];
-    free(buf);
     if (!data) return nil;
 
     hit = @[data, @(w), @(h)];
 
     [ACTplGrayLock() lock];
-    if (gTplGrayCache.count >= 12) [gTplGrayCache removeAllObjects];
+    if (gTplGrayCache.count >= 16) [gTplGrayCache removeAllObjects];
     gTplGrayCache[key] = hit;
     [ACTplGrayLock() unlock];
 
@@ -2098,7 +2133,7 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
                 ACNotify(@"识图：截图或模板读取失败");
             }
 
-            if (sbuf) free(sbuf);
+            /* sbuf 归 ACGrayBuffer 的线程池管，这里不要 free */
             }
 
             if (hitOK) break;
@@ -2138,6 +2173,240 @@ static BOOL ACExecFind(NSDictionary *step, int depth)
     return ACExecSteps(step[@"fail"], depth + 1);
 }
 
+#pragma mark - 识字（屏幕上的文字）
+
+static NSString *ACReadModeName(NSInteger m)
+{
+    if (m == 2) return @"完全";
+    if (m == 3) return @"正则";
+    return @"包含";
+}
+
+/* 两个字串的相似度：最长公共子序列 / 目标长度，落在 0~1 */
+static double ACReadSim(NSString *word, NSString *cand)
+{
+    NSUInteger n = word.length, m = cand.length;
+    NSUInteger i, j;
+    unichar *wa, *wb;
+    NSUInteger *dp;
+    double r;
+
+    if (n == 0 || m == 0) return 0.0;
+    wa = (unichar *)malloc(sizeof(unichar) * n);
+    wb = (unichar *)malloc(sizeof(unichar) * m);
+    dp = (NSUInteger *)calloc(m + 1, sizeof(NSUInteger));
+    if (!wa || !wb || !dp) {
+        free(wa);
+        free(wb);
+        free(dp);
+        return 0.0;
+    }
+    [word getCharacters:wa range:NSMakeRange(0, n)];
+    [cand getCharacters:wb range:NSMakeRange(0, m)];
+
+    for (i = 1; i <= n; i++) {
+        NSUInteger prev = 0;
+
+        for (j = 1; j <= m; j++) {
+            NSUInteger keep = dp[j];
+
+            if (wa[i - 1] == wb[j - 1]) {
+                dp[j] = prev + 1;
+            } else if (dp[j - 1] > dp[j]) {
+                dp[j] = dp[j - 1];
+            }
+            prev = keep;
+        }
+    }
+    r = (double)dp[m] / (double)n;
+    free(wa);
+    free(wb);
+    free(dp);
+    return (r > 1.0) ? 1.0 : r;
+}
+
+/* 一条候选文字算不算命中，命中时把相似度写回 score */
+static BOOL ACReadJudge(NSString *word, NSString *cand, NSInteger mode,
+                        double th, double *score)
+{
+    double sv = 0.0;
+    NSString *c = cand ? cand : @"";
+
+    if (mode == 2) {
+        sv = [c isEqualToString:word] ? 1.0 : ACReadSim(word, c);
+    } else if (mode == 3) {
+        NSError *err = nil;
+        NSRegularExpression *re = [NSRegularExpression
+            regularExpressionWithPattern:word options:NSRegularExpressionCaseInsensitive
+                                   error:&err];
+
+        if (re) {
+            NSRange rg = [re rangeOfFirstMatchInString:c options:0
+                                                 range:NSMakeRange(0, c.length)];
+
+            sv = (rg.location == NSNotFound) ? 0.0 : 1.0;
+        }
+    } else {
+        if ([c rangeOfString:word options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            sv = 1.0;
+        } else {
+            sv = ACReadSim(word, c);
+        }
+    }
+    if (score) *score = sv;
+    return (sv >= th);
+}
+
+/* 在截图里找文字，回来的每个元素是屏幕坐标里的一个框 */
+static NSArray *ACReadFindInImage(UIImage *img, CGPoint off, NSString *word,
+                                  NSInteger mode, double th)
+{
+    NSMutableArray *out = [NSMutableArray array];
+
+    if (!img || word.length == 0) return out;
+
+    if (@available(iOS 13.0, *)) {
+        CGImageRef cg = img.CGImage;
+        VNImageRequestHandler *handler;
+        VNRecognizeTextRequest *req;
+        NSError *err = nil;
+        CGFloat iw, ih;
+
+        if (!cg) return out;
+
+        req = [[VNRecognizeTextRequest alloc] init];
+        req.recognitionLevel = VNRequestTextRecognitionLevelFast;
+        req.usesLanguageCorrection = NO;
+        req.recognitionLanguages = @[@"zh-Hans", @"en-US"];
+
+        handler = [[VNImageRequestHandler alloc] initWithCGImage:cg options:@{}];
+        if (![handler performRequests:@[req] error:&err]) return out;
+
+        iw = img.size.width;
+        ih = img.size.height;
+
+        for (VNRecognizedTextObservation *ob in req.results) {
+            VNRecognizedText *top = [[ob topCandidates:1] firstObject];
+            NSString *cand = top ? top.string : @"";
+            double sv = 0.0;
+            CGRect bb;
+            CGFloat x, y, w, h;
+
+            if (!ACReadJudge(word, cand, mode, th, &sv)) continue;
+
+            bb = ob.boundingBox;
+            x = off.x + bb.origin.x * iw;
+            y = off.y + (1.0 - bb.origin.y - bb.size.height) * ih;
+            w = bb.size.width * iw;
+            h = bb.size.height * ih;
+            if (w < 2.0 || h < 2.0) continue;
+
+            [out addObject:@{ @"x": @(x), @"y": @(y), @"w": @(w), @"h": @(h),
+                              @"s": @(sv), @"t": (cand.length ? cand : @"") }];
+        }
+    }
+    return out;
+}
+
+static BOOL ACExecRead(NSDictionary *step, int depth)
+{
+    NSString *word = step[@"word"];
+    NSInteger mode = step[@"mode"] ? [step[@"mode"] integerValue] : 1;
+    double th = step[@"thresh"] ? [step[@"thresh"] doubleValue] : 0.85;
+    BOOL clickAfter = step[@"click"] ? [step[@"click"] boolValue] : YES;
+    NSInteger pick = step[@"pick"] ? [step[@"pick"] integerValue] : 1;
+    double retrySec = step[@"retry"] ? [step[@"retry"] doubleValue] : 0.0;
+    NSInteger retryCnt = step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0;
+    BOOL failOn = step[@"failOn"] ? [step[@"failOn"] boolValue] : YES;
+    NSInteger attempt = 0;
+    BOOL hitOK = NO;
+
+    if (th < 0.1) th = 0.1;
+    if (th > 1.0) th = 1.0;
+    if (retrySec < 0) retrySec = 0;
+    if (retrySec > 60) retrySec = 60;
+    if (retryCnt < 0) retryCnt = 0;
+    if (retryCnt > 99) retryCnt = 99;
+
+    if (![word isKindOfClass:[NSString class]] || word.length == 0) {
+        ACNotify(@"识字：还没填目标文字，走失败分支");
+    } else {
+        for (;;) {
+            @autoreleasepool {
+                UIImage *shot = nil;
+                CGPoint off = CGPointZero;
+                NSArray *hits = nil;
+                CFAbsoluteTime tSnap = 0.0;
+
+                attempt++;
+                hitOK = NO;
+                tSnap = CFAbsoluteTimeGetCurrent();
+
+                {
+                    BOOL hasRegion = NO;
+                    CGRect reg = ACStepRegion(step, &hasRegion);
+
+                    if (hasRegion) {
+                        shot = ACSnapshotRegionSync(reg);
+                        off = CGPointMake(floor(reg.origin.x), floor(reg.origin.y));
+                    } else {
+                        shot = ACSnapshotSync();
+                    }
+                }
+
+                hits = ACReadFindInImage(shot, off, word, mode, th);
+
+                if (hits.count > 0) {
+                    hitOK = YES;
+                    if (clickAfter) {
+                        if (ACFrameStale(tSnap)) {
+                            hitOK = NO;
+                            ACNotify(@"识字：识别期间屏幕被操作，本次不点，重新识别");
+                        } else {
+                            NSInteger n = (pick == 0) ? (NSInteger)hits.count : 1;
+                            NSInteger k;
+
+                            for (k = 0; k < n; k++) {
+                                NSDictionary *h = hits[(NSUInteger)k];
+                                CGPoint cp = CGPointMake(
+                                    [h[@"x"] doubleValue] + [h[@"w"] doubleValue] / 2.0,
+                                    [h[@"y"] doubleValue] + [h[@"h"] doubleValue] / 2.0);
+
+                                ACDoClickNow(cp);
+                                ACNotify([NSString stringWithFormat:@"识字命中「%@」→ 点击 (%.0f,%.0f)",
+                                          h[@"t"], cp.x, cp.y]);
+                                if (k + 1 < n) ACWait(140);
+                            }
+                        }
+                    } else {
+                        NSDictionary *h0 = hits[0];
+
+                        ACNotify([NSString stringWithFormat:@"识字命中「%@」×%lu",
+                                  h0[@"t"], (unsigned long)hits.count]);
+                    }
+                } else if (attempt == 1) {
+                    ACNotify([NSString stringWithFormat:@"识字：没找到「%@」（%@·相似度≥%.0f%%）",
+                              word, ACReadModeName(mode), th * 100.0]);
+                }
+
+                if (hitOK || !failOn || attempt > retryCnt) break;
+
+                ACNotify([NSString stringWithFormat:@"识字未命中 → %@后重试（第 %ld 次）",
+                          ACDurText(retrySec), (long)attempt]);
+                if (!ACWait((int)(retrySec * 1000.0))) return NO;
+            }
+        }
+    }
+
+    if (depth >= kMaxDepth) return gRunning;
+    if (hitOK) return ACExecSteps(step[@"ok"], depth + 1);
+    if (!failOn) {
+        ACNotify(@"识字失败：失败分支已关，跳过");
+        return gRunning;
+    }
+    return ACExecSteps(step[@"fail"], depth + 1);
+}
+
 static BOOL ACExecSteps(NSArray *steps, int depth)
 {
     NSInteger i;
@@ -2165,6 +2434,8 @@ static BOOL ACExecSteps(NSArray *steps, int depth)
                           [step[@"x2"] doubleValue], [step[@"y2"] doubleValue]]);
             } else if ([type isEqualToString:@"find"]) {
                 if (!ACExecFind(step, depth)) return NO;
+            } else if ([type isEqualToString:@"read"]) {
+                if (!ACExecRead(step, depth)) return NO;
             } else if ([type isEqualToString:@"wait"]) {
                 double ms = ACWaitMS(step);
 
@@ -2577,7 +2848,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
 - (void)onPickBandLong:(UILongPressGestureRecognizer *)g;
-- (void)onPickCardLong:(UILongPressGestureRecognizer *)g;
+- (void)onPickCardPan:(UIPanGestureRecognizer *)g;
 - (void)onPickPinch:(UIPinchGestureRecognizer *)g;
 - (void)onMaskDoubleTap:(UITapGestureRecognizer *)g;
 - (void)onPickTwoPan:(UIPanGestureRecognizer *)g;
@@ -2758,7 +3029,23 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (void)onMusicClose;
 - (UIView *)subSheetCard:(NSString *)title height:(CGFloat)height;
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
+- (UIView *)acOldCard:(NSString *)title height:(CGFloat)h;
 - (UIView *)acNewCard:(NSString *)title;
+- (void)acPencilFor:(UIView *)card;
+- (void)addRead;
+- (void)buildReadCard:(NSMutableDictionary *)step;
+- (void)readSyncCard:(UIView *)card;
+- (void)readPreview:(UIView *)card;
+- (void)dropReadCard;
+- (UIView *)readCardHost:(UIView *)v;
+- (void)onReadSeg:(UIButton *)b;
+- (void)onReadRow:(UITapGestureRecognizer *)g;
+- (void)onReadThresh:(UISlider *)sl;
+- (void)onReadThreshCommit:(UISlider *)sl;
+- (void)onReadPreviewTap:(UITapGestureRecognizer *)g;
+- (void)onReadReframe:(UIButton *)b;
+- (void)onReadCancel:(UIButton *)b;
+- (void)onReadDone:(UIButton *)b;
 - (UIView *)sheetCard:(NSString *)title width:(CGFloat)width height:(CGFloat)height
               stacked:(BOOL)stacked barH:(CGFloat)barH;
 - (void)onBallTap;
@@ -3001,6 +3288,7 @@ static NSString *ACCardExpText(void)
     BOOL           _findResizeMode;
     CGFloat        _findStartScale;
     NSMutableDictionary *_editingStep;
+    NSMutableDictionary *_readStep;
     id              _swipeDone;
     CGPoint         _swA;
     CGPoint         _swB;
@@ -4695,30 +4983,20 @@ static BOOL ACSetSystemVolume(CGFloat v)
     UILabel *title, *sub;
     int i;
 
-    w = 550;
-    h = 500;
+    /* 每次开 App 都按 460×360 / 90% 起面板；位置仍沿用上次的 */
+    w = 460.0;
+    h = 360.0;
 
     {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
 
-        /* 一次性把面板默认尺寸换成 550×500 / 80%，之后用户自己拉的还会被记住 */
-        if ([ud integerForKey:@"AC_geo_ver"] < 2) {
-            [ud setInteger:2 forKey:@"AC_geo_ver"];
-            [ud setDouble:550.0 forKey:@"AC_panel_w"];
-            [ud setDouble:500.0 forKey:@"AC_panel_h"];
-            [ud setDouble:0.80 forKey:@"AC_panel_scale"];
-            [ud setObject:@"" forKey:@"AC_panel_center"];
+        if ([ud integerForKey:@"AC_geo_ver"] < 3) {
+            [ud setInteger:3 forKey:@"AC_geo_ver"];
+            [ud setDouble:460.0 forKey:@"AC_panel_w"];
+            [ud setDouble:360.0 forKey:@"AC_panel_h"];
+            [ud setDouble:0.90 forKey:@"AC_panel_scale"];
             [ud synchronize];
         }
-    }
-
-    {
-        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-        double sw = [ud doubleForKey:@"AC_panel_w"];
-        double sh = [ud doubleForKey:@"AC_panel_h"];
-
-        if (sw >= 300 && sw <= 1000) w = sw;
-        if (sh >= 280 && sh <= 1800) h = sh;
     }
 
     _panel = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2,
@@ -5257,7 +5535,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     NSString *c = [ud stringForKey:@"AC_panel_center"];
     CGPoint center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
 
-    _panelScale = (saved >= 0.25 && saved <= 1.0) ? (CGFloat)saved : 0.80;
+    (void)saved;
+    _panelScale = 0.90;   /* 每次启动固定 90%，会话里可在 80%~90% 微调 */
     if (_panelScale > [self maxScaleForBounds]) _panelScale = [self maxScaleForBounds];
     _panel.transform = CGAffineTransformMakeScale(_panelScale, _panelScale);
 
@@ -5306,9 +5585,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _pinchHomeCenter = _panel.center;
     } else if (g.state == UIGestureRecognizerStateChanged) {
         CGFloat sc = _pinchStartScale * g.scale;
-        CGFloat lim = [self maxScaleForBounds];
+        CGFloat hi = MIN(0.90, [self maxScaleForBounds]);
+        CGFloat lo = MIN(0.80, hi);
 
-        sc = MAX(0.25, MIN(lim, sc));
+        sc = MAX(lo, MIN(hi, sc));
         _panelScale = sc;
         _panel.transform = CGAffineTransformMakeScale(sc, sc);
         /* 缩放只改大小，中心始终锁在按下时的位置 */
@@ -5521,6 +5801,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if ([type isEqualToString:@"text"]) return [UIColor colorWithRed:0.42 green:0.72 blue:1.00 alpha:1.0];
     if ([type isEqualToString:@"swipe"]) return [UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:1.0];
     if ([type isEqualToString:@"wait"]) return [UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:1.0];
+    if ([type isEqualToString:@"read"]) return [UIColor colorWithRed:0.16 green:0.78 blue:0.66 alpha:1.0];
     return [UIColor colorWithRed:0.18 green:0.55 blue:0.94 alpha:1.0];
 }
 
@@ -5531,6 +5812,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if ([type isEqualToString:@"text"]) return @"提示";
     if ([type isEqualToString:@"swipe"]) return @"滑动";
     if ([type isEqualToString:@"wait"]) return @"等待";
+    if ([type isEqualToString:@"read"]) return @"识字";
     return @"点击";
 }
 
@@ -5553,6 +5835,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
         if ([note isKindOfClass:[NSString class]] && note.length > 0) return note;
         return @"滑动动作";
     }
+    if ([type isEqualToString:@"read"]) {
+        NSString *note = step[@"note"];
+        NSString *wd = step[@"word"];
+
+        if ([note isKindOfClass:[NSString class]] && note.length > 0) return note;
+        if ([wd isKindOfClass:[NSString class]] && wd.length > 0)
+            return [NSString stringWithFormat:@"识字：%@", wd];
+        return @"识字动作";
+    }
     if ([type isEqualToString:@"text"]) return @"提示";
     if ([type isEqualToString:@"wait"]) return @"等待";
     return @"点击动作";
@@ -5562,6 +5853,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     NSString *type = step[@"type"];
 
+    if ([type isEqualToString:@"read"]) {
+        NSString *w2 = step[@"word"];
+        double tv = step[@"thresh"] ? [step[@"thresh"] doubleValue] : 0.85;
+
+        if (![w2 isKindOfClass:[NSString class]] || w2.length == 0) w2 = @"未填文字";
+        return [NSString stringWithFormat:@"「%@」· %@ · 相似度 %.0f%% · %@ · %@",
+                w2, ACReadModeName([step[@"mode"] integerValue]), tv * 100.0,
+                ([step[@"pick"] integerValue] == 0) ? @"每处都点" : @"点第一处",
+                [step[@"regional"] boolValue] ? @"区域" : @"全局"];
+    }
     if ([type isEqualToString:@"find"]) {
         NSString *img = step[@"image"];
         BOOL has = ([img isKindOfClass:[NSString class]] && img.length > 0);
@@ -6304,6 +6605,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if ([type isEqualToString:@"find"]) {
         [self editFind:step];
+    } else if ([type isEqualToString:@"read"]) {
+        [self buildReadCard:step];
     } else if ([type isEqualToString:@"tap"]) {
         [self editTap:step];
     } else if ([type isEqualToString:@"swipe"]) {
@@ -6392,6 +6695,23 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [self editText:step];
 }
 
+- (void)addRead
+{
+    NSMutableDictionary *step;
+
+    [self stopIfRunning];
+
+    step = ACNewStep(@"read");
+    [[self addTarget] addObject:step];
+
+    gEditTarget = nil;
+    gEditTargetName = nil;
+    ACSaveScript();
+    [self refreshList];
+    [self setHUD:@"已添加识字，点「文字」填要认的字"];
+    [self buildReadCard:step];
+}
+
 - (void)addWait
 {
     NSMutableDictionary *step;
@@ -6419,7 +6739,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _editingStep = step;
 
-    card = [self openEditor:@"等待动作" height:206];
+    card = [self acOldCard:@"等待动作" height:206.0];
     w = card.frame.size.width;
     iw = w - 36;
 
@@ -6784,6 +7104,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if ([t isEqualToString:@"find"]) {
         [self editFind:step];
+    } else if ([t isEqualToString:@"read"]) {
+        [self buildReadCard:step];
     } else if ([t isEqualToString:@"swipe"]) {
         [self editSwipe:step];
     } else if ([t isEqualToString:@"text"]) {
@@ -6959,6 +7281,43 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 #pragma mark 编辑动作
 
+/* 老窗口模板：居中标题，没有右上两键、没有标题横线
+ * 以后新建窗口默认走这张；要调整键/关闭键/横线/标题图标时再单独说 */
+- (UIView *)acOldCard:(NSString *)title height:(CGFloat)h
+{
+    UIView *root = self.window.rootViewController.view;
+    CGRect sb = ACScreenBounds();
+    UIView *dim, *card;
+    UILabel *t;
+    CGFloat w;
+
+    if (!root) return nil;
+    if (h <= 0.0) h = 206.0;
+    [self closeEditors];
+
+    dim = [[UIView alloc] initWithFrame:sb];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    dim.tag = 7777;
+    [root addSubview:dim];
+
+    w = MIN(sb.size.width - 24.0, 320.0);
+    card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    card.center = [self sheetCenterForSize:card.frame.size];
+    ACGlassify(card, 16);
+    card.tag = 8888;
+    [root addSubview:card];
+    [self shadeLowerWindows];
+
+    t = [self label:(title.length ? title : @"窗口") size:15.5
+              color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(14.0, 18.0, w - 28.0, 22.0);
+    t.tag = 7841;
+    [card addSubview:t];
+
+    return card;
+}
+
 - (UIView *)openEditor:(NSString *)title height:(CGFloat)h
 {
     UIView *root = self.window.rootViewController.view;
@@ -7076,6 +7435,572 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.58] forState:UIControlStateNormal];
     }
     return b;
+}
+
+#pragma mark 识字动作
+
+- (UIView *)readCardHost:(UIView *)v
+{
+    while (v) {
+        if (v.tag == 9902 || v.tag == 9904) return v;
+        v = v.superview;
+    }
+    return nil;
+}
+
+- (void)dropReadCard
+{
+    NSMutableArray *keep = [NSMutableArray array];
+
+    if (![_sheetStack isKindOfClass:[NSMutableArray class]]) return;
+
+    for (NSArray *pair in _sheetStack) {
+        UIView *card = ([pair isKindOfClass:[NSArray class]] && pair.count > 1) ? pair[1] : nil;
+
+        if ([card isKindOfClass:[UIView class]] && [card viewWithTag:9210]) {
+            [[pair objectAtIndex:0] removeFromSuperview];
+            [card removeFromSuperview];
+        } else {
+            [keep addObject:pair];
+        }
+    }
+    _sheetStack = keep;
+}
+
+- (void)buildReadCard:(NSMutableDictionary *)step
+{
+    UIView *card, *pv, *cp;
+    UILabel *l;
+    UIButton *b;
+    UISlider *sl;
+    CGFloat w;
+    NSString *word;
+    BOOL regional;
+    NSInteger i;
+
+    if (!step) return;
+
+    word = step[@"word"];
+    if (![word isKindOfClass:[NSString class]]) word = @"";
+    regional = [step[@"regional"] boolValue];
+
+    _editingStep = step;
+    _readStep = step;
+
+    [self dropReadCard];
+
+    card = [self acNewCard:@"识字"];
+    if (!card) return;
+    w = card.frame.size.width;
+
+    /* 顶行：全屏 / 区域 / 重新框选 */
+    for (i = 0; i < 2; i++) {
+        BOOL on = (i == 1) ? regional : !regional;
+        UIButton *sg = [UIButton buttonWithType:UIButtonTypeCustom];
+
+        sg.frame = CGRectMake(14.0 + i * 68.0, 38.0, 62.0, 20.0);
+        sg.tag = 9200 + i;
+        sg.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightSemibold];
+        sg.layer.cornerRadius = 10.0;
+        sg.backgroundColor = on ? ACBlue() : [UIColor colorWithWhite:1.0 alpha:0.10];
+        [sg setTitle:(i == 1 ? @"区域" : @"全屏") forState:UIControlStateNormal];
+        [sg setTitleColor:(on ? [UIColor whiteColor] : [UIColor colorWithWhite:1.0 alpha:0.62])
+                 forState:UIControlStateNormal];
+        [sg addTarget:self action:@selector(onReadSeg:)
+     forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:sg];
+    }
+
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(150.0, 38.0, 66.0, 20.0);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    b.layer.cornerRadius = 10.0;
+    b.titleLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightSemibold];
+    [b setTitle:@"重新框选" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.82] forState:UIControlStateNormal];
+    [b addTarget:self action:@selector(onReadReframe:)
+ forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:b];
+
+    /* 左边：当前屏幕预览 */
+    pv = [[UIView alloc] initWithFrame:CGRectMake(14.0, 62.0, 141.0, 92.0)];
+    pv.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.26];
+    pv.layer.cornerRadius = 8.0;
+    pv.layer.masksToBounds = YES;
+    pv.tag = 9210;
+    [pv addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                   action:@selector(onReadPreviewTap:)]];
+    [card addSubview:pv];
+
+    {
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:pv.bounds];
+
+        iv.tag = 9211;
+        iv.contentMode = UIViewContentModeScaleAspectFill;
+        iv.clipsToBounds = YES;
+        [pv addSubview:iv];
+
+        l = [self label:@"点这里看当前屏幕" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
+        l.frame = CGRectMake(8.0, 74.0, 125.0, 12.0);
+        l.textAlignment = NSTextAlignmentCenter;
+        l.tag = 9213;
+        [pv addSubview:l];
+    }
+
+    /* 状态胶囊 */
+    cp = [[UIView alloc] initWithFrame:CGRectMake(14.0, 158.0, 141.0, 24.0)];
+    cp.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    cp.layer.cornerRadius = 12.0;
+    cp.tag = 9220;
+    [card addSubview:cp];
+
+    /* 不放圆点，整条胶囊只装一行字，水平垂直都居中 */
+    l = [self label:@"等待测试匹配" size:12 color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:YES];
+    l.frame = CGRectMake(0.0, 0.0, 141.0, 24.0);
+    l.textAlignment = NSTextAlignmentCenter;
+    l.tag = 9221;
+    [cp addSubview:l];
+
+    /* 右边三行参数 */
+    {
+        NSArray *names = @[@"文字", @"匹配", @"点击"];
+
+        for (i = 0; i < 3; i++) {
+            UIView *row = [[UIView alloc] initWithFrame:CGRectMake(165.0, 62.0 + i * 30.0,
+                                                                   w - 179.0, 26.0)];
+
+            row.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.09];
+            row.layer.cornerRadius = 8.0;
+            row.tag = 9230 + i;
+            [row addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                           action:@selector(onReadRow:)]];
+            [card addSubview:row];
+
+            l = [self label:names[(NSUInteger)i] size:9.5
+                      color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+            l.frame = CGRectMake(9.0, 5.0, 44.0, 16.0);
+            [row addSubview:l];
+
+            l = [self label:@"" size:10 color:[UIColor whiteColor] bold:YES];
+            l.frame = CGRectMake(50.0, 5.0, w - 179.0 - 58.0, 16.0);
+            l.textAlignment = NSTextAlignmentRight;
+            l.adjustsFontSizeToFitWidth = YES;
+            l.minimumScaleFactor = 0.62;
+            l.tag = 9241 + i;
+            [row addSubview:l];
+        }
+    }
+
+    /* 相似度 */
+    {
+        double th = step[@"thresh"] ? [step[@"thresh"] doubleValue] : 0.85;
+
+        if (th < 0.5) th = 0.5;
+        if (th > 1.0) th = 1.0;
+
+        l = [self label:@"相似度" size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.62] bold:NO];
+        l.frame = CGRectMake(14.0, 191.0, 60.0, 14.0);
+        [card addSubview:l];
+
+        l = [self label:@"" size:10 color:[UIColor whiteColor] bold:YES];
+        l.frame = CGRectMake(w - 60.0, 190.0, 46.0, 16.0);
+        l.textAlignment = NSTextAlignmentRight;
+        l.tag = 9250;
+        [card addSubview:l];
+
+        sl = [[UISlider alloc] initWithFrame:CGRectMake(14.0, 203.0, w - 28.0, 18.0)];
+        sl.minimumValue = 0.50;
+        sl.maximumValue = 1.0;
+        sl.value = th;
+        sl.minimumTrackTintColor = ACBlue();
+        sl.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        sl.thumbTintColor = [UIColor whiteColor];
+        sl.tag = 9251;
+        [sl addTarget:self action:@selector(onReadThresh:)
+     forControlEvents:UIControlEventValueChanged];
+        [sl addTarget:self action:@selector(onReadThreshCommit:)
+     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+        [card addSubview:sl];
+    }
+
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(14.0, 228.0, 141.0, 26.0);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+    b.layer.cornerRadius = 13.0;
+    b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    [b setTitle:@"取消" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.86] forState:UIControlStateNormal];
+    [b addTarget:self action:@selector(onReadCancel:)
+ forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:b];
+
+    b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(165.0, 228.0, w - 179.0, 26.0);
+    b.backgroundColor = ACBlue();
+    b.layer.cornerRadius = 13.0;
+    b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
+    [b setTitle:@"完成" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [b addTarget:self action:@selector(onReadDone:)
+ forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:b];
+
+    [self readSyncCard:card];
+    [self readPreview:card];
+}
+
+- (void)readSyncCard:(UIView *)card
+{
+    NSMutableDictionary *step = _readStep;
+    UILabel *l;
+    UISlider *sl;
+    NSString *word;
+    NSInteger mode, pick, i;
+    BOOL regional;
+    double th;
+
+    if (!card || !step) return;
+
+    word = step[@"word"];
+    if (![word isKindOfClass:[NSString class]]) word = @"";
+    mode = step[@"mode"] ? [step[@"mode"] integerValue] : 1;
+    pick = step[@"pick"] ? [step[@"pick"] integerValue] : 1;
+    regional = [step[@"regional"] boolValue];
+    th = step[@"thresh"] ? [step[@"thresh"] doubleValue] : 0.85;
+
+    for (i = 0; i < 2; i++) {
+        UIButton *sg = (UIButton *)[card viewWithTag:9200 + i];
+        BOOL on = (i == 1) ? regional : !regional;
+
+        if (![sg isKindOfClass:[UIButton class]]) continue;
+        sg.backgroundColor = on ? ACBlue() : [UIColor colorWithWhite:1.0 alpha:0.10];
+        [sg setTitleColor:(on ? [UIColor whiteColor] : [UIColor colorWithWhite:1.0 alpha:0.62])
+                 forState:UIControlStateNormal];
+    }
+
+    l = (UILabel *)[card viewWithTag:9241];
+    if ([l isKindOfClass:[UILabel class]]) l.text = word.length ? word : @"未填";
+    l = (UILabel *)[card viewWithTag:9242];
+    if ([l isKindOfClass:[UILabel class]]) l.text = ACReadModeName(mode);
+    l = (UILabel *)[card viewWithTag:9243];
+    if ([l isKindOfClass:[UILabel class]]) l.text = (pick == 0) ? @"每一处" : @"第一处";
+
+    l = (UILabel *)[card viewWithTag:9250];
+    if ([l isKindOfClass:[UILabel class]])
+        l.text = [NSString stringWithFormat:@"%.0f%%", th * 100.0];
+
+    sl = (UISlider *)[card viewWithTag:9251];
+    if ([sl isKindOfClass:[UISlider class]]) sl.value = th;
+}
+
+- (void)readPreview:(UIView *)card
+{
+    NSMutableDictionary *step = _readStep;
+    NSString *word;
+    NSInteger mode;
+    double th;
+    BOOL regional;
+    CGRect reg;
+    __weak typeof(self) ws = self;
+
+    if (!card || !step) return;
+
+    word = step[@"word"];
+    if (![word isKindOfClass:[NSString class]]) word = @"";
+    mode = step[@"mode"] ? [step[@"mode"] integerValue] : 1;
+    th = step[@"thresh"] ? [step[@"thresh"] doubleValue] : 0.85;
+    regional = [step[@"regional"] boolValue];
+    reg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                     [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+
+    {
+        UIView *pv = [card viewWithTag:9210];
+
+        if (pv) {
+            for (UIView *v in [pv.subviews copy]) {
+                if (v.tag >= 9270 && v.tag < 9300) [v removeFromSuperview];
+            }
+        }
+    }
+
+    /* 每次重认都先回到等待态，别把上一轮的绿/红留在这儿误导 */
+    {
+        UIView *cp0 = [card viewWithTag:9220];
+        UIView *dot0 = [card viewWithTag:9222];
+        UILabel *st0 = (UILabel *)[card viewWithTag:9221];
+
+        if ([cp0 isKindOfClass:[UIView class]])
+            cp0.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        if ([dot0 isKindOfClass:[UIView class]])
+            dot0.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
+        if ([st0 isKindOfClass:[UILabel class]]) {
+            st0.text = @"等待测试匹配";
+            st0.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        }
+    }
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        UIImage *shot = nil;
+        CGPoint off = CGPointZero;
+        NSArray *hits = nil;
+
+        if (regional && reg.size.width >= 3.0 && reg.size.height >= 3.0) {
+            shot = ACSnapshotRegionSync(reg);
+            off = CGPointMake(floor(reg.origin.x), floor(reg.origin.y));
+        } else {
+            shot = ACSnapshotSync();
+        }
+        if (shot && word.length > 0) hits = ACReadFindInImage(shot, off, word, mode, th);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(ws) ss = ws;
+            UIView *c = nil;
+            UIView *pv = nil;
+            UIImageView *iv = nil;
+            UIView *cp = nil;
+            UIView *dot = nil;
+            UILabel *st = nil;
+
+            if (!ss) return;
+            for (NSArray *pair in ss->_sheetStack) {
+                UIView *cd = ([pair isKindOfClass:[NSArray class]] && pair.count > 1)
+                    ? pair[1] : nil;
+
+                if ([cd isKindOfClass:[UIView class]] && [cd viewWithTag:9210]) {
+                    c = cd;
+                    break;
+                }
+            }
+            if (!c) return;
+
+            pv = [c viewWithTag:9210];
+            iv = (UIImageView *)[c viewWithTag:9211];
+            cp = [c viewWithTag:9220];
+            dot = [c viewWithTag:9222];
+            st = (UILabel *)[c viewWithTag:9221];
+
+            if (shot && [iv isKindOfClass:[UIImageView class]]) iv.image = shot;
+
+            if (hits.count > 0 && pv && shot) {
+                CGFloat pw = pv.frame.size.width, ph = pv.frame.size.height;
+                CGFloat sx = MAX(pw / shot.size.width, ph / shot.size.height);
+                CGFloat ox = (pw - shot.size.width * sx) / 2.0;
+                CGFloat oy = (ph - shot.size.height * sx) / 2.0;
+                NSInteger k, lim = (NSInteger)MIN((NSUInteger)6, hits.count);
+
+                for (k = 0; k < lim; k++) {
+                    NSDictionary *h = hits[(NSUInteger)k];
+                    UIView *bx = [[UIView alloc] initWithFrame:
+                                  CGRectMake((([h[@"x"] doubleValue] - off.x) * sx) + ox,
+                                             (([h[@"y"] doubleValue] - off.y) * sx) + oy,
+                                             [h[@"w"] doubleValue] * sx,
+                                             [h[@"h"] doubleValue] * sx)];
+
+                    bx.tag = 9270 + k;
+                    bx.backgroundColor = [UIColor clearColor];
+                    bx.layer.borderColor = [UIColor colorWithRed:0.34 green:0.74 blue:1.0
+                                                          alpha:0.95].CGColor;
+                    bx.layer.borderWidth = 1.6;
+                    bx.userInteractionEnabled = NO;
+                    [pv addSubview:bx];
+                }
+            }
+
+            if (word.length == 0) {
+                if ([st isKindOfClass:[UILabel class]]) {
+                    st.text = @"等待测试匹配";
+                    st.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+                }
+                if ([dot isKindOfClass:[UIView class]])
+                    dot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
+                if ([cp isKindOfClass:[UIView class]])
+                    cp.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+            } else if (hits.count > 0) {
+                if ([st isKindOfClass:[UILabel class]]) {
+                    st.text = [NSString stringWithFormat:@"已找到 %lu 处",
+                               (unsigned long)hits.count];
+                    st.textColor = [UIColor colorWithRed:0.30 green:0.85 blue:0.52 alpha:1.0];
+                }
+                if ([dot isKindOfClass:[UIView class]])
+                    dot.backgroundColor = [UIColor colorWithRed:0.28 green:0.84 blue:0.57 alpha:1.0];
+                if ([cp isKindOfClass:[UIView class]])
+                    cp.backgroundColor = [UIColor colorWithRed:0.10 green:0.42 blue:0.30 alpha:0.46];
+            } else {
+                if ([st isKindOfClass:[UILabel class]]) {
+                    st.text = @"匹配失败";
+                    st.textColor = [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0];
+                }
+                if ([dot isKindOfClass:[UIView class]])
+                    dot.backgroundColor = [UIColor colorWithRed:0.95 green:0.40 blue:0.36 alpha:1.0];
+                if ([cp isKindOfClass:[UIView class]])
+                    cp.backgroundColor = [UIColor colorWithRed:0.42 green:0.15 blue:0.15 alpha:0.44];
+            }
+        });
+    });
+}
+
+- (void)onReadSeg:(UIButton *)b
+{
+    NSMutableDictionary *step = _readStep;
+    UIView *card;
+
+    if (!step) return;
+    card = [self readCardHost:b];
+    if (!card) return;
+
+    if (b.tag == 9201) {
+        step[@"regional"] = @YES;
+        if ([step[@"rw"] doubleValue] < 3.0 || [step[@"rh"] doubleValue] < 3.0) {
+            [self setHUD:@"还没框范围，点「重新框选」圈一块"];
+        }
+    } else {
+        step[@"regional"] = @NO;
+    }
+    ACSaveScript();
+    [self readSyncCard:card];
+    [self readPreview:card];
+    [self refreshList];
+}
+
+- (void)onReadRow:(UITapGestureRecognizer *)g
+{
+    NSMutableDictionary *step = _readStep;
+    NSInteger k = g.view.tag - 9230;
+    UIView *card;
+    __weak typeof(self) ws = self;
+
+    if (!step) return;
+    card = [self readCardHost:g.view];
+    if (!card) return;
+
+    if (k == 0) {
+        NSString *cur = step[@"word"];
+
+        if (![cur isKindOfClass:[NSString class]]) cur = @"";
+        [self askString:@"识字"
+                   hint:@"要认哪几个字？屏幕上出现就命中（一段话里包含也算）"
+                  value:cur
+                  apply:^(NSString *t) {
+            __strong typeof(ws) ss = ws;
+
+            if (!ss) return;
+            step[@"word"] = ([t isKindOfClass:[NSString class]] ? t : @"");
+            ACSaveScript();
+            [ss buildReadCard:step];
+            [ss refreshList];
+        }];
+    } else if (k == 1) {
+        NSInteger m = step[@"mode"] ? [step[@"mode"] integerValue] : 1;
+
+        m = (m >= 3) ? 1 : (m + 1);
+        step[@"mode"] = @(m);
+        ACSaveScript();
+        [self readSyncCard:card];
+        [self readPreview:card];
+        [self refreshList];
+    } else {
+        NSInteger pick = step[@"pick"] ? [step[@"pick"] integerValue] : 1;
+
+        step[@"pick"] = @((pick == 0) ? 1 : 0);
+        ACSaveScript();
+        [self readSyncCard:card];
+        [self refreshList];
+    }
+}
+
+- (void)onReadThresh:(UISlider *)sl
+{
+    NSMutableDictionary *step = _readStep;
+    UIView *card;
+
+    if (!step) return;
+    card = [self readCardHost:sl];
+    step[@"thresh"] = @(round(sl.value * 100.0) / 100.0);
+    if (card) [self readSyncCard:card];
+}
+
+- (void)onReadThreshCommit:(UISlider *)sl
+{
+    UIView *card = [self readCardHost:sl];
+
+    ACSaveScript();
+    [self readPreview:card];
+    [self refreshList];
+}
+
+- (void)onReadPreviewTap:(UITapGestureRecognizer *)g
+{
+    UIView *card = [self readCardHost:g.view];
+
+    if (card) [self readPreview:card];
+}
+
+- (void)onReadReframe:(UIButton *)b
+{
+    NSMutableDictionary *step = _readStep;
+    __weak typeof(self) ws = self;
+
+    if (!step) return;
+    if (_pickCard || _pickingRect || _pickOpening) {
+        [self setHUD:@"先确认或取消当前框选"];
+        return;
+    }
+
+    _pickRegionOnly = YES;
+    _regionOnlyPick = YES;
+    gPickHasLimit = NO;
+    gPickHasInit = (([step[@"rw"] doubleValue] >= 3.0) && ([step[@"rh"] doubleValue] >= 3.0));
+    gPickInitRect = gPickHasInit
+        ? CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                     [step[@"rw"] doubleValue], [step[@"rh"] doubleValue])
+        : CGRectZero;
+
+    [self pickRectThen:^(CGRect rect) {
+        __strong typeof(ws) ss = ws;
+
+        if (!ss || !step) return;
+        [ss restoreOverlayAfterPick];
+
+        if (rect.size.width < 3.0 || rect.size.height < 3.0) {
+            [ss setHUD:@"框选太小，已取消"];
+            [ss buildReadCard:step];
+            return;
+        }
+        step[@"regional"] = @YES;
+        step[@"rx"] = @(rect.origin.x);
+        step[@"ry"] = @(rect.origin.y);
+        step[@"rw"] = @(rect.size.width);
+        step[@"rh"] = @(rect.size.height);
+        ACSaveScript();
+        [ss buildReadCard:step];
+        [ss refreshList];
+    }];
+}
+
+- (void)onReadCancel:(UIButton *)b
+{
+    [self closeSheets];
+    [self refreshList];
+}
+
+- (void)onReadDone:(UIButton *)b
+{
+    NSMutableDictionary *step = _readStep;
+    NSString *w;
+
+    if (!step) {
+        [self closeSheets];
+        return;
+    }
+    w = step[@"word"];
+    if (![w isKindOfClass:[NSString class]] || w.length == 0) {
+        [self setHUD:@"先点「文字」填要认的字"];
+        return;
+    }
+    ACSaveScript();
+    [self closeSheets];
+    [self refreshList];
+    [self setHUD:@"识字已保存"];
 }
 
 - (void)editFind:(NSMutableDictionary *)step
@@ -7321,20 +8246,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:ln];
     }
 
-    /* 标题右边的小铅笔：点标题能改名 */
-    {
-        CGFloat tw = [tt sizeWithAttributes:@{NSFontAttributeName: ((UILabel *)l).font}].width;
-
-        /* 不管名字几个字，铅笔永远紧贴最后一个字，只留 3pt 不碰字 */
-        if (tw > 80.0) tw = 80.0;
-        {
-            UIView *pm = ACPencilMark(15.0, [UIColor colorWithWhite:1.0 alpha:0.42]);
-
-            pm.frame = CGRectMake(16.0 + tw + 3.0, 11.0,
-                                  pm.frame.size.width, pm.frame.size.height);
-            [card addSubview:pm];
-        }
-    }
+    /* 标题不挂铅笔图标了（点标题照样能改名），头部保持干净 */
+    (void)tt;
 
         tb = [UIButton buttonWithType:UIButtonTypeCustom];
         tb.frame = CGRectMake(12, 3, 88, 26);
@@ -7489,14 +8402,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [b addTarget:self action:@selector(onFindPick:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:b];
 
-    /* 匹配状态胶囊（点一下测一次） */
+    /* 匹配状态胶囊：纯显示，不接点击 */
     pill = [UIButton buttonWithType:UIButtonTypeCustom];
     pill.frame = CGRectMake(x1, 152.0, cw, 26.0);
     pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
     pill.layer.cornerRadius = 13.0;
     pill.layer.borderWidth = 1.0;
     pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
-    [pill addTarget:self action:@selector(onFindTest:) forControlEvents:UIControlEventTouchUpInside];
+    pill.userInteractionEnabled = NO;
     [card addSubview:pill];
 
     /* 不再画圆点，整条胶囊只放一行字，水平垂直都居中 */
@@ -8294,12 +9207,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _pickCard = card;
 
     {
-        /* 长按面板空白处再拖，面板才跟着走，平时手指划过不会把面板带走 */
-        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
-            initWithTarget:self action:@selector(onPickCardLong:)];
+        /* 按住就能拖，不用先长按；按在按钮/滑块上不会把面板带走 */
+        UIPanGestureRecognizer *lp = [[UIPanGestureRecognizer alloc]
+            initWithTarget:self action:@selector(onPickCardPan:)];
 
-        lp.minimumPressDuration = 0.28;
-        lp.allowableMovement = 2000.0;
+        lp.minimumNumberOfTouches = 1;
+        lp.maximumNumberOfTouches = 1;
         lp.cancelsTouchesInView = NO;
         lp.delegate = self;
         [card addGestureRecognizer:lp];
@@ -8361,7 +9274,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     /* 右上空白区：说明文字 */
     {
         NSArray *ht = @[@"按住拖动", @"单击走格", @"框内双指", @"空白双指",
-                        @"长按移面板", @"重载截图", @"确认采用"];
+                        @"拖动移面板", @"重载截图", @"确认采用"];
 
         for (i = 0; i < 7; i++) {
             l = [self label:ht[i] size:8.5
@@ -9264,7 +10177,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 }
 
-- (void)onPickCardLong:(UILongPressGestureRecognizer *)g
+- (void)onPickCardPan:(UIPanGestureRecognizer *)g
 {
     UIView *card = g.view;
     CGRect sb = ACScreenBounds();
@@ -9669,7 +10582,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     UIView *root = self.window.rootViewController.view;
     UIView *card = [root viewWithTag:8888];
-    UIView *grip, *tip, *veil, *no, *ok, *rb;
+    UIView *grip, *veil, *rb;
+    UILabel *tip;
+    UIButton *no, *ok;
     UIPanGestureRecognizer *pan;
     UIColor *yl = [UIColor colorWithRed:1.00 green:0.80 blue:0.22 alpha:1.0];
 
@@ -10484,7 +11399,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             msg = @"截图或模板读取失败，再试一次";
         }
 
-        if (sbuf) free(sbuf);
+        /* sbuf 归 ACGrayBuffer 的线程池管，这里不要 free */
 
         gFindTestMsg = msg;
         gFindTestOK = (n > 0);
@@ -11236,6 +12151,8 @@ static BOOL ACLoadConfigFile(NSString *path)
 - (void)acDressCard:(UIView *)card title:(NSString *)title headerH:(CGFloat)hh
 {
     CGFloat w, by;
+    CGFloat pad = 14.0, d = 22.0, gap = 8.0;
+    BOOL tiny = NO;
     UILabel *l;
     UIView *ln;
     UIButton *cl, *rz;
@@ -11243,51 +12160,50 @@ static BOOL ACLoadConfigFile(NSString *path)
     if (!card) return;
     if ([card viewWithTag:7841]) return;
     w = card.frame.size.width;
-    if (w < 120.0) w = 320.0;
+    if (w < 40.0) w = 320.0;
     if (hh < 34.0) hh = 34.0;
-    by = (hh - 22.0) / 2.0;
 
-    /* 左上标题：靠左、14 粗，长了自动缩字 */
-    l = [self label:(title.length ? title : @"窗口") size:14.0
+    /* 小窗口（宽 < 190）自动收紧头：边距 8、键 17、标题 10.5
+     * 但标题 / 调整键 / 关闭键 / 横线，四件套一个都不少 */
+    tiny = (w < 190.0);
+    pad = tiny ? 8.0 : 14.0;
+    d = tiny ? 17.0 : 22.0;
+    gap = tiny ? 4.0 : 8.0;
+    by = (hh - d) / 2.0;
+
+    /* 左上标题：靠左，长了自动缩字 */
+    l = [self label:(title.length ? title : @"窗口") size:(tiny ? 10.5 : 14.0)
               color:[UIColor whiteColor] bold:YES];
-    l.frame = CGRectMake(16.0, by, MAX(60.0, w - 108.0), 22.0);
+    l.frame = CGRectMake(tiny ? pad : 16.0, by,
+                         MAX(tiny ? 22.0 : 60.0,
+                             w - (tiny ? (pad * 2.0 + d * 2.0 + gap + 4.0) : 108.0)),
+                         d);
     l.tag = 7841;
     l.adjustsFontSizeToFitWidth = YES;
     l.minimumScaleFactor = 0.62;
     l.lineBreakMode = NSLineBreakByTruncatingTail;
     [card addSubview:l];
 
-    /* 标题右边 3pt 的铅笔：45° 线稿，永远贴着最后一个字 */
-    {
-        CGFloat tw = [l.text sizeWithAttributes:@{NSFontAttributeName: l.font}].width;
-        UIView *pm;
-
-        if (tw > w - 108.0) tw = w - 108.0;
-        pm = ACPencilMark(15.0, [UIColor colorWithWhite:1.0 alpha:0.42]);
-        pm.frame = CGRectMake(16.0 + tw + 3.0, by + 5.0,
-                              pm.frame.size.width, pm.frame.size.height);
-        pm.tag = 7842;
-        pm.userInteractionEnabled = NO;
-        [card addSubview:pm];
-    }
+    /* 标题右边默认不挂铅笔图标：所有 320×260 弹窗头部保持干净，
+     * 只有动作步骤窗自己调 acPencilFor: 补一枚 */
 
     /* 标题下的一条细线 */
-    ln = [[UIView alloc] initWithFrame:CGRectMake(14.0, hh - 1.0, w - 28.0, 1.0)];
+    ln = [[UIView alloc] initWithFrame:CGRectMake(pad, hh - 1.0, w - pad * 2.0, 1.0)];
     ln.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.30];
     ln.userInteractionEnabled = NO;
     [card addSubview:ln];
 
     /* 右上关闭键：红圆 */
     cl = [UIButton buttonWithType:UIButtonTypeCustom];
-    cl.frame = CGRectMake(w - 36.0, by, 22.0, 22.0);
+    cl.frame = CGRectMake(w - pad - d, by, d, d);
     cl.backgroundColor = [[UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0]
                           colorWithAlphaComponent:0.50];
-    cl.layer.cornerRadius = 11.0;
+    cl.layer.cornerRadius = d / 2.0;
     cl.layer.borderWidth = 1.2;
     cl.layer.borderColor = [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0].CGColor;
-    ACInnerGlow(cl, [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0], 11.0);
+    ACInnerGlow(cl, [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0], d / 2.0);
     {
-        UIImage *ci = ACSymW(@"xmark", 10.0, UIImageSymbolWeightBold);
+        UIImage *ci = ACSymW(@"xmark", (tiny ? 8.5 : 10.0), UIImageSymbolWeightBold);
 
         if (ci) {
             [cl setImage:[ci imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
@@ -11296,7 +12212,8 @@ static BOOL ACLoadConfigFile(NSString *path)
         } else {
             [cl setTitle:@"×" forState:UIControlStateNormal];
             [cl setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
-            cl.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+            cl.titleLabel.font = [UIFont systemFontOfSize:(tiny ? 9.5 : 11.0)
+                                                  weight:UIFontWeightBold];
         }
     }
     cl.tag = 7843;
@@ -11306,16 +12223,17 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     /* 关闭键左边：调整大小键，蓝圈包叠方块 */
     rz = [UIButton buttonWithType:UIButtonTypeCustom];
-    rz.frame = CGRectMake(w - 66.0, by, 22.0, 22.0);
+    rz.frame = CGRectMake(w - pad - d - gap - d, by, d, d);
     rz.backgroundColor = [UIColor colorWithRed:0.30 green:0.65 blue:0.96 alpha:0.50];
-    rz.layer.cornerRadius = 11.0;
+    rz.layer.cornerRadius = d / 2.0;
     rz.layer.borderWidth = 1.4;
     rz.layer.borderColor = [UIColor colorWithRed:0.42 green:0.74 blue:1.00 alpha:1.0].CGColor;
-    ACInnerGlow(rz, [UIColor colorWithRed:0.42 green:0.74 blue:1.00 alpha:1.0], 11.0);
+    ACInnerGlow(rz, [UIColor colorWithRed:0.42 green:0.74 blue:1.00 alpha:1.0], d / 2.0);
     {
-        UIView *bx = ACStackBoxMark(13.5, [UIColor colorWithWhite:1.0 alpha:0.96]);
+        CGFloat bs = tiny ? 10.5 : 13.5;
+        UIView *bx = ACStackBoxMark(bs, [UIColor colorWithWhite:1.0 alpha:0.96]);
 
-        bx.frame = CGRectMake(4.25, 4.25, 13.5, 13.5);
+        bx.frame = CGRectMake((d - bs) / 2.0, (d - bs) / 2.0, bs, bs);
         bx.userInteractionEnabled = NO;
         [rz addSubview:bx];
     }
@@ -11324,8 +12242,8 @@ static BOOL ACLoadConfigFile(NSString *path)
  forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:rz];
 
-    /* 上次在这张卡上调过的大小，开窗自动还原 */
-    {
+    /* 上次在这张卡上调过的大小，开窗自动还原（小卡不还原，免得缩出屏） */
+    if (!tiny) {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         NSString *k = [NSString stringWithFormat:@"acSheetScale_%@",
                        (title.length ? title : @"窗口")];
@@ -11337,6 +12255,30 @@ static BOOL ACLoadConfigFile(NSString *path)
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
+}
+
+/* 单独补一枚标题铅笔：默认模板不再自动画，谁要谁调（动作步骤窗用） */
+- (void)acPencilFor:(UIView *)card
+{
+    UILabel *l;
+    CGFloat w, tw, ty;
+    UIView *pm;
+
+    if (!card) return;
+    if ([card viewWithTag:7842]) return;
+    l = (UILabel *)[card viewWithTag:7841];
+    if (![l isKindOfClass:[UILabel class]]) return;
+    w = card.frame.size.width;
+    if (w < 120.0) w = 320.0;
+    ty = l.frame.origin.y + 5.0;
+    tw = [l.text sizeWithAttributes:@{NSFontAttributeName: l.font}].width;
+    if (tw > w - 108.0) tw = w - 108.0;
+    pm = ACPencilMark(15.0, [UIColor colorWithWhite:1.0 alpha:0.42]);
+    pm.frame = CGRectMake(16.0 + tw + 3.0, ty,
+                          pm.frame.size.width, pm.frame.size.height);
+    pm.tag = 7842;
+    pm.userInteractionEnabled = NO;
+    [card addSubview:pm];
 }
 
 /* 新建弹窗的标准入口：拿到的卡已经是 320×260 + 统一头
@@ -11389,7 +12331,8 @@ static BOOL ACLoadConfigFile(NSString *path)
 {
     UIView *card = sender.superview;
     UIView *root = self.window.rootViewController.view;
-    UIView *mask, *fr, *tip, *grip;
+    UIView *mask, *fr, *grip;
+    UILabel *tip;
     UIButton *no, *ok;
 
     if (!card || !root) return;
@@ -11474,6 +12417,8 @@ static BOOL ACLoadConfigFile(NSString *path)
     tip.text = @"拖动右下角调整大小";
     tip.textAlignment = NSTextAlignmentCenter;
     tip.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightSemibold];
+    tip.adjustsFontSizeToFitWidth = YES;
+    tip.minimumScaleFactor = 0.80;
     tip.textColor = [UIColor colorWithRed:0.62 green:0.86 blue:1.00 alpha:1.0];
     tip.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.58];
     tip.layer.cornerRadius = 11.0;
@@ -11518,7 +12463,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIButton *no, *ok;
     UIView *card = nil;
     CGRect f;
-    CGFloat gx, cy;
+    CGFloat gx, cy, bw;
     NSArray *rs;
     NSInteger i;
 
@@ -11561,18 +12506,24 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     tip = [root viewWithTag:7906];
     if (tip) {
-        tip.frame = CGRectMake(f.origin.x, MAX(20.0, f.origin.y - 30.0), f.size.width, 22.0);
+        /* 卡比提示条窄时让它居中溢出一点，别把字挤没 */
+        CGFloat tw = MAX(f.size.width, 132.0);
+
+        tip.frame = CGRectMake(f.origin.x + (f.size.width - tw) / 2.0,
+                               MAX(20.0, f.origin.y - 30.0), tw, 22.0);
     }
 
     no = (UIButton *)[root viewWithTag:7904];
     ok = (UIButton *)[root viewWithTag:7905];
-    gx = f.origin.x + (f.size.width - 132.0) / 2.0;
+    /* 小窗口（100 宽这种）两颗键跟着卡宽走，别溢出到卡外 */
+    bw = MIN(132.0, MAX(96.0, f.size.width));
+    gx = f.origin.x + (f.size.width - bw) / 2.0;
     cy = f.origin.y + f.size.height + 8.0;
     if (cy + 26.0 > ACScreenBounds().size.height - 8.0) {
         cy = f.origin.y + f.size.height - 34.0;
     }
-    if (no) no.frame = CGRectMake(gx, cy, 60.0, 26.0);
-    if (ok) ok.frame = CGRectMake(gx + 66.0, cy, 66.0, 26.0);
+    if (no) no.frame = CGRectMake(gx, cy, (bw - 6.0) / 2.0, 26.0);
+    if (ok) ok.frame = CGRectMake(gx + (bw - 6.0) / 2.0 + 6.0, cy, (bw - 6.0) / 2.0, 26.0);
 }
 
 - (void)acRzPan:(UIPanGestureRecognizer *)g
@@ -18069,9 +19020,8 @@ static NSArray *ACChangelog(void)
 {
     return @[
         @{@"v": @"1.2.1", @"d": @"2026-12-14",
-          @"log": @"优化识图功能：全局与区域切换、取点窗口、悬浮球展开快捷键等交互统一打磨"},
-        @{@"v": @"1.2.0", @"d": @"2026-12-12",
-          @"log": @"添加音乐模块功能"},
+          @"log": @"增加识字功能\n"
+                  @"优化识图功能：全局 / 区域 / 取点窗口 / 悬浮球展开等功能优化…"},
         @{@"v": @"1.1.1", @"d": @"2026-12-11",
           @"log": @"修复编译报错：UIControl 方法误用在 UIView 上\n"
                   @"清掉已删除方法的残留声明"},
@@ -18499,13 +19449,16 @@ completionHandler:^(BOOL ok) {
     UIView *card;
     CGFloat w, iw;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
-    iw = w - 24;
+    /* 行宽跟着卡宽走，六行左右对齐不偏 */
+    w = MIN(ACScreenBounds().size.width - 24.0, 320.0);
+    iw = w - 24.0;
 
     card = [self sheetCard:(gEditTargetName.length > 0
                             ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
                             : @"添加动作")
-                    height:318];
+                    height:370];
+    /* 动作步骤窗是唯一保留标题铅笔的弹窗 */
+    [self acPencilFor:card];
     /* 关闭键已由统一头提供，这里不再重复加 */
 
     [self actionRow:card rect:CGRectMake(12, 50, iw, 46)
@@ -18513,20 +19466,25 @@ completionHandler:^(BOOL ok) {
               color:[ACPurple() colorWithAlphaComponent:0.85] block:^{ [self addFind]; }];
 
     [self actionRow:card rect:CGRectMake(12, 102, iw, 46)
+              title:@"识字" sub:@"认屏幕上的文字，认到就点"
+              color:[UIColor colorWithRed:0.16 green:0.78 blue:0.66 alpha:0.85]
+              block:^{ [self addRead]; }];
+
+    [self actionRow:card rect:CGRectMake(12, 154, iw, 46)
               title:@"点击" sub:@"点一下记坐标"
               color:[ACBlue() colorWithAlphaComponent:0.85] block:^{ [self addTap]; }];
 
-    [self actionRow:card rect:CGRectMake(12, 154, iw, 46)
+    [self actionRow:card rect:CGRectMake(12, 206, iw, 46)
               title:@"提示" sub:@"顶部显示文字"
               color:[UIColor colorWithRed:0.42 green:0.74 blue:1.00 alpha:0.85]
               block:^{ [self addText]; }];
 
-    [self actionRow:card rect:CGRectMake(12, 206, iw, 46)
+    [self actionRow:card rect:CGRectMake(12, 258, iw, 46)
               title:@"等待" sub:@"暂停 N 毫秒"
               color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
               block:^{ [self addWait]; }];
 
-    [self actionRow:card rect:CGRectMake(12, 258, iw, 46)
+    [self actionRow:card rect:CGRectMake(12, 310, iw, 46)
               title:@"滑动" sub:@"从起点拖到终点"
               color:[UIColor colorWithRed:0.91 green:0.35 blue:0.58 alpha:0.85]
               block:^{ [self addSwipe]; }];
