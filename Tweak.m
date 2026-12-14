@@ -2382,7 +2382,7 @@ static BOOL ACExecRead(NSDictionary *step, int depth)
                                     [h[@"y"] doubleValue] + [h[@"h"] doubleValue] / 2.0);
 
                                 ACDoClickNow(cp);
-                                ACNotify([NSString stringWithFormat:@"识字命中「%@」→ 点击 (%.0f,%.0f)",
+                                ACNotify([NSString stringWithFormat:@"识字匹配「%@」→ 点击 (%.0f,%.0f)",
                                           h[@"t"], cp.x, cp.y]);
                                 if (k + 1 < n) ACWait(140);
                             }
@@ -2390,7 +2390,7 @@ static BOOL ACExecRead(NSDictionary *step, int depth)
                     } else {
                         NSDictionary *h0 = hits[0];
 
-                        ACNotify([NSString stringWithFormat:@"识字命中「%@」×%lu",
+                        ACNotify([NSString stringWithFormat:@"识字匹配「%@」×%lu",
                                   h0[@"t"], (unsigned long)hits.count]);
                     }
                 } else if (attempt == 1) {
@@ -2400,7 +2400,7 @@ static BOOL ACExecRead(NSDictionary *step, int depth)
 
                 if (hitOK || !failOn || attempt > retryCnt) break;
 
-                ACNotify([NSString stringWithFormat:@"识字未命中 → %@后重试（第 %ld 次）",
+                ACNotify([NSString stringWithFormat:@"识字未匹配 → %@后重试（第 %ld 次）",
                           ACDurText(retrySec), (long)attempt]);
                 if (!ACWait((int)(retrySec * 1000.0))) return NO;
             }
@@ -3142,6 +3142,10 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (UIView *)readCardHost:(UIView *)v;
 - (void)onReadSeg:(UIButton *)b;
 - (void)onReadRow:(UITapGestureRecognizer *)g;
+- (void)onReadClickToggle:(UIButton *)b;
+- (void)onReadRetrySec:(id)sender;
+- (void)onReadRetryCnt:(id)sender;
+- (void)onReadTest:(id)sender;
 - (void)onReadThresh:(UISlider *)sl;
 - (void)onReadThreshCommit:(UISlider *)sl;
 - (void)onReadPreviewTap:(UITapGestureRecognizer *)g;
@@ -4210,8 +4214,8 @@ static NSString *ACCardExpText(void)
 
         b.tag = 9520 + i;
         b.frame = CGRectMake(0, 0, bw, bw);
-        /* 50% 灰的半透明玻璃底 */
-        b.backgroundColor = [UIColor colorWithWhite:0.50 alpha:0.50];
+        /* 白 80% 的浅灰玻璃，整体 80% 不透明 */
+        b.backgroundColor = [UIColor colorWithWhite:0.80 alpha:0.80];
         b.layer.cornerRadius = bw / 2.0;
         b.layer.borderWidth = 1.0;
         b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.38].CGColor;
@@ -4222,10 +4226,10 @@ static NSString *ACCardExpText(void)
         if (ic) {
             [b setImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
                forState:UIControlStateNormal];
-            b.tintColor = [UIColor colorWithWhite:1.0 alpha:1.0];
+            b.tintColor = [UIColor colorWithWhite:0.10 alpha:0.92];
         } else {
             [b setTitle:fb[(NSUInteger)i] forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:1.0] forState:UIControlStateNormal];
+            [b setTitleColor:[UIColor colorWithWhite:0.10 alpha:0.92] forState:UIControlStateNormal];
             b.titleLabel.font = ACMon(14.0);
         }
         [b addTarget:self
@@ -4234,11 +4238,11 @@ static NSString *ACCardExpText(void)
         [_ballDock addSubview:b];
 
         t = [self label:names[(NSUInteger)i] size:9.5
-                 color:[UIColor colorWithWhite:1.0 alpha:1.0] bold:YES];
+                 color:[UIColor colorWithWhite:0.10 alpha:0.92] bold:YES];
         t.tag = 9530 + i;
         t.textAlignment = NSTextAlignmentCenter;
-        /* 标签同款 50% 灰玻璃 */
-        t.backgroundColor = [UIColor colorWithWhite:0.50 alpha:0.50];
+        /* 标签同款玻璃底，跟按钮一起 80% / 80% */
+        t.backgroundColor = [UIColor colorWithWhite:0.80 alpha:0.80];
         t.layer.cornerRadius = 4.0;
         t.layer.masksToBounds = YES;
         [_ballDock addSubview:t];
@@ -7798,11 +7802,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (UIView *)readCardHost:(UIView *)v
 {
+    UIView *root = self.window.rootViewController.view;
+    UIView *outer = nil;
+
     while (v) {
-        if (v.tag == 9902 || v.tag == 9904) return v;
+        if (v.tag == 8888 || v.tag == 9902 || v.tag == 9904) return v;
+        if (root && v.superview == root) outer = v;   /* 兜底：最外层那张卡 */
         v = v.superview;
     }
-    return nil;
+    return outer;
 }
 
 - (void)dropReadCard
@@ -7846,7 +7854,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     [self dropReadCard];
 
-    card = [self acOldCard:@"识字" height:260.0];
+    card = [self acOldCard:@"识字" height:348.0];
     if (!card) return;
     w = card.frame.size.width;
 
@@ -7916,6 +7924,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     cp.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     cp.layer.cornerRadius = 12.0;
     cp.tag = 9220;
+    [cp addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                   action:@selector(onReadTest:)]];
     [card addSubview:cp];
 
     /* 不放圆点，整条胶囊只装一行字，水平垂直都居中 */
@@ -7987,8 +7997,78 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:sl];
     }
 
+    /* 命中之后干什么、没命中之后干什么：和执行逻辑里的 click / retry / retryCnt 一一对应 */
+    {
+        BOOL on = (step[@"click"] ? [step[@"click"] boolValue] : YES);
+        UIView *kn;
+
+        l = [self label:@"匹配成功后点击" size:11
+                 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
+        l.frame = CGRectMake(16.0, 230.0, w - 96.0, 22.0);
+        [card addSubview:l];
+
+        b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(w - 62.0, 228.0, 46.0, 26.0);
+        b.backgroundColor = on ? ACBlue() : [UIColor colorWithWhite:1.0 alpha:0.18];
+        b.layer.cornerRadius = 13.0;
+        b.tag = 9260;
+        [b addTarget:self action:@selector(onReadClickToggle:)
+    forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+
+        kn = [[UIView alloc] initWithFrame:CGRectMake((on ? 24.0 : 4.0), 3.0, 20.0, 20.0)];
+        kn.backgroundColor = [UIColor whiteColor];
+        kn.layer.cornerRadius = 10.0;
+        kn.userInteractionEnabled = NO;
+        kn.tag = 9263;
+        [b addSubview:kn];
+    }
+
+    {
+        double rs = (step[@"retry"] ? [step[@"retry"] doubleValue] : 0.0);
+
+        l = [self label:@"未匹配时 隔几秒再找" size:11
+                 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
+        l.frame = CGRectMake(16.0, 260.0, w - 96.0, 22.0);
+        [card addSubview:l];
+
+        b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(w - 90.0, 258.0, 74.0, 24.0);
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        b.layer.cornerRadius = 12.0;
+        b.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+        [b setTitle:(rs <= 0.0 ? @"不再找" : ACDurText(rs)) forState:UIControlStateNormal];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.9] forState:UIControlStateNormal];
+        b.tag = 9261;
+        [b addTarget:self action:@selector(onReadRetrySec:)
+    forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+    }
+
+    {
+        NSInteger rc = (step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0);
+
+        l = [self label:@"最多重试几次" size:11
+                 color:[UIColor colorWithWhite:1.0 alpha:0.78] bold:NO];
+        l.frame = CGRectMake(16.0, 290.0, w - 96.0, 22.0);
+        [card addSubview:l];
+
+        b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(w - 90.0, 288.0, 74.0, 24.0);
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        b.layer.cornerRadius = 12.0;
+        b.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+        [b setTitle:(rc <= 0 ? @"不重复" : [NSString stringWithFormat:@"%ld 次", (long)rc])
+            forState:UIControlStateNormal];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.9] forState:UIControlStateNormal];
+        b.tag = 9262;
+        [b addTarget:self action:@selector(onReadRetryCnt:)
+    forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+    }
+
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(14.0, 228.0, 141.0, 26.0);
+    b.frame = CGRectMake(14.0, 316.0, 141.0, 26.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
     b.layer.cornerRadius = 13.0;
     b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
@@ -7999,7 +8079,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:b];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(165.0, 228.0, w - 179.0, 26.0);
+    b.frame = CGRectMake(165.0, 316.0, w - 179.0, 26.0);
     b.backgroundColor = ACBlue();
     b.layer.cornerRadius = 13.0;
     b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
@@ -8055,6 +8135,31 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     sl = (UISlider *)[card viewWithTag:9251];
     if ([sl isKindOfClass:[UISlider class]]) sl.value = th;
+
+    {
+        BOOL on = (step[@"click"] ? [step[@"click"] boolValue] : YES);
+        UIButton *kb = (UIButton *)[card viewWithTag:9260];
+        UIView *kn = [card viewWithTag:9263];
+
+        if ([kb isKindOfClass:[UIButton class]])
+            kb.backgroundColor = on ? ACBlue() : [UIColor colorWithWhite:1.0 alpha:0.18];
+        if (kn) kn.frame = CGRectMake((on ? 24.0 : 4.0), 3.0, 20.0, 20.0);
+    }
+    {
+        UIButton *rb = (UIButton *)[card viewWithTag:9261];
+        double rs = (step[@"retry"] ? [step[@"retry"] doubleValue] : 0.0);
+
+        if ([rb isKindOfClass:[UIButton class]])
+            [rb setTitle:(rs <= 0.0 ? @"不再找" : ACDurText(rs)) forState:UIControlStateNormal];
+    }
+    {
+        UIButton *cb = (UIButton *)[card viewWithTag:9262];
+        NSInteger rc = (step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0);
+
+        if ([cb isKindOfClass:[UIButton class]])
+            [cb setTitle:(rc <= 0 ? @"不重复" : [NSString stringWithFormat:@"%ld 次", (long)rc])
+               forState:UIControlStateNormal];
+    }
 }
 
 - (void)readPreview:(UIView *)card
@@ -8242,7 +8347,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         if (![cur isKindOfClass:[NSString class]]) cur = @"";
         [self askString:@"识字"
-                   hint:@"要认哪几个字？屏幕上出现就命中（一段话里包含也算）"
+                   hint:@"要认哪几个字？屏幕上出现就算匹配（一段话里包含也算）"
                   value:cur
                   apply:^(NSString *t) {
             __strong typeof(ws) ss = ws;
@@ -8270,6 +8375,131 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [self readSyncCard:card];
         [self refreshList];
     }
+}
+
+- (void)onReadClickToggle:(UIButton *)b
+{
+    NSMutableDictionary *step = _readStep;
+    BOOL cur;
+
+    if (!step) return;
+    cur = (step[@"click"] ? [step[@"click"] boolValue] : YES);
+    step[@"click"] = @(!cur);
+    ACSaveScript();
+    [self readSyncCard:[self readCardHost:b]];
+    [self refreshList];
+}
+
+- (void)onReadRetrySec:(id)sender
+{
+    NSMutableDictionary *step = _readStep;
+
+    if (!step) return;
+
+    [self askNumber:@"未匹配间隔"
+               hint:@"没找到文字时等几秒再找，0 ~ 60 秒，0 = 不找"
+              value:[NSString stringWithFormat:@"%.0f",
+                     (step[@"retry"] ? [step[@"retry"] doubleValue] : 0.0)]
+            decimal:NO minValue:0 maxValue:60
+              apply:^(double v) {
+        step[@"retry"] = @(v);
+        ACSaveScript();
+        [self buildReadCard:step];
+        [self refreshList];
+    }];
+}
+
+- (void)onReadRetryCnt:(id)sender
+{
+    NSMutableDictionary *step = _readStep;
+
+    if (!step) return;
+
+    [self askNumber:@"最多重试几次"
+               hint:@"没找到后最多再试几次，0 ~ 99，0 = 不重复"
+              value:[NSString stringWithFormat:@"%ld",
+                     (long)(step[@"retryCnt"] ? [step[@"retryCnt"] integerValue] : 0)]
+            decimal:NO minValue:0 maxValue:99
+              apply:^(double v) {
+        step[@"retryCnt"] = @((NSInteger)v);
+        ACSaveScript();
+        [self buildReadCard:step];
+        [self refreshList];
+    }];
+}
+
+/* 点左边那颗状态胶囊：截一张、就地识别一次，把结果写回胶囊 */
+- (void)onReadTest:(id)sender
+{
+    NSMutableDictionary *step = _readStep;
+    NSString *word;
+    NSInteger mode;
+    double th;
+    __weak typeof(self) ws = self;
+
+    if (!step) return;
+    word = step[@"word"];
+    if (![word isKindOfClass:[NSString class]] || word.length == 0) {
+        [self setHUD:@"先点「文字」填要认的字"];
+        return;
+    }
+
+    mode = (step[@"mode"] ? [step[@"mode"] integerValue] : 1);
+    th = (step[@"thresh"] ? [step[@"thresh"] doubleValue] : 0.85);
+
+    {
+        UILabel *lb = (UILabel *)[[self readCardHost:(UIView *)sender] viewWithTag:9221];
+
+        if ([lb isKindOfClass:[UILabel class]]) {
+            lb.text = @"正在测试…";
+            lb.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        }
+    }
+
+    gOverlayMuted = YES;
+    self.window.alpha = 0.0;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(ws) ss = ws;
+        UIImage *shot = nil;
+        NSArray *hits = nil;
+        BOOL hasRegion = NO;
+        CGRect reg;
+        CGPoint off = CGPointZero;
+        UILabel *lb;
+        double best = 0.0;
+
+        if (!ss) return;
+
+        ss.window.alpha = 1.0;
+        gOverlayMuted = NO;
+
+        reg = ACStepRegion(step, &hasRegion);
+        if (hasRegion) {
+            shot = ACSnapshotRegionSync(reg);
+            off = CGPointMake(floor(reg.origin.x), floor(reg.origin.y));
+        } else {
+            shot = ACSnapshotSync();
+        }
+        hits = ACReadFindInImage(shot, off, word, mode, th);
+
+        for (NSDictionary *h in hits) best = MAX(best, [h[@"s"] doubleValue]);
+
+        lb = (UILabel *)[[ss readCardHost:ss.window.rootViewController.view] viewWithTag:9221];
+        if (![lb isKindOfClass:[UILabel class]])
+            lb = (UILabel *)[ss.window.rootViewController.view viewWithTag:9221];
+        if (![lb isKindOfClass:[UILabel class]]) return;
+
+        if (hits.count > 0) {
+            lb.text = [NSString stringWithFormat:@"匹配 %lu 处 · %.0f%%",
+                       (unsigned long)hits.count, best * 100.0];
+            lb.textColor = [UIColor colorWithRed:0.30 green:0.85 blue:0.52 alpha:1.0];
+        } else {
+            lb.text = @"没找到";
+            lb.textColor = [UIColor colorWithRed:1.00 green:0.42 blue:0.45 alpha:1.0];
+        }
+    });
 }
 
 - (void)onReadThresh:(UISlider *)sl
