@@ -2942,6 +2942,7 @@ static NSDictionary *ACNETrack(NSDictionary *s);
 - (UIView *)lyricSheetCard;
 - (void)syncLyricColorBtn;
 - (void)lyricFetch:(BOOL)quiet;
+- (void)lyricListText:(NSString *)text;
 - (void)lyricWarm;
 - (void)lyricClearBar;
 - (void)lyricOff;
@@ -18208,7 +18209,7 @@ static CGPoint gMusicCardHome = {0.0, 0.0};
 
     if (!n) {
         UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(0, 10, w, 20)];
-        t.text = @"正在获取歌词…";
+        t.text = ((gMusicSrc != 1 && !ACQQLogged()) ? @"请先登录 QQ 音乐" : @"正在获取歌词…");
         t.textColor = dim;
         t.font = [UIFont systemFontOfSize:10];
         t.textAlignment = NSTextAlignmentCenter;
@@ -18230,6 +18231,32 @@ static CGPoint gMusicCardHome = {0.0, 0.0};
         [gLyricListLabels addObject:r];
     }
     gLyricList.contentSize = CGSizeMake(w, 12 + n * 22.0);
+    gLyricList.contentOffset = CGPointZero;
+}
+
+- (void)lyricListText:(NSString *)text
+{
+    CGFloat w;
+    NSArray *old;
+    UILabel *t;
+
+    if (!gLyricList) return;
+
+    old = [gLyricList.subviews copy];
+    for (UIView *v in old) [v removeFromSuperview];
+
+    gLyricListLabels = [NSMutableArray array];
+    gLyricListHi = -99;
+
+    w = gLyricList.bounds.size.width;
+    t = [[UILabel alloc] initWithFrame:CGRectMake(0, 10, w, 20)];
+    t.text = text;
+    t.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+    t.font = [UIFont systemFontOfSize:10.5];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.backgroundColor = [UIColor clearColor];
+    [gLyricList addSubview:t];
+    gLyricList.contentSize = CGSizeMake(w, 40);
     gLyricList.contentOffset = CGPointZero;
 }
 
@@ -18263,6 +18290,12 @@ static CGPoint gMusicCardHome = {0.0, 0.0};
 
 - (void)onLyrics
 {
+    /* QQ 音乐没登录：点歌词只提示登录，不空转一个列表 */
+    if (gMusicSrc != 1 && !ACQQLogged()) {
+        [self updateMusicNow:@"请先登录 QQ 音乐"];
+        return;
+    }
+
     /* 列表已经打开：再点一次就回音乐列表（加载中也能退，不必等歌词回来） */
     if (gLyricListing) {
         if (gLyricOn) {
@@ -18319,6 +18352,13 @@ static CGPoint gMusicCardHome = {0.0, 0.0};
     NSString *key;
     NSArray *hit;
     BOOL ne = (gMusicSrc == 1);
+
+    /* 没登录就别去要歌词了，直接把话说明白 */
+    if (!ne && !ACQQLogged()) {
+        if (!quiet) [self updateMusicNow:@"请先登录 QQ 音乐"];
+        if (gLyricListing) [self lyricListText:@"请先登录 QQ 音乐"];
+        return;
+    }
 
     if (gMusicIndex < 0 || gMusicIndex >= (NSInteger)gMusicTracks.count) {
         if (!quiet) [self updateMusicNow:@"先播一首歌再看歌词"];
