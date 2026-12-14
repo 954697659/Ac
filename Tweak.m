@@ -2638,25 +2638,60 @@ static UIImage *ACRewardQRImage(void)
 }
 
 
+@protocol ACDockKnower <NSObject>
+- (BOOL)dockExpanded;
+@end
+
 @interface ACPassWindow : UIWindow
 @end
 
+static BOOL gInPointInside = NO;
+
 @implementation ACPassWindow
+
+/* 关键一层：hitTest 返回 nil 只是“我这一层不接管”，iOS 并不保证会把触摸
+   退回给下面 App 的窗口，所以人手点 App 会整个失灵（注入的 HID 点击走的是
+   另一条通道，照样能点）。
+   在 pointInside 这一步就判定这次触摸跟自己无关，窗口压根不参与，
+   触摸才会原样落到下面的 App 上。 */
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event
+{
+    UIView *v;
+
+    if (![super pointInside:point withEvent:event]) return NO;
+
+    /* 快捷键展开了：整窗参与，让那层遮罩自己收掉“点空白关闭” */
+    {
+        __weak id u = gUI;
+        if (u && [u respondsToSelector:@selector(dockExpanded)] &&
+            [(id<ACDockKnower>)u dockExpanded]) return YES;
+    }
+
+    if (gInPointInside) return YES;
+
+    gInPointInside = YES;
+    v = [self hitTest:point withEvent:event];
+    gInPointInside = NO;
+
+    return (v != nil);
+}
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
 {
     UIView *v = [super hitTest:point withEvent:event];
     CGSize bs = self.bounds.size;
 
-    gProbeHit++;
+    if (!gInPointInside) gProbeHit++;
 
-    /* 纯遮罩一律不接管，跟尺寸无关 —— 尺寸在 iPad 上可能和窗口对不齐 */
+    /* 纯遮罩：显示着就自己收下这次点击（用来“点空白关闭”），
+       万一它还留在屏幕上没隐藏，就绝不许它接管 */
     if (v && (v.tag == 7777 || v.tag == 7778)) {
-        v.hidden = YES;
-        v.userInteractionEnabled = NO;
-        gProbePass++;
         gProbeWho = ACProbeDesc(v);
-        return nil;
+        if (v.hidden) {
+            gProbePass++;
+            return nil;
+        }
+        return v;
     }
 
     if (!v) {
@@ -2892,6 +2927,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)lockDown;
 - (void)loadSafetyDefaults;
 - (void)reattachOverlay;
+- (BOOL)dockExpanded;
 - (void)stopTopWatchdog;
 - (void)prepareForLeave;
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
@@ -3619,6 +3655,13 @@ static NSString *ACCardExpText(void)
         [self refreshList];
     }
     [self raiseOverlay];
+}
+
+- (BOOL)dockExpanded
+{
+    if (!_ballDock) return NO;
+    if (_ballDock.window == nil) return NO;
+    return !_ballDock.hidden;
 }
 
 - (void)reattachOverlay
