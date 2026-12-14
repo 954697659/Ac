@@ -166,7 +166,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"2.0.0";
+static NSString * const kACVersion     = @"2.0.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -5427,7 +5427,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             [_panelHeader addSubview:hl];
         }
         title = [[UILabel alloc] initWithFrame:CGRectMake(0, 4, w, 24)];
-        title.text = [NSString stringWithFormat:@"Susan's lighter  %@", kACVersion];
+        title.text = [NSString stringWithFormat:@"Susan's lighter %@", kACVersion];
         title.font = ACMon(13.5);
         title.textColor = [UIColor colorWithWhite:1.0 alpha:0.94];
         title.textAlignment = NSTextAlignmentCenter;
@@ -5437,20 +5437,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
             initWithString:title.text
                 attributes:@{NSFontAttributeName: ACMon(13.5),
                              NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.94],
-                             NSKernAttributeName: @0.2}];
+                             NSKernAttributeName: @0.0}];
         title.frame = CGRectMake(0, 3, w, 24);
         title.tag = 9101;
         [_panelHeader addSubview:title];
-
-        /* 标题右边的 45° 铅笔：和所有弹窗同一套头 */
-        {
-            UIView *pm = ACPencilMark(15.0, [UIColor colorWithWhite:1.0 alpha:0.42]);
-
-            pm.tag = 9160;
-            pm.userInteractionEnabled = NO;
-            pm.hidden = YES;
-            [_panelHeader addSubview:pm];
-        }
     }
 
     _scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 44, w, h - 44 - 26)];
@@ -5662,14 +5652,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         if ([t isKindOfClass:[UILabel class]]) {
             UILabel *tl = (UILabel *)t;
-            NSString *tt = [NSString stringWithFormat:@"Susan's lighter  %@", kACVersion];
+            NSString *tt = [NSString stringWithFormat:@"Susan's lighter %@", kACVersion];
             CGFloat fs = 13.5 * (w / 340.0);
             CGFloat kern;
             CGFloat avail = w - 200.0;     /* 左右各三枚 24pt 圆钮 + 边距 */
             UIFont *ft;
 
             fs = MAX(8.5, MIN(26.0, fs));
-            kern = 0.2 * (fs / 13.5);
+            kern = 0.0;
 
             ft = ACMon(fs);
             while (fs > 8.5) {
@@ -5678,7 +5668,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
                 if (m.width <= avail) break;
                 fs -= 0.4;
-                kern = 0.2 * (fs / 13.5);
+                kern = 0.0;
                 ft = ACMon(fs);
             }
             tl.attributedText = [[NSAttributedString alloc]
@@ -5687,21 +5677,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
                                  NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.94],
                                  NSKernAttributeName: @(kern)}];
             t.frame = CGRectMake(0, 0, w, 34);
-            {
-                UIView *pm = [_panelHeader viewWithTag:9160];
-
-                if (pm && pm.frame.size.width > 0.0) {
-                    CGSize tm = [tt sizeWithAttributes:@{NSFontAttributeName: ft,
-                                                         NSKernAttributeName: @(kern)}];
-                    CGFloat tw2 = MIN(tm.width, w - 20.0);
-                    CGFloat px = (w + tw2) / 2.0 + 3.0;
-
-                    px = MIN(px, w - 122.0);
-                    pm.hidden = NO;
-                    pm.frame = CGRectMake(MAX(6.0, px), 11.0,
-                                          pm.frame.size.width, pm.frame.size.height);
-                }
-            }
         } else if (t) {
             t.frame = CGRectMake(0, 0, w, 34);
         }
@@ -19657,6 +19632,12 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
+        @{@"v": @"2.0.1", @"d": @"2026-12-15",
+          @"log": @"修复 iPad 上人点 App 没反应、只有浮层能点的问题（触摸判定提前到窗口入口）\n"
+                  @"修复框选界面 2 秒后自动消失、识字卡所有按钮点不动\n"
+                  @"弹窗层级修正：弹窗压在面板之上、悬浮球永远最前、网页版登录页模态置顶\n"
+                  @"界面：标题改为 Susan's lighter 并收紧间距、去掉标题铅笔；悬浮球快捷键改 80% 白玻璃；等待动作提示文案加强\n"
+                  @"性能：清掉排障用的触摸统计代码，减少每秒重绘，退出框选立即释放整屏截图"},
         @{@"v": @"2.0.0", @"d": @"2026-12-14",
           @"log": @"增加识字功能\n"
                   @"优化面板UI、识图功能：全局 / 区域 / 取点窗口 / 悬浮球展开功能等优化…"},
