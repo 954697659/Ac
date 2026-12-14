@@ -5427,7 +5427,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
             [_panelHeader addSubview:hl];
         }
         title = [[UILabel alloc] initWithFrame:CGRectMake(0, 4, w, 24)];
-        title.text = [NSString stringWithFormat:@"苏桑 LAP  %@", kACVersion];
+        title.text = [NSString stringWithFormat:@"Susan's lighter  %@", kACVersion];
         title.font = ACMon(13.5);
         title.textColor = [UIColor colorWithWhite:1.0 alpha:0.94];
         title.textAlignment = NSTextAlignmentCenter;
@@ -5662,7 +5662,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         if ([t isKindOfClass:[UILabel class]]) {
             UILabel *tl = (UILabel *)t;
-            NSString *tt = [NSString stringWithFormat:@"苏桑 LAP  %@", kACVersion];
+            NSString *tt = [NSString stringWithFormat:@"Susan's lighter  %@", kACVersion];
             CGFloat fs = 13.5 * (w / 340.0);
             CGFloat kern;
             CGFloat avail = w - 200.0;     /* 左右各三枚 24pt 圆钮 + 边距 */
@@ -20117,7 +20117,7 @@ completionHandler:^(BOOL ok) {
               block:^{ [self addText]; }];
 
     [self actionRow:card rect:CGRectMake(12, 258, iw, 46)
-              title:@"等待" sub:@"暂停 N 毫秒"
+              title:@"等待" sub:@"极为重要，没有等待点击太快会失效"
               color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:0.85]
               block:^{ [self addWait]; }];
 
