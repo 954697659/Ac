@@ -7586,7 +7586,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         /* 老窗口标题居中，往上收一点，别压到下面那行「全屏 / 区域 / 重新框选」 */
         UIView *ttl = [card viewWithTag:7841];
 
-        if (ttl) ttl.frame = CGRectMake(14.0, 9.0, w - 28.0, 22.0);
+        if (ttl) ttl.frame = CGRectMake(14.0, 5.0, w - 28.0, 22.0);
     }
 
     /* 顶行：全屏 / 区域 / 重新框选 */
@@ -9290,7 +9290,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* ---------- 取点面板 ---------- */
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
-    card.center = CGPointMake(sb.size.width / 2.0, sb.size.height - h / 2.0 - 34.0);
+    card.center = CGPointMake(sb.size.width / 2.0, sb.size.height - h / 2.0 - 96.0);
     if (card.center.y < h / 2.0 + 20.0) card.center = CGPointMake(sb.size.width / 2.0, h / 2.0 + 20.0);
     ACGlassify(card, 18.0);
     card.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -9323,7 +9323,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:l];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(w - 140.0, 8.0, 66.0, 22.0);
+    b.frame = CGRectMake(w - 78.0, 8.0, 66.0, 22.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
     b.layer.cornerRadius = 11.0;
     b.layer.borderWidth = 1.0;
@@ -13314,10 +13314,10 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y, iw, ch;
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self acOldSheet:@"设置" height:368];
+    card = [self acOldSheet:@"设置" height:380];
     iw = w - 24;
 
-    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 256)];
+    sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 262)];
     sv.backgroundColor = [UIColor clearColor];
     sv.showsVerticalScrollIndicator = YES;
     sv.alwaysBounceVertical = YES;
@@ -13385,10 +13385,10 @@ static BOOL ACLoadConfigFile(NSString *path)
                 block:^{ [self onHelpUpdates]; }];
 
     ch = y + 2.0;
-    if (ch < 256.0) ch = 256.0;
+    if (ch < 262.0) ch = 262.0;
     sv.contentSize = CGSizeMake(w, ch);
 
-    [self setRowC:card y:314 width:w
+    [self setRowC:card y:320 width:w
             title:@"完成" sub:nil
             color:[ACGreen() colorWithAlphaComponent:0.88]
             block:^{ [self closeSheets]; }];
