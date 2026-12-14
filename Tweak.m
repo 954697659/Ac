@@ -11337,22 +11337,22 @@ static BOOL ACLoadConfigFile(NSString *path)
     y = [self switchRowC:card y:y width:w height:34.0
                   title:@"音量快捷键"
                     sub:@"音量+ 运行脚本 · 音量− 停止"
-                     on:[self volKeysOn] rowTag:404];
+                     on:[self volKeysOn] rowTag:404 tapBlock:nil];
 
     y = [self switchRowC:card y:y width:w height:34.0
                   title:@"长按隐藏悬浮球"
                     sub:@"隐藏后三指显示悬浮球"
-                     on:gScreenGuard rowTag:403];
+                     on:gScreenGuard rowTag:403 tapBlock:nil];
 
     y = [self switchRowC:card y:y width:w height:34.0
                   title:@"拦截浏览器跳转"
                     sub:@"不跳 Safari / App Store"
-                     on:gBlockBrowserJump rowTag:401];
+                     on:gBlockBrowserJump rowTag:401 tapBlock:nil];
 
     y = [self switchRowC:card y:y width:w height:34.0
                   title:@"系统点击模式"
                     sub:@"仅限越狱有效（可防检测封号）"
-                     on:(gClickMode == 1) rowTag:405];
+                     on:(gClickMode == 1) rowTag:405 tapBlock:nil];
 
 
     y = [self compactSubRow:card y:y width:w
