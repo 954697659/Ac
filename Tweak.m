@@ -2642,6 +2642,7 @@ static UIImage *ACRewardQRImage(void)
 - (BOOL)dockExpanded;
 - (BOOL)panelOpen;
 - (BOOL)picking;
+- (UIView *)pickTouchView;
 @end
 
 @interface ACPassWindow : UIWindow
@@ -2649,15 +2650,32 @@ static UIImage *ACRewardQRImage(void)
 
 static BOOL gInPointInside = NO;
 
+/* 框选/取点界面铺开期间置位：这期间窗口一律接手触摸，不做任何穿透判定 */
+static BOOL gPickTouchMode = NO;
+
 /* 正在框选区域 / 取点的时候，整窗都得能收触摸 */
 static BOOL ACUIPicking(void)
 {
     __weak id u = gUI;
 
+    if (gPickTouchMode) return YES;
+
     if (u && [u respondsToSelector:@selector(picking)]) {
-        return [(id<ACDockKnower>)u picking];
+        if ([(id<ACDockKnower>)u picking]) return YES;
     }
     return NO;
+}
+
+/* 框选界面里，万一命中的是空容器，就把触摸转交给选区遮罩本身，
+   否则拖框的手势根本没机会开始 */
+static UIView *ACUIPickTouchView(void)
+{
+    __weak id u = gUI;
+
+    if (u && [u respondsToSelector:@selector(pickTouchView)]) {
+        return [(id<ACDockKnower>)u pickTouchView];
+    }
+    return nil;
 }
 
 @implementation ACPassWindow
@@ -2710,9 +2728,15 @@ static BOOL ACUIPicking(void)
         return v;
     }
 
-    /* 框选 / 取点：界面里的每一层都得能接住手指，否则拖不出框 */
+    /* 框选 / 取点：界面里的每一层都得能接住手指，否则拖不出框。
+       命中的若是空容器或根视图，就把触摸直接交给选区遮罩本身 */
     if (ACUIPicking()) {
+        UIView *mk = ACUIPickTouchView();
+
         gProbeWho = ACProbeDesc(v);
+        if (!v || v == self.rootViewController.view) {
+            if (mk) return mk;
+        }
         return v;
     }
 
@@ -2926,6 +2950,7 @@ static NSString *ACQQAvatarURL(void)
 - (BOOL)dockExpanded;
 - (BOOL)panelOpen;
 - (BOOL)picking;
+- (UIView *)pickTouchView;
 - (void)syncPanelMask;
 - (void)stopTopWatchdog;
 - (void)prepareForLeave;
@@ -3668,6 +3693,11 @@ static NSString *ACCardExpText(void)
 {
     if (!_panel) return NO;
     return _panelOpen && !_panel.hidden;
+}
+
+- (UIView *)pickTouchView
+{
+    return _mask;
 }
 
 - (BOOL)picking
@@ -20293,6 +20323,7 @@ completionHandler:^(BOOL ok) {
 
 - (void)removeMask
 {
+    gPickTouchMode = NO;
     [self pickStopTimer];
     [self stopHoldTimers];
     _swipeDone = nil;
@@ -20341,6 +20372,7 @@ completionHandler:^(BOOL ok) {
     UILabel *hint;
 
     [self removeMask];
+    gPickTouchMode = YES;
 
     _mask = [[UIView alloc] initWithFrame:sb];
     _mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
