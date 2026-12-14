@@ -2710,10 +2710,10 @@ static BOOL ACUIPicking(void)
         return v;
     }
 
-    /* 框选 / 取点：任何层都得能接住手指，否则拖不出框 */
+    /* 框选 / 取点：界面里的每一层都得能接住手指，否则拖不出框 */
     if (ACUIPicking()) {
         gProbeWho = ACProbeDesc(v);
-        return v ? v : self.rootViewController.view;
+        return v;
     }
 
     if (!v) {
@@ -2730,32 +2730,6 @@ static BOOL ACUIPicking(void)
         gProbePass++;
         gProbeWho = @"容器";
         return nil;
-    }
-
-    /* 满屏的纯遮罩：不许它接管触摸，就地关掉再放行给下面的 App。
-       否则它会像一层玻璃盖住整个系统，人点哪都没反应（注入的点击却照样能打到）。 */
-    {
-        CGSize rb = self.rootViewController.view.bounds.size;
-        CGFloat sa = rb.width * rb.height;
-        UIView *p = v;
-        BOOL inPanel = NO;
-
-        while (p) {
-            if (p.tag == 9760) {
-                inPanel = YES;
-                break;
-            }
-            p = p.superview;
-        }
-
-        /* 占屏 60% 以上的层，除了主面板一律不许接管：
-           否则随便一个铺满的底就是一层玻璃，人点哪都没反应 */
-        if (!inPanel && sa > 1.0 &&
-            v.frame.size.width * v.frame.size.height >= sa * 0.60) {
-            gProbePass++;
-            gProbeWho = ACProbeDesc(v);
-            return nil;
-        }
     }
 
     gProbeWho = [NSString stringWithFormat:@"接管%@", ACProbeDesc(v)];
