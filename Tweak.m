@@ -3962,10 +3962,11 @@ static NSString *ACCardExpText(void)
 
         b.tag = 9520 + i;
         b.frame = CGRectMake(0, 0, bw, bw);
-        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        /* 50% 灰的半透明玻璃底 */
+        b.backgroundColor = [UIColor colorWithWhite:0.50 alpha:0.50];
         b.layer.cornerRadius = bw / 2.0;
         b.layer.borderWidth = 1.0;
-        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.52].CGColor;
+        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.38].CGColor;
         b.layer.shadowColor = [UIColor blackColor].CGColor;
         b.layer.shadowOpacity = 0.34;
         b.layer.shadowRadius = 8;
@@ -3973,10 +3974,10 @@ static NSString *ACCardExpText(void)
         if (ic) {
             [b setImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
                forState:UIControlStateNormal];
-            b.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+            b.tintColor = [UIColor colorWithWhite:1.0 alpha:1.0];
         } else {
             [b setTitle:fb[(NSUInteger)i] forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
+            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:1.0] forState:UIControlStateNormal];
             b.titleLabel.font = ACMon(14.0);
         }
         [b addTarget:self
@@ -3985,9 +3986,13 @@ static NSString *ACCardExpText(void)
         [_ballDock addSubview:b];
 
         t = [self label:names[(NSUInteger)i] size:9.5
-                 color:[UIColor colorWithWhite:1.0 alpha:0.92] bold:YES];
+                 color:[UIColor colorWithWhite:1.0 alpha:1.0] bold:YES];
         t.tag = 9530 + i;
         t.textAlignment = NSTextAlignmentCenter;
+        /* 标签同款 50% 灰玻璃 */
+        t.backgroundColor = [UIColor colorWithWhite:0.50 alpha:0.50];
+        t.layer.cornerRadius = 4.0;
+        t.layer.masksToBounds = YES;
         [_ballDock addSubview:t];
     }
 }
@@ -17467,22 +17472,29 @@ static CGPoint gMusicCardHome = {0.0, 0.0};
                                                          repeats:YES];
     }
 
-    b = ACMusicCtrlBtn(CGRectMake(12, 268, 72, 32), @"上一首", self, @selector(musicPrev));
-    [card addSubview:b];
-
-    b = ACMusicCtrlBtn(CGRectMake(96, 268, 72, 32), @"播放", self, @selector(musicToggle));
+    /* 三键横向平分整条内容区，右边不留空 */
     {
-        UIColor *tint = (gMusicSrc == 1)
-            ? ((ACNELogged()) ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACGreen())
-            : ((ACQQLogged()) ? ACQQGreen() : ACGreen());
+        CGFloat bw3 = (cw - 20.0) / 3.0;
 
-        b.backgroundColor = [tint colorWithAlphaComponent:0.26];
-        b.layer.borderColor = [tint colorWithAlphaComponent:0.55].CGColor;
+        b = ACMusicCtrlBtn(CGRectMake(12, 268, bw3, 32), @"上一首", self, @selector(musicPrev));
+        [card addSubview:b];
+
+        b = ACMusicCtrlBtn(CGRectMake(12 + bw3 + 10.0, 268, bw3, 32), @"播放",
+                           self, @selector(musicToggle));
+        {
+            UIColor *tint = (gMusicSrc == 1)
+                ? ((ACNELogged()) ? [UIColor colorWithRed:0.93 green:0.22 blue:0.28 alpha:1.0] : ACGreen())
+                : ((ACQQLogged()) ? ACQQGreen() : ACGreen());
+
+            b.backgroundColor = [tint colorWithAlphaComponent:0.26];
+            b.layer.borderColor = [tint colorWithAlphaComponent:0.55].CGColor;
+        }
+        [card addSubview:b];
+        gMusicPlayBtn = b;
+
+        [card addSubview:ACMusicCtrlBtn(CGRectMake(12 + (bw3 + 10.0) * 2.0, 268, bw3, 32),
+                                        @"下一首", self, @selector(musicNext))];
     }
-    [card addSubview:b];
-    gMusicPlayBtn = b;
-
-    [card addSubview:ACMusicCtrlBtn(CGRectMake(180, 268, 72, 32), @"下一首", self, @selector(musicNext))];
 
     [card addSubview:ACMusicCtrlBtn(CGRectMake(12, 310, cw, 32),
                                     ((gMusicSrc == 1) ? @"搜索 网易云" : @"搜索 QQ 音乐"),
