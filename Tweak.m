@@ -7030,8 +7030,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
     double dur = dn ? [dn doubleValue] : 2.0;
 
     _editingStep = step;
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self acOldCard:@"提示" height:232.0];
+    w = card.frame.size.width;
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -13313,8 +13313,8 @@ static BOOL ACLoadConfigFile(NSString *path)
     CAGradientLayer *g;
     CGFloat w, y, iw, ch;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self acOldSheet:@"设置" height:380];
+    w = card.frame.size.width;
     iw = w - 24;
 
     sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 262)];
@@ -16199,9 +16199,9 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
     UIButton *b;
     CGFloat w, h = 380;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     if (ACScreenBounds().size.height - 140 < h) h = ACScreenBounds().size.height - 140;
     card = [self acOldSheet:@"「我喜欢」诊断" height:h stacked:YES];
+    w = card.frame.size.width;
 
     tv = [[UITextView alloc] initWithFrame:CGRectMake(12, 44, w - 24, h - 44 - 52)];
     tv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
@@ -16697,8 +16697,8 @@ static NSInteger ACQQVipGuess(id o)
     h = 58 + n * 27 + 18;
     if (h > 372) h = 372;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self acOldSheet:@"历史播放" height:h stacked:YES];
+    w = card.frame.size.width;
 
     sv = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 58, w - 24, h - 58 - 12)];
     sv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
@@ -17300,11 +17300,11 @@ static UIImage *ACNELogoImage(void)
         if (!gQQHistory) gQQHistory = [NSMutableArray array];
     }
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self acOldSheet:((gMusicSrc == 1)
                                ? (ACNELogged() ? @"网易云音乐" : @"音乐播放器")
                                : (ACQQLogged() ? @"QQ音乐" : @"音乐播放器"))
                        height:392 stacked:YES];
+    w = card.frame.size.width;
     cw = w - 24;
     gMusicCard = card;
 
@@ -19055,8 +19055,8 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     UIView *card;
     CGFloat w, y;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self acOldSheet:@"帮助与更新" height:232 stacked:YES];
+    w = card.frame.size.width;
 
     y = 58;
 
@@ -19107,9 +19107,9 @@ static NSArray *ACChangelog(void)
     NSArray *list = ACChangelog();
     NSDictionary *e;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
-    iw = w - 36;
     card = [self acOldSheet:@"更新内容" height:408 stacked:YES];
+    w = card.frame.size.width;
+    iw = w - 36;
 
     sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 296)];
     sv.backgroundColor = [UIColor clearColor];
@@ -19166,8 +19166,8 @@ static NSArray *ACChangelog(void)
     UIButton *b;
     CGFloat w, qw;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     card = [self acOldSheet:@"打赏作者" height:436];
+    w = card.frame.size.width;
 
     t = [self label:@"感谢支持-扫码随意打赏"
                size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.58] bold:NO];
@@ -19452,9 +19452,8 @@ completionHandler:^(BOOL ok) {
     @"7  面板可拖动、双指缩放，长按卡片排序\n"
     @"8  识图卡「失败 开/关」＝关掉就不走失败分支";
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
-
     card = [self acOldSheet:@"使用说明" height:252 stacked:YES];
+    w = card.frame.size.width;
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
@@ -19649,29 +19648,8 @@ completionHandler:^(BOOL ok) {
     UILabel *sec;
     CGFloat w, y;
 
-    w = MIN(ACScreenBounds().size.width - 96, 242);
     card = [self acOldSheet:@"配置管理" height:278];
-
-    {
-        CGRect cf = card.frame;
-        CGRect sb = ACScreenBounds();
-
-        cf.size.width = w;
-        card.frame = cf;
-        card.center = [self sheetCenterForSize:cf.size];
-
-        for (UIView *v in card.subviews) {
-            CGRect vf = v.frame;
-
-            if (vf.size.height <= 1.0 && vf.size.width > w - 1.0) {
-                vf.size.width = w;
-                v.frame = vf;
-            } else if (vf.size.width > w - 1.0) {
-                vf.size.width = w - 40.0;
-                v.frame = vf;
-            }
-        }
-    }
+    w = card.frame.size.width;
 
     /* 关闭键已由统一头提供，这里不再重复加 */
 
@@ -19851,7 +19829,6 @@ completionHandler:^(BOOL ok) {
         items = [items subarrayWithRange:NSMakeRange(0, 5)];
     }
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
     /* 配置管理页不再放大按钮，直接从列表开始；导入页保留「从文件导入」 */
     hh = 52 + (manage ? 0 : 64) + items.count * 64 + 62;
     if (items.count == 0) hh += 44;
@@ -19860,6 +19837,7 @@ completionHandler:^(BOOL ok) {
     }
 
     card = [self acOldSheet:(manage ? @"配置管理" : @"导入配置") height:hh];
+    w = card.frame.size.width;
 
     y = 52;
     if (!manage) {
