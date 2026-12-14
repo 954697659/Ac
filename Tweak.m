@@ -2602,7 +2602,7 @@ static IMP gOrigOpenURL = NULL;
 static IMP gOrigOpenURL3 = NULL;
 static IMP gOrigCanOpenURL = NULL;
 
-/* ---------------- 跳过激励视频广告（AVPlayer 50 倍速） ----------------
+/* ---------------- 加速激励视频广告（AVPlayer 8 倍速） ----------------
    原理和那个越狱 dylib 一样：hook AVPlayer 的 setRate:，把播放速率抬到 50，
    激励视频一秒钟放完，等于跳过。开关关掉时把方法实现还原，绝不影响正常播放。 */
 static BOOL gAdSkip = NO;
@@ -2613,9 +2613,9 @@ static void ACAdSetRateHook(id self, SEL _cmd, float rate)
 {
     float r = rate;
 
-    /* 与那个越狱 dylib 完全一致：无条件把速率顶到 50.0（0x42480000），
-       连 setRate:0 也一起顶上去，广告一秒钟跑到尾巴就算跳过 */
-    if (gAdSkip) r = 50.0f;
+    /* 无条件把速率顶到 8.0（0x41000000），连 setRate:0 也一起顶上去，
+       广告几秒钟跑到尾巴就算跳过；8 倍比原 dylib 的 50 倍稳，不容易被播放器钳位 */
+    if (gAdSkip) r = 8.0f;
 
     if (gAdOrigSetRateFP) gAdOrigSetRateFP(self, _cmd, r);
 }
@@ -13773,7 +13773,7 @@ static BOOL ACLoadConfigFile(NSString *path)
             return;
         }
 
-        [self setHUD:(gAdSkip ? @"广告加速：开（视频 50 倍速）" : @"广告加速：关（恢复正常播放）")];
+        [self setHUD:(gAdSkip ? @"广告加速：开（视频 8 倍速）" : @"广告加速：关（恢复正常播放）")];
         return;
     }
 
@@ -13970,7 +13970,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     y = [self switchRowC:card y:y width:w height:34.0
                   title:@"加速激励视频广告"
-                    sub:@"广告视频 50 倍速秒播（AVPlayer）"
+                    sub:@"广告视频 8 倍速秒播（AVPlayer）"
                      on:gAdSkip rowTag:407 tapBlock:nil];
 
 
@@ -19723,7 +19723,7 @@ static NSArray *ACChangelog(void)
 {
     return @[
         @{@"v": @"2.0.1", @"d": @"2026-12-15",
-          @"log": @"增加加速激励视频广告开关：AVPlayer 播放速率顶到 50 倍速，广告视频秒播完（设置 → 插件功能）\n"
+          @"log": @"增加加速激励视频广告开关：AVPlayer 播放速率顶到 8 倍速，广告视频秒播完（设置 → 插件功能）\n"
                   @"修复 iPad 上人点 App 没反应、只有浮层能点的问题（触摸判定提前到窗口入口）\n"
                   @"修复框选界面 2 秒后自动消失、识字卡所有按钮点不动\n"
                   @"弹窗层级修正：弹窗压在面板之上、悬浮球永远最前、网页版登录页模态置顶\n"
