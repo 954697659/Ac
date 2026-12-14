@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.14";
+static NSString * const kACVersion     = @"1.13.23";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2768,23 +2768,95 @@ static BOOL ACQQPayVip(NSDictionary *o);
 @end
 
 /* 统一弹窗玻璃：黑蓝纯色底 + 1pt 冷蓝白细描边，无渐变 */
+/* 屏幕上是否已经有一层玻璃弹窗（只看带 9552 标记的容器，主面板不算） */
+static BOOL ACGlassScan(UIView *root, UIView *skip, NSInteger depth)
+{
+    NSArray *subs;
+    NSUInteger i, n;
+
+    if (!root) return NO;
+    if (depth > 24) return NO;
+
+    subs = root.subviews;
+    n = subs.count;
+
+    for (i = 0; i < n; i++) {
+        UIView *c = [subs objectAtIndex:i];
+
+        if (c.tag == 9552 && root != skip && !root.hidden && root.alpha > 0.05)
+            return YES;
+    }
+    for (i = 0; i < n; i++) {
+        if (ACGlassScan([subs objectAtIndex:i], skip, depth + 1)) return YES;
+    }
+
+    return NO;
+}
+
+static BOOL ACGlassStacked(UIView *v)
+{
+    NSArray *wins = [[UIApplication sharedApplication] windows];
+    NSUInteger i, n = wins.count;
+
+    for (i = 0; i < n; i++) {
+        if (ACGlassScan([wins objectAtIndex:i], v, 0)) return YES;
+    }
+
+    return NO;
+}
+
 static void ACGlassify(UIView *v, CGFloat r)
 {
     UIView *mk;
+    BOOL stacked;
 
     if (!v) return;
     if ([v viewWithTag:9552]) return;
 
-    v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.60];
+    /* 已经叠了一层弹窗：这一层压暗压实，别让下层内容透上来糊在一起 */
+    stacked = ACGlassStacked(v);
+
+    if (stacked) {
+        v.backgroundColor = [UIColor colorWithRed:0.098 green:0.104 blue:0.118 alpha:0.92];
+    } else {
+        v.backgroundColor = [ACGlassTint() colorWithAlphaComponent:0.60];
+    }
     v.layer.cornerRadius = r;
     v.layer.borderWidth = 1.0;
-    v.layer.borderColor = ACGlassEdge().CGColor;
+    v.layer.borderColor = (stacked ? [UIColor colorWithWhite:1.0 alpha:0.26]
+                                   : ACGlassEdge()).CGColor;
 
     mk = [[UIView alloc] initWithFrame:CGRectZero];
     mk.tag = 9552;
     mk.userInteractionEnabled = NO;
     mk.hidden = YES;
     [v addSubview:mk];
+}
+
+/* 底部那行提示：显示卡密的到期时间 */
+static NSString *ACCardExpText(void)
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    double t = [ud doubleForKey:@"AC_card_exp"];
+    NSString *code = [ud stringForKey:@"AC_card"];
+    NSDate *d;
+    NSDateFormatter *f;
+    NSString *txt;
+
+    if (t <= 0.0) return (code.length ? @"限时免费体验中···" : @"卡密未激活");
+
+    d = [NSDate dateWithTimeIntervalSince1970:t];
+    if ([d timeIntervalSinceNow] > 86400.0 * 3650.0) return @"卡密长期有效";
+
+    f = [[NSDateFormatter alloc] init];
+    f.dateFormat = @"yyyy-MM-dd HH:mm";
+    txt = [f stringFromDate:d];
+
+    if ([d timeIntervalSinceNow] < 0.0) {
+        return [NSString stringWithFormat:@"卡密已过期 %@", txt];
+    }
+
+    return [NSString stringWithFormat:@"卡密到期 %@", txt];
 }
 
 @implementation ACManager {
@@ -4238,20 +4310,21 @@ static BOOL ACSetSystemVolume(CGFloat v)
             }
             [_panelHeader addSubview:b];
         }
-        /* 右上三键：绿 / 黄 / 红 玻璃态（半透明同色底 + 同色描边 + 白图标） */
+        /* 右上三键：绿 / 黄 / 红 玻璃态（半透明同色底 + 同色描边 + 白图标），比左边三个略大、间距略宽 */
         NSArray *rc = @[[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0],
                         [UIColor colorWithRed:0.98 green:0.75 blue:0.24 alpha:1.0],
                         [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0]];
+        CGFloat rbd = 27.0, rgap = 9.0, rby = 2.5, rgi = 17.5;
 
         for (k = 0; k < 3; k++) {
             UIColor *cc = rc[(NSUInteger)k];
             UIButton *b = [self roundButton:rfb[(NSUInteger)k]
                                       color:[UIColor colorWithWhite:1.0 alpha:0.96]
                                      action:rs[k]];
-            UIImage *ic = ACSymW(rsym[(NSUInteger)k], 15.5, UIImageSymbolWeightSemibold);
+            UIImage *ic = ACSymW(rsym[(NSUInteger)k], rgi, UIImageSymbolWeightSemibold);
 
-            b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
-            b.layer.cornerRadius = bd / 2.0;
+            b.frame = CGRectMake(w - 14.0 - rbd - (2 - k) * (rbd + rgap), rby, rbd, rbd);
+            b.layer.cornerRadius = rbd / 2.0;
             b.backgroundColor = [cc colorWithAlphaComponent:0.20];
             b.layer.borderColor = cc.CGColor;
             b.layer.borderWidth = 1.5;
@@ -4263,7 +4336,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                                    initWithImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
 
                 [b setTitle:@"" forState:UIControlStateNormal];
-                iv.frame = CGRectMake((bd - gi) / 2.0, (bd - gi) / 2.0, gi, gi);
+                iv.frame = CGRectMake((rbd - rgi) / 2.0, (rbd - rgi) / 2.0, rgi, rgi);
                 iv.contentMode = UIViewContentModeScaleAspectFit;
                 iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
                 iv.userInteractionEnabled = NO;
@@ -4276,7 +4349,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         {
             UIView *hl = [[UIView alloc] initWithFrame:CGRectMake(14, 33, w - 28, 1)];
 
-            hl.backgroundColor = [ACPanelGrey() colorWithAlphaComponent:0.14];
+            hl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
             hl.userInteractionEnabled = NO;
             hl.tag = 9130;
             [_panelHeader addSubview:hl];
@@ -4310,12 +4383,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [_panelInner addSubview:_bar];
 
     _tipDot = [[UIView alloc] initWithFrame:CGRectMake(18, 7, 6, 6)];
-    _tipDot.backgroundColor = ACPanelGrey();
+    _tipDot.backgroundColor = [UIColor colorWithRed:0.30 green:0.85 blue:0.52 alpha:1.0];
     _tipDot.layer.cornerRadius = 3;
     _tipDot.userInteractionEnabled = NO;
     [_bar addSubview:_tipDot];
 
-    _tip = [self label:@"点「+」添加动作" size:10.5 color:[ACPanelGrey() colorWithAlphaComponent:0.50] bold:NO];
+    _tip = [self label:ACCardExpText() size:10.5
+                color:[UIColor colorWithRed:0.30 green:0.85 blue:0.52 alpha:0.92] bold:NO];
     _tip.frame = CGRectMake(30, 2, w - 48, 16);
     _tip.numberOfLines = 2;
     [_bar addSubview:_tip];
@@ -4406,7 +4480,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         }
         [_panel addSubview:hc];
 
-        _tip.text = @"点「+」添加动作 · 拖右下角可改大小";
+        _tip.text = ACCardExpText();
     }
 
     [self.window.rootViewController.view addSubview:_panel];
@@ -4857,10 +4931,31 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)updateRunBtn
 {
-    [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
-    _runBtn.backgroundColor = gRunning
-        ? [ACRedC() colorWithAlphaComponent:0.20]
-        : [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0] colorWithAlphaComponent:0.20];
+    {
+        /* 运行时这颗变暂停，暂停时又变回运行 */
+        UIImage *pic = gRunning ? ACSymW(@"pause.fill", 17.5, UIImageSymbolWeightSemibold) : nil;
+
+        if (pic) {
+            [_runBtn setImage:[pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+                     forState:UIControlStateNormal];
+            [_runBtn setTitle:@"" forState:UIControlStateNormal];
+            [_runBtn setTintColor:[UIColor colorWithWhite:1.0 alpha:0.97]];
+        } else {
+            [_runBtn setImage:nil forState:UIControlStateNormal];
+            [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
+        }
+    }
+    /* 实心红：底色压实一点，边框一起换成红，一眼看出正在跑 */
+    if (gRunning) {
+        _runBtn.backgroundColor = [ACRedC() colorWithAlphaComponent:0.55];
+        _runBtn.layer.borderColor = [ACRedC() colorWithAlphaComponent:0.95].CGColor;
+        _runBtn.layer.borderWidth = 2.0;
+    } else {
+        _runBtn.backgroundColor = [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0]
+                                    colorWithAlphaComponent:0.20];
+        _runBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0].CGColor;
+        _runBtn.layer.borderWidth = 1.5;
+    }
 }
 
 #pragma mark 列表渲染
@@ -4988,7 +5083,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     } else if (gEditTargetName) {
         _tip.text = [NSString stringWithFormat:@"下一个动作 → %@", gEditTargetName];
     } else {
-        _tip.text = gRunning ? @"运行中，循环执行" : @"点「+」添加动作 · 长按排序 · 左滑删除";
+        _tip.text = gRunning ? @"运行中，循环执行" : ACCardExpText();
     }
 }
 
@@ -6935,8 +7030,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:b];
     }
 
-    l = [self label:@"成功 · --" size:11.0
-             color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:YES];
+    l = [self label:@"------" size:11.0
+             color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:YES];
     l.frame = CGRectMake(x1 + 60.0, 169.0, w - 142.0 - x1 - 64.0, 13.0);
     ((UILabel *)l).textAlignment = NSTextAlignmentLeft;
     l.tag = 1203;
