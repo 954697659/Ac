@@ -13954,6 +13954,11 @@ static BOOL ACLoadConfigFile(NSString *path)
                      on:[self volKeysOn] rowTag:404 tapBlock:nil];
 
     y = [self switchRowC:card y:y width:w height:34.0
+                  title:@"系统点击模式"
+                    sub:@"仅限越狱有效（可防检测封号）"
+                     on:(gClickMode == 1) rowTag:405 tapBlock:nil];
+
+    y = [self switchRowC:card y:y width:w height:34.0
                   title:@"长按隐藏悬浮球"
                     sub:@"隐藏后三指显示悬浮球"
                      on:gScreenGuard rowTag:403 tapBlock:nil];
@@ -13964,12 +13969,7 @@ static BOOL ACLoadConfigFile(NSString *path)
                      on:gBlockBrowserJump rowTag:401 tapBlock:nil];
 
     y = [self switchRowC:card y:y width:w height:34.0
-                  title:@"系统点击模式"
-                    sub:@"仅限越狱有效（可防检测封号）"
-                     on:(gClickMode == 1) rowTag:405 tapBlock:nil];
-
-    y = [self switchRowC:card y:y width:w height:34.0
-                  title:@"跳过激励视频广告"
+                  title:@"加速激励视频广告"
                     sub:@"广告视频 50 倍速秒播（AVPlayer）"
                      on:gAdSkip rowTag:407 tapBlock:nil];
 
@@ -19723,7 +19723,8 @@ static NSArray *ACChangelog(void)
 {
     return @[
         @{@"v": @"2.0.1", @"d": @"2026-12-15",
-          @"log": @"修复 iPad 上人点 App 没反应、只有浮层能点的问题（触摸判定提前到窗口入口）\n"
+          @"log": @"增加加速激励视频广告开关：AVPlayer 播放速率顶到 50 倍速，广告视频秒播完（设置 → 插件功能）\n"
+                  @"修复 iPad 上人点 App 没反应、只有浮层能点的问题（触摸判定提前到窗口入口）\n"
                   @"修复框选界面 2 秒后自动消失、识字卡所有按钮点不动\n"
                   @"弹窗层级修正：弹窗压在面板之上、悬浮球永远最前、网页版登录页模态置顶\n"
                   @"界面：标题改为 Susan's lighter 并收紧间距、去掉标题铅笔；悬浮球快捷键改 80% 白玻璃；等待动作提示文案加强\n"
