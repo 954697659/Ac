@@ -3782,7 +3782,9 @@ static NSString *ACCardExpText(void)
         }
     }
 
-    busy = live || (_panel && !_panel.hidden) || _ballDockOpen;
+    /* 框选 / 取点界面开着的时候，这些全屏层是正在用的，不是孤儿 */
+    busy = (_mask != nil) || (_pickCard != nil) || (_tapCard != nil) ||
+           _pickingRect || live || (_panel && !_panel.hidden) || _ballDockOpen;
 
     for (v in root.subviews) {
         CGRect f = v.frame;
@@ -3792,6 +3794,7 @@ static NSString *ACCardExpText(void)
         if (f.size.width < sb.size.width - 2.0) continue;
         if (f.size.height < sb.size.height - 2.0) continue;
         if (v == _ball) continue;
+        if (v == _mask || v == _pickCard || v == _tapCard || v == _band) continue;
         if (v == _ballDim && _ballDockOpen) keep = YES;
 
         for (NSArray *pair in _sheetStack) {
@@ -10051,8 +10054,11 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!_mask || !_band) return;
 
     if (g.state == UIGestureRecognizerStateBegan) {
-        /* 框内及边角附近留给移动 / 缩放，只有明确在框外才重画 */
-        if (CGRectContainsPoint(CGRectInset(_pickRect, -26.0, -26.0), p)) {
+        /* 框内及边角附近留给移动 / 缩放，只有明确在框外才重画。
+           框本身太小（或还没框）的时候不能留这条缓冲带，否则一整个屏幕都算"框内"，
+           人就再也拖不出新框了 */
+        if (_pickRect.size.width >= 6.0 && _pickRect.size.height >= 6.0 &&
+            CGRectContainsPoint(CGRectInset(_pickRect, -26.0, -26.0), p)) {
             _pickMode = 0;
             return;
         }
@@ -10099,9 +10105,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
             br = CGRectMake(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
         }
         if (br.size.width < 3.0 || br.size.height < 3.0) {
-            br = _pickRect0;
-            [self pickApplyRect:br];
-            [self setHUD:@"框太小，已还原"];
+            CGRect keep = _pickRect0;
+
+            if (keep.size.width < 6.0 || keep.size.height < 6.0) {
+                keep = CGRectZero;   /* 原来那个框也是碎的，直接清掉，别卡住 */
+            }
+            [self pickApplyRect:keep];
+            [self setHUD:(keep.size.width < 6.0 ? @"框太小，重新拖一个" : @"框太小，已还原")];
             return;
         }
 
