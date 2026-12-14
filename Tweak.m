@@ -2679,13 +2679,22 @@ static UIImage *ACRewardQRImage(void)
        否则它会像一层玻璃盖住整个系统，人点哪都没反应（注入的点击却照样能打到）。 */
     {
         CGSize rb = self.rootViewController.view.bounds.size;
+        CGFloat sa = rb.width * rb.height;
+        UIView *p = v;
+        BOOL inPanel = NO;
 
-        if (rb.width > 0.0 && rb.height > 0.0 &&
-            v.frame.size.width >= rb.width - 2.0 &&
-            v.frame.size.height >= rb.height - 2.0 &&
-            v.subviews.count == 0) {
-            v.hidden = YES;
-            v.userInteractionEnabled = NO;
+        while (p) {
+            if (p.tag == 9760) {
+                inPanel = YES;
+                break;
+            }
+            p = p.superview;
+        }
+
+        /* 占屏 60% 以上的层，除了主面板一律不许接管：
+           否则随便一个铺满的底就是一层玻璃，人点哪都没反应 */
+        if (!inPanel && sa > 1.0 &&
+            v.frame.size.width * v.frame.size.height >= sa * 0.60) {
             gProbePass++;
             gProbeWho = ACProbeDesc(v);
             return nil;
@@ -3783,14 +3792,17 @@ static NSString *ACCardExpText(void)
 {
     if (g.state != UIGestureRecognizerStateBegan) return;
 
-    if (!gScreenGuard) {
-        [self setHUD:@"先在设置里打开「长按隐藏悬浮球」"];
-        return;
-    }
-
     UIImpactFeedbackGenerator *hb =
         [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [hb impactOccurred];
+
+    if (!gScreenGuard) {
+        /* 开关没开也允许：直接把整个浮层窗口收掉，用来判断点不动是不是浮层造成的。
+           切一下后台再回来（or 重进 App）就会恢复 */
+        [self stopTopWatchdog];
+        self.window.hidden = YES;
+        return;
+    }
 
     [self hideBallByPress];
 }
@@ -5206,6 +5218,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _panel = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - w) / 2,
                                                       (sb.size.height - h) / 2, w, h)];
+    _panel.tag = 9760;                 /* 唯一允许接管大面积区域的东西 */
     _panel.backgroundColor = [UIColor clearColor];
     _panel.layer.cornerRadius = 20;
     _panel.layer.shadowColor = [UIColor blackColor].CGColor;
