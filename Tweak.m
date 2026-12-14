@@ -3461,6 +3461,7 @@ static NSString *ACCardExpText(void)
             [self refreshList];
         }
 
+        [self ballDockClose];
         [self raiseOverlay];
     });
 }
@@ -3733,6 +3734,19 @@ static NSString *ACCardExpText(void)
         [self raiseOverlay];
         [self keepBallOnScreen];
 
+        /* 兜底体检：快捷按钮已经收起，却还有全屏 dim 亮着 —— 它是唯一能挡住整个 App 的层，直接关掉 */
+        if (!self->_ballDockOpen) {
+            UIView *host = self->_ball.superview;
+            UIView *v;
+
+            for (v in host.subviews) {
+                if (v.tag == 7778 && !v.hidden) {
+                    v.hidden = YES;
+                    v.userInteractionEnabled = NO;
+                }
+            }
+        }
+
         if (tick % 5 == 0) [self installRevealGestures];
     }];
     [[NSRunLoop mainRunLoop] addTimer:gTopWatchdogTimer forMode:NSRunLoopCommonModes];
@@ -3785,9 +3799,15 @@ static NSString *ACCardExpText(void)
     UITapGestureRecognizer *tap;
     UILongPressGestureRecognizer *lp;
 
-    /* 重建球时先把挂在旧球上的东西清干净，避免悬空 */
-    _ballDock = nil;
-    _ballDim = nil;
+    /* 重建球时先把挂在旧球上的东西真正摘掉：只置 nil 会让全屏 dim 留在窗口上吞掉所有触摸 */
+    if (_ballDim) {
+        [_ballDim removeFromSuperview];
+        _ballDim = nil;
+    }
+    if (_ballDock) {
+        [_ballDock removeFromSuperview];
+        _ballDock = nil;
+    }
     _ballPause = nil;
     _ballRipple1 = nil;
     _ballRipple2 = nil;
@@ -3941,6 +3961,7 @@ static NSString *ACCardExpText(void)
     if (_ballDock) { [_ballDock removeFromSuperview]; _ballDock = nil; }
 
     _ballDim = [[UIView alloc] initWithFrame:sb];
+    _ballDim.tag = 7778;
     _ballDim.backgroundColor = [UIColor clearColor];
     _ballDim.hidden = YES;
     {
@@ -4039,6 +4060,7 @@ static NSString *ACCardExpText(void)
     [self ballDockLayout];
     _ballDock.hidden = NO;
     _ballDim.hidden = NO;
+    _ballDim.userInteractionEnabled = YES;
     [_ball.superview bringSubviewToFront:_ballDock];
     [_ball.superview bringSubviewToFront:_ball];
     _ballDockOpen = YES;
@@ -4062,6 +4084,19 @@ static NSString *ACCardExpText(void)
     CGFloat dx;
 
     if (_ballDim) _ballDim.hidden = YES;
+
+    /* 兜底：重建球会把 dim 引用丢掉，残留在窗口上的那层会一直吞触摸 */
+    {
+        UIView *host = _ball.superview;
+        UIView *v;
+
+        for (v in host.subviews) {
+            if (v.tag == 7778) {
+                v.hidden = YES;
+                v.userInteractionEnabled = NO;
+            }
+        }
+    }
 
     if (!_ballDock || !_ballDockOpen) return;
 
