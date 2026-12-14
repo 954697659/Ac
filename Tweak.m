@@ -4002,9 +4002,9 @@ static NSString *ACCardExpText(void)
 {
     CGRect bf = _ball.frame;
     CGRect sb = ACScreenBounds();
-    CGFloat bw = 34.0, gap = 9.0, labH = 13.0;
+    CGFloat bw = 34.0, gap = 13.0, labH = 13.0;
     BOOL toLeft = (CGRectGetMidX(bf) > sb.size.width / 2.0);
-    CGFloat w = bw * 2.0 + gap;
+    CGFloat w = bw * 2.0 + gap + 7.0;   /* 标签比按钮宽 7，一起算进占用宽 */
     CGFloat h = bw + 2.0 + labH;
     CGFloat x = toLeft ? (bf.origin.x - gap - w) : (CGRectGetMaxX(bf) + gap);
     NSInteger i;
@@ -4019,7 +4019,7 @@ static NSString *ACCardExpText(void)
         CGFloat bx = toLeft ? (i == 0 ? 0.0 : bw + gap) : (i == 0 ? bw + gap : 0.0);
 
         b.frame = CGRectMake(bx, 0, bw, bw);
-        t.frame = CGRectMake(bx - 5.0, bw + 2.0, bw + 10.0, labH);
+        t.frame = CGRectMake(bx - 3.5, bw + 2.0, bw + 7.0, labH);
     }
 }
 
