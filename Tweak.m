@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.23";
+static NSString * const kACVersion     = @"1.13.20";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4349,7 +4349,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         {
             UIView *hl = [[UIView alloc] initWithFrame:CGRectMake(14, 33, w - 28, 1)];
 
-            hl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+            hl.backgroundColor = [ACPanelGrey() colorWithAlphaComponent:0.14];
             hl.userInteractionEnabled = NO;
             hl.tag = 9130;
             [_panelHeader addSubview:hl];
@@ -4931,31 +4931,10 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)updateRunBtn
 {
-    {
-        /* 运行时这颗变暂停，暂停时又变回运行 */
-        UIImage *pic = gRunning ? ACSymW(@"pause.fill", 17.5, UIImageSymbolWeightSemibold) : nil;
-
-        if (pic) {
-            [_runBtn setImage:[pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
-                     forState:UIControlStateNormal];
-            [_runBtn setTitle:@"" forState:UIControlStateNormal];
-            [_runBtn setTintColor:[UIColor colorWithWhite:1.0 alpha:0.97]];
-        } else {
-            [_runBtn setImage:nil forState:UIControlStateNormal];
-            [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
-        }
-    }
-    /* 实心红：底色压实一点，边框一起换成红，一眼看出正在跑 */
-    if (gRunning) {
-        _runBtn.backgroundColor = [ACRedC() colorWithAlphaComponent:0.55];
-        _runBtn.layer.borderColor = [ACRedC() colorWithAlphaComponent:0.95].CGColor;
-        _runBtn.layer.borderWidth = 2.0;
-    } else {
-        _runBtn.backgroundColor = [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0]
-                                    colorWithAlphaComponent:0.20];
-        _runBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0].CGColor;
-        _runBtn.layer.borderWidth = 1.5;
-    }
+    [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
+    _runBtn.backgroundColor = gRunning
+        ? [ACRedC() colorWithAlphaComponent:0.20]
+        : [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0] colorWithAlphaComponent:0.20];
 }
 
 #pragma mark 列表渲染
