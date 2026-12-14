@@ -63,8 +63,10 @@ static BOOL ACFrameStale(CFAbsoluteTime tSnap)
     /* 记完必须立刻失败：这个手势如果一直停在 Possible，UIKit 会为了等它的结果
        把整窗触摸一直挂着，表现为「人点哪都没反应」（注入的点击走另一条路，照样能打） */
     if (self.state == UIGestureRecognizerStatePossible) {
-        /* state 是只读属性，只能走 KVC 置成 Failed */
-        [self setValue:@(UIGestureRecognizerStateFailed) forKey:@"state"];
+        /* state 是只读属性，只能走 KVC 置成 Failed；包一层免得个别系统上抛异常 */
+        @try {
+            [self setValue:@(UIGestureRecognizerStateFailed) forKey:@"state"];
+        } @catch (NSException *e) { }
     }
 }
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event
@@ -2555,6 +2557,17 @@ static double ACBestZNCC(const uint8_t *s, int sw, int sh,
 }
 @end
 
+/* 触摸侦察：窗口每被问一次「这一点归谁」就记一笔，一眼能看出是谁在挡 */
+static NSInteger gProbeHit = 0;
+static NSInteger gProbePass = 0;
+static NSString *gProbeWho = nil;
+
+static NSString *ACProbeText(void)
+{
+    return [NSString stringWithFormat:@"触摸%ld 放行%ld %@",
+            (long)gProbeHit, (long)gProbePass, (gProbeWho.length ? gProbeWho : @"—")];
+}
+
 @interface ACRootVC : UIViewController
 @end
 
@@ -2627,9 +2640,23 @@ static UIImage *ACRewardQRImage(void)
     UIView *v = [super hitTest:point withEvent:event];
     CGSize bs = self.bounds.size;
 
-    if (!v) return nil;
-    if (v == self) return nil;
-    if (v == self.rootViewController.view) return nil;
+    gProbeHit++;
+
+    if (!v) {
+        gProbePass++;
+        gProbeWho = @"空";
+        return nil;
+    }
+    if (v == self) {
+        gProbePass++;
+        gProbeWho = @"窗口自己";
+        return nil;
+    }
+    if (v == self.rootViewController.view) {
+        gProbePass++;
+        gProbeWho = @"容器";
+        return nil;
+    }
 
     /* 满屏的纯遮罩：不许它接管触摸，就地关掉再放行给下面的 App。
        否则它会像一层玻璃盖住整个系统，人点哪都没反应（注入的点击却照样能打到）。 */
@@ -2639,10 +2666,13 @@ static UIImage *ACRewardQRImage(void)
         if (v.tag == 7777 || v.tag == 7778 || v.subviews.count == 0) {
             v.hidden = YES;
             v.userInteractionEnabled = NO;
+            gProbePass++;
+            gProbeWho = [NSString stringWithFormat:@"满屏%@#%ld", NSStringFromClass([v class]), (long)v.tag];
             return nil;
         }
     }
 
+    gProbeWho = [NSString stringWithFormat:@"接管%@#%ld", NSStringFromClass([v class]), (long)v.tag];
     return v;
 }
 - (BOOL)canBecomeKeyWindow
@@ -3755,7 +3785,22 @@ static NSString *ACCardExpText(void)
 
 - (void)installRevealGestures
 {
-    if (!gScreenGuard) return;
+    /* 球露着的时候绝不在别人的窗口上挂手势：三指双击会把单指触摸一起拖住 */
+    if (!gScreenGuard || !gBallHidden) {
+        for (UIWindow *cw in [UIApplication sharedApplication].windows) {
+            if (!cw || cw == self.window) continue;
+            if (cw.windowLevel > 1000.0) continue;
+            if (!objc_getAssociatedObject(cw, "acReveal")) continue;
+
+            for (UIGestureRecognizer *rg in [cw.gestureRecognizers copy]) {
+                if (![rg isKindOfClass:[UITapGestureRecognizer class]]) continue;
+                if (((UITapGestureRecognizer *)rg).numberOfTouchesRequired != 3) continue;
+                [cw removeGestureRecognizer:rg];
+            }
+            objc_setAssociatedObject(cw, "acReveal", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
 
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
         if (!w || w == self.window) continue;
@@ -3824,6 +3869,11 @@ static NSString *ACCardExpText(void)
         [self raiseOverlay];
         [self keepBallOnScreen];
         [self healOverlayTouch];
+
+        if (self->_tip && self->_panel && !self->_panel.hidden) {
+            self->_tip.text = [NSString stringWithFormat:@"%@ · %@",
+                               ACCardExpText(), ACProbeText()];
+        }
 
         /* 兜底体检：快捷按钮已经收起，却还有全屏 dim 亮着 —— 它是唯一能挡住整个 App 的层，直接关掉 */
         if (!self->_ballDockOpen) {
