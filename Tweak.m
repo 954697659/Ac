@@ -2848,7 +2848,6 @@ static NSString *ACQQAvatarURL(void)
 - (void)onPickCornerPan:(UIPanGestureRecognizer *)g;
 - (void)onPickCardPan:(UIPanGestureRecognizer *)g;
 - (void)onPickBandLong:(UILongPressGestureRecognizer *)g;
-- (void)onPickCardPan:(UIPanGestureRecognizer *)g;
 - (void)onPickPinch:(UIPinchGestureRecognizer *)g;
 - (void)onMaskDoubleTap:(UITapGestureRecognizer *)g;
 - (void)onPickTwoPan:(UIPanGestureRecognizer *)g;
@@ -10177,59 +10176,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 }
 
-- (void)onPickCardPan:(UIPanGestureRecognizer *)g
-{
-    UIView *card = g.view;
-    CGRect sb = ACScreenBounds();
-    CGSize s;
-    CGPoint p = [g locationInView:_mask];
-    CGPoint c;
-
-    if (!card) return;
-
-    s = card.frame.size;
-
-    if (g.state == UIGestureRecognizerStateBegan) {
-        UIView *v = [card hitTest:[g locationInView:card] withEvent:nil];
-        BOOL blocked = NO;
-
-        while (v && v != card) {
-            if ([v isKindOfClass:[UIControl class]] || v.tag == 9650) {
-                blocked = YES;
-                break;
-            }
-            v = v.superview;
-        }
-
-        _pickCardDragOn = !blocked;
-        if (!_pickCardDragOn) return;
-
-        _pickCardHome = card.center;
-        _pickCardPt = p;
-        card.alpha = 0.94;
-        return;
-    }
-
-    if (g.state == UIGestureRecognizerStateChanged) {
-        if (!_pickCardDragOn) return;
-
-        c = CGPointMake(_pickCardHome.x + (p.x - _pickCardPt.x),
-                        _pickCardHome.y + (p.y - _pickCardPt.y));
-        c.x = MAX(s.width / 2.0 + 6.0, MIN(sb.size.width - s.width / 2.0 - 6.0, c.x));
-        c.y = MAX(s.height / 2.0 + 26.0, MIN(sb.size.height - s.height / 2.0 - 10.0, c.y));
-        card.center = c;
-        return;
-    }
-
-    if (g.state == UIGestureRecognizerStateEnded ||
-        g.state == UIGestureRecognizerStateCancelled ||
-        g.state == UIGestureRecognizerStateFailed) {
-        if (!_pickCardDragOn) return;
-        _pickCardDragOn = NO;
-        card.alpha = 1.0;
-    }
-}
-
 - (void)onPickTwoHold:(UILongPressGestureRecognizer *)g
 {
     CGRect sb = ACScreenBounds();
@@ -10356,19 +10302,46 @@ static BOOL ACSetSystemVolume(CGFloat v)
 {
     UIView *card = g.view;
     CGPoint t = [g translationInView:_mask];
-    CGPoint c = card.center;
+    CGPoint c;
     CGRect sb = ACScreenBounds();
-    CGSize s = card.frame.size;
+    CGSize s;
 
-    if (g.state != UIGestureRecognizerStateChanged) return;
+    if (!card) return;
+    s = card.frame.size;
 
-    c.x += t.x;
-    c.y += t.y;
-    c.x = MAX(s.width / 2.0 + 4.0, MIN(sb.size.width - s.width / 2.0 - 4.0, c.x));
-    c.y = MAX(s.height / 2.0 + 24.0, MIN(sb.size.height - s.height / 2.0 - 10.0, c.y));
+    /* 按下去就算「要拖」，但落在按钮/滑块上的不算，避免误拖面板 */
+    if (g.state == UIGestureRecognizerStateBegan) {
+        UIView *v = [card hitTest:[g locationInView:card] withEvent:nil];
+        BOOL blocked = NO;
 
-    card.center = c;
-    [g setTranslation:CGPointZero inView:_mask];
+        while (v && v != card) {
+            if ([v isKindOfClass:[UIControl class]] || v.tag == 9650) {
+                blocked = YES;
+                break;
+            }
+            v = v.superview;
+        }
+        _pickCardDragOn = !blocked;
+        card.alpha = (blocked ? 1.0 : 0.94);
+        return;
+    }
+
+    if (g.state == UIGestureRecognizerStateChanged) {
+        if (!_pickCardDragOn) return;
+
+        c = card.center;
+        c.x += t.x;
+        c.y += t.y;
+        c.x = MAX(s.width / 2.0 + 4.0, MIN(sb.size.width - s.width / 2.0 - 4.0, c.x));
+        c.y = MAX(s.height / 2.0 + 24.0, MIN(sb.size.height - s.height / 2.0 - 10.0, c.y));
+
+        card.center = c;
+        [g setTranslation:CGPointZero inView:_mask];
+        return;
+    }
+
+    _pickCardDragOn = NO;
+    card.alpha = 1.0;
 }
 
 - (void)onPickReload:(UIButton *)b
@@ -10507,7 +10480,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     UIView *root = self.window.rootViewController.view;
     UIView *card = [root viewWithTag:8888];
     UIView *grip = [root viewWithTag:8889];
-    UIView *tip = [root viewWithTag:8890];
+    UILabel *tip = (UILabel *)[root viewWithTag:8890];
     UIView *no = [root viewWithTag:8893];
     UIView *ok = [root viewWithTag:8894];
     CGRect sb = ACScreenBounds();
@@ -19022,6 +18995,8 @@ static NSArray *ACChangelog(void)
         @{@"v": @"1.2.1", @"d": @"2026-12-14",
           @"log": @"增加识字功能\n"
                   @"优化识图功能：全局 / 区域 / 取点窗口 / 悬浮球展开等功能优化…"},
+        @{@"v": @"1.2.0", @"d": @"2026-12-12",
+          @"log": @"添加音乐模块功能"},
         @{@"v": @"1.1.1", @"d": @"2026-12-11",
           @"log": @"修复编译报错：UIControl 方法误用在 UIView 上\n"
                   @"清掉已删除方法的残留声明"},
