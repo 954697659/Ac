@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.22";
+static NSString * const kACVersion     = @"1.13.23";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4944,32 +4944,39 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)updateRunBtn
 {
-    /* 运行键的图标是按钮里独立的 UIImageView（tag 9150），要改它本体 */
-    UIImageView *riv = (UIImageView *)[_runBtn viewWithTag:9150];
+    UIColor *grn = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0];
+
+    /* 底部 dock 的运行键：文字切换 + 底色 */
+    [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
+    _runBtn.backgroundColor = gRunning ? [ACRedC() colorWithAlphaComponent:0.55]
+                                       : [grn colorWithAlphaComponent:0.20];
+    _runBtn.layer.borderColor = (gRunning ? ACRedC() : grn).CGColor;
+    _runBtn.layer.borderWidth = gRunning ? 2.0 : 1.5;
+
+    /* 顶栏右上那颗绿键（tag 9120）：图标是独立 UIImageView（9150） */
+    UIButton *top = (UIButton *)[_panelHeader viewWithTag:9120];
+    if (![top isKindOfClass:[UIButton class]]) return;
+
+    UIImageView *riv = (UIImageView *)[top viewWithTag:9150];
     UIImage *pic = ACSymW(gRunning ? @"pause.fill" : @"play.fill", 15.5,
                           UIImageSymbolWeightSemibold);
 
-    if (pic) {
-        riv.hidden = NO;
-        riv.image = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        riv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
-        [_runBtn setTitle:@"" forState:UIControlStateNormal];
-    } else {
-        riv.hidden = YES;
-        [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
+    if (riv) {
+        if (pic) {
+            riv.hidden = NO;
+            riv.image = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            riv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+            [top setTitle:@"" forState:UIControlStateNormal];
+        } else {
+            riv.hidden = YES;
+            [top setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
+        }
     }
 
-    /* 运行时压实成实心红，停下来恢复绿 */
-    if (gRunning) {
-        _runBtn.backgroundColor = [ACRedC() colorWithAlphaComponent:0.55];
-        _runBtn.layer.borderColor = [ACRedC() colorWithAlphaComponent:0.95].CGColor;
-        _runBtn.layer.borderWidth = 2.0;
-    } else {
-        _runBtn.backgroundColor = [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0]
-                                    colorWithAlphaComponent:0.20];
-        _runBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0].CGColor;
-        _runBtn.layer.borderWidth = 1.5;
-    }
+    top.backgroundColor = gRunning ? [ACRedC() colorWithAlphaComponent:0.55]
+                                   : [grn colorWithAlphaComponent:0.20];
+    top.layer.borderColor = (gRunning ? ACRedC() : grn).CGColor;
+    top.layer.borderWidth = gRunning ? 2.0 : 1.0;
 }
 
 #pragma mark 列表渲染
