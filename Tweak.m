@@ -59,6 +59,13 @@ static BOOL ACFrameStale(CFAbsoluteTime tSnap)
 {
     [super touchesBegan:touches withEvent:event];
     ACNoteUserTouch();
+
+    /* 记完必须立刻失败：这个手势如果一直停在 Possible，UIKit 会为了等它的结果
+       把整窗触摸一直挂着，表现为「人点哪都没反应」（注入的点击走另一条路，照样能打） */
+    if (self.state == UIGestureRecognizerStatePossible) {
+        /* state 是只读属性，只能走 KVC 置成 Failed */
+        [self setValue:@(UIGestureRecognizerStateFailed) forKey:@"state"];
+    }
 }
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event
 {
@@ -2618,8 +2625,24 @@ static UIImage *ACRewardQRImage(void)
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
 {
     UIView *v = [super hitTest:point withEvent:event];
+    CGSize bs = self.bounds.size;
+
+    if (!v) return nil;
     if (v == self) return nil;
     if (v == self.rootViewController.view) return nil;
+
+    /* 满屏的纯遮罩：不许它接管触摸，就地关掉再放行给下面的 App。
+       否则它会像一层玻璃盖住整个系统，人点哪都没反应（注入的点击却照样能打到）。 */
+    if (bs.width > 0.0 && bs.height > 0.0 &&
+        v.frame.size.width >= bs.width - 2.0 &&
+        v.frame.size.height >= bs.height - 2.0) {
+        if (v.tag == 7777 || v.tag == 7778 || v.subviews.count == 0) {
+            v.hidden = YES;
+            v.userInteractionEnabled = NO;
+            return nil;
+        }
+    }
+
     return v;
 }
 - (BOOL)canBecomeKeyWindow
