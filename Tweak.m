@@ -8536,7 +8536,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         UIImage *shot = nil;
-        UIImage *full = nil;
+        __block UIImage *full = nil;
         CGPoint off = CGPointZero;
         NSArray *hits = nil;
 
