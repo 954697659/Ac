@@ -7030,7 +7030,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [root addSubview:dim];
 
     w = MIN(sb.size.width - 24.0, 320.0);
-    h = 240.0;
+    h = 270.0;
 
     if (!gFindCardLoaded) {
         NSDictionary *d = nil;
@@ -7165,7 +7165,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (regional) {
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(x2, 44.0, 65.0, 22.0);
+    b.frame = CGRectMake(x2, 74.0, 65.0, 22.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
     b.layer.cornerRadius = 11.0;
     b.layer.borderWidth = 1.0;
@@ -7179,7 +7179,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:b];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(x2 + 75.0, 44.0, 66.0, 22.0);
+    b.frame = CGRectMake(x2 + 75.0, 74.0, 66.0, 22.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
     b.layer.cornerRadius = 11.0;
     b.layer.borderWidth = 1.0;
@@ -7195,7 +7195,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     /* ---------- 左栏：实时预览 ---------- */
-    pv = [[UIView alloc] initWithFrame:CGRectMake(x1, 38.0, cw, 90.0)];
+    pv = [[UIView alloc] initWithFrame:CGRectMake(x1, 68.0, cw, 90.0)];
     pv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.045];
     pv.layer.cornerRadius = 12.0;
     pv.layer.borderWidth = 1.0;
@@ -7219,14 +7219,14 @@ static BOOL ACSetSystemVolume(CGFloat v)
     }
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(x1, 38.0, cw, 90.0);
+    b.frame = CGRectMake(x1, 68.0, cw, 90.0);
     b.backgroundColor = [UIColor clearColor];
     [b addTarget:self action:@selector(onFindPick:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:b];
 
     /* 匹配状态胶囊（点一下测一次） */
     pill = [UIButton buttonWithType:UIButtonTypeCustom];
-    pill.frame = CGRectMake(x1, 132.0, cw, 26.0);
+    pill.frame = CGRectMake(x1, 162.0, cw, 26.0);
     pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
     pill.layer.cornerRadius = 13.0;
     pill.layer.borderWidth = 1.0;
@@ -7272,7 +7272,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:b];
 
     /* ---------- 右栏：参数 ---------- */
-    y = 169.0;
+    y = 199.0;
 
     l = [self label:@"匹配阈值" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.95] bold:NO];
     l.frame = CGRectMake(x1, y, 56.0, 14.0);
@@ -7323,7 +7323,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
     [card addSubview:sl];
 
-    y = 76.0;
+    y = 106.0;
 
     l = [self label:@"匹配成功后点击" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.75] bold:NO];
     l.frame = CGRectMake(x2, y, cw - 46.0, 24.0);
@@ -7354,7 +7354,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addSubview:b];
     }
 
-    y = 102.0;
+    y = 132.0;
 
     l = [self label:@"未匹配时 隔几秒再找" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.75] bold:NO];
     l.frame = CGRectMake(x2, y, cw - 56.0, 24.0);
@@ -7377,7 +7377,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
  forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:b];
 
-    y = 128.0;
+    y = 158.0;
 
     l = [self label:@"最多重试几次" size:11 color:[UIColor colorWithWhite:1.0 alpha:0.75] bold:NO];
     l.frame = CGRectMake(x2, y, cw - 56.0, 24.0);
@@ -7403,7 +7403,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     l = [self label:@"------" size:11.0
              color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:YES];
-    l.frame = CGRectMake(x1 + 60.0, 169.0, w - 142.0 - x1 - 64.0, 13.0);
+    l.frame = CGRectMake(x1 + 60.0, 199.0, w - 142.0 - x1 - 64.0, 13.0);
     ((UILabel *)l).textAlignment = NSTextAlignmentLeft;
     l.tag = 1203;
     [card addSubview:l];
@@ -7413,7 +7413,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                                    : [UIColor colorWithRed:1.00 green:0.34 blue:0.38 alpha:1.0]);
 
         /* 阈值标题留着，结果跟在它右边：「成功 相似度最高0.96」 */
-        l.frame = CGRectMake(x1 + 60.0, 169.0, w - 142.0 - x1 - 64.0, 13.0);
+        l.frame = CGRectMake(x1 + 60.0, 199.0, w - 142.0 - x1 - 64.0, 13.0);
         ((UILabel *)l).font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
         ((UILabel *)l).adjustsFontSizeToFitWidth = YES;
         ((UILabel *)l).minimumScaleFactor = 0.70;
@@ -7424,13 +7424,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (!has) {
         l = [self label:@"先选一张要识别的图"
                     size:9 color:[UIColor colorWithWhite:1.0 alpha:0.34] bold:NO];
-        l.frame = CGRectMake(x2, 169.0, cw, 12.0);
+        l.frame = CGRectMake(x2, 199.0, cw, 12.0);
         [card addSubview:l];
     }
 
     /* ---------- 底部 ---------- */
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(14.0, 206.0, (w - 38.0) / 2.0, 24.0);
+    b.frame = CGRectMake(14.0, 236.0, (w - 38.0) / 2.0, 24.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
     b.layer.cornerRadius = 12.0;
     b.layer.borderWidth = 1.0;
@@ -7443,7 +7443,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:b];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(14.0 + (w - 38.0) / 2.0 + 10.0, 206.0, (w - 38.0) / 2.0, 24.0);
+    b.frame = CGRectMake(14.0 + (w - 38.0) / 2.0 + 10.0, 236.0, (w - 38.0) / 2.0, 24.0);
     b.backgroundColor = blue;
     b.layer.cornerRadius = 12.0;
     b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
