@@ -2641,12 +2641,24 @@ static UIImage *ACRewardQRImage(void)
 @protocol ACDockKnower <NSObject>
 - (BOOL)dockExpanded;
 - (BOOL)panelOpen;
+- (BOOL)picking;
 @end
 
 @interface ACPassWindow : UIWindow
 @end
 
 static BOOL gInPointInside = NO;
+
+/* 正在框选区域 / 取点的时候，整窗都得能收触摸 */
+static BOOL ACUIPicking(void)
+{
+    __weak id u = gUI;
+
+    if (u && [u respondsToSelector:@selector(picking)]) {
+        return [(id<ACDockKnower>)u picking];
+    }
+    return NO;
+}
 
 @implementation ACPassWindow
 
@@ -2660,6 +2672,9 @@ static BOOL gInPointInside = NO;
     UIView *v;
 
     if (![super pointInside:point withEvent:event]) return NO;
+
+    /* 正在框选 / 取点：整窗参与，否则框根本拖不动 */
+    if (ACUIPicking()) return YES;
 
     /* 快捷键展开了：整窗参与，让它那层遮罩能收掉“点空白关掉快捷键” */
     {
@@ -2693,6 +2708,12 @@ static BOOL gInPointInside = NO;
             return nil;
         }
         return v;
+    }
+
+    /* 框选 / 取点：任何层都得能接住手指，否则拖不出框 */
+    if (ACUIPicking()) {
+        gProbeWho = ACProbeDesc(v);
+        return v ? v : self.rootViewController.view;
     }
 
     if (!v) {
@@ -2930,6 +2951,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)reattachOverlay;
 - (BOOL)dockExpanded;
 - (BOOL)panelOpen;
+- (BOOL)picking;
 - (void)syncPanelMask;
 - (void)stopTopWatchdog;
 - (void)prepareForLeave;
@@ -3672,6 +3694,15 @@ static NSString *ACCardExpText(void)
 {
     if (!_panel) return NO;
     return _panelOpen && !_panel.hidden;
+}
+
+- (BOOL)picking
+{
+    if (_mask) return YES;
+    if (_pickCard) return YES;
+    if (_tapCard) return YES;
+    if (_pickingRect) return YES;
+    return NO;
 }
 
 - (void)reattachOverlay
