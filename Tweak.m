@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.24";
+static NSString * const kACVersion     = @"1.13.25";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4150,13 +4150,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
     CAGradientLayer *sheen = [CAGradientLayer layer];
 
     [b setTitle:glyph forState:UIControlStateNormal];
-    [b setTitleColor:color forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
     b.titleLabel.font = ACMon(18.0);
-    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.035];
+    b.backgroundColor = [color colorWithAlphaComponent:0.50];
     b.layer.cornerRadius = 23;
     b.layer.masksToBounds = YES;
-    b.layer.borderWidth = 1.0;
-    b.layer.borderColor = [color colorWithAlphaComponent:0.42].CGColor;
+    b.layer.borderWidth = 1.5;
+    b.layer.borderColor = color.CGColor;
 
     (void)sheen;
 
@@ -4408,7 +4408,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         _runBtn = [self roundButton:@"▶" color:ACGreen() action:@selector(onRun)];
         _runBtn.titleLabel.font = ACMon(16.0);
         [_runBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
-        _runBtn.backgroundColor = [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0] colorWithAlphaComponent:0.20];
+        _runBtn.backgroundColor = [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0] colorWithAlphaComponent:0.50];
         _runBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0].CGColor;
         _runBtn.layer.borderWidth = 1.5;
 
