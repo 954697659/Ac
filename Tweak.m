@@ -13115,6 +13115,11 @@ static BOOL ACLoadConfigFile(NSString *path)
     sw.on = on;
     sw.tag = 306;
     sw.transform = CGAffineTransformMakeScale(swS, swS);
+    /* 白色描边：玻璃底上开关边界更清楚 */
+    sw.layer.cornerRadius = 15.5;
+    sw.layer.borderWidth = 1.0;
+    sw.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.62].CGColor;
+    sw.layer.masksToBounds = NO;
     [sw addTarget:self action:@selector(onSwitchRowToggle:) forControlEvents:UIControlEventValueChanged];
     [b addSubview:sw];
 
@@ -17244,6 +17249,34 @@ static UIImage *ACNELogoImage(void)
     return [UIImage imageWithData:d scale:6];
 }
 
+/* 音乐卡：按住标题区整卡拖动，位置随手放；列表区不抢手势，照样滚 */
+static CGPoint gMusicCardHome = CGPointZero;
+
+- (void)onMusicCardPan:(UIPanGestureRecognizer *)g
+{
+    UIView *card = g.view.superview;
+    UIView *root = self.window.rootViewController.view;
+    CGRect sb = ACScreenBounds();
+    CGPoint p, c;
+    CGSize sz;
+
+    if (!card || !root) return;
+
+    sz = card.frame.size;
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        gMusicCardHome = card.center;
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateChanged) return;
+
+    p = [g translationInView:root];
+    c = CGPointMake(gMusicCardHome.x + p.x, gMusicCardHome.y + p.y);
+    c.x = MAX(sz.width / 2.0 + 6.0, MIN(sb.size.width - sz.width / 2.0 - 6.0, c.x));
+    c.y = MAX(sz.height / 2.0 + 20.0, MIN(sb.size.height - sz.height / 2.0 - 10.0, c.y));
+    card.center = c;
+}
+
 - (void)onMusicPlayer
 {
     UIView *card;
@@ -17264,6 +17297,19 @@ static UIImage *ACNELogoImage(void)
     w = card.frame.size.width;
     cw = w - 24;
     gMusicCard = card;
+
+    /* 顶部 44pt 空白条当拖动把手：只有这里按住才移卡 */
+    {
+        UIView *strip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 44.0)];
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
+            initWithTarget:self action:@selector(onMusicCardPan:)];
+
+        strip.backgroundColor = [UIColor clearColor];
+        strip.tag = 7850;
+        pan.cancelsTouchesInView = NO;
+        [strip addGestureRecognizer:pan];
+        [card insertSubview:strip atIndex:0];
+    }
 
     card.layer.cornerRadius = 22;
     card.layer.masksToBounds = NO;
