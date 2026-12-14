@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.12";
+static NSString * const kACVersion     = @"1.13.14";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -8206,6 +8206,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (_pickRect.size.width > 2.0 && _pickRect.size.height > 2.0) {
         [self pickApplyRect:_pickRect];
     }
+
+    /* 框选界面用它自己那四颗角，画面一动也要贴回去 */
+    if ([_mask viewWithTag:91]) [self movePickCorners];
 }
 
 - (void)pickMoveSizeTag
@@ -8411,6 +8414,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         while (w && w != _mask) {
             if (w.tag >= 9621 && w.tag <= 9624) return NO;
+            /* 底部两颗按钮不接手势，不然点确认会顺手画出个零尺寸框 */
+            if (w.tag == 9915 || w.tag == 9916) return NO;
             w = w.superview;
         }
         return YES;
@@ -18122,6 +18127,7 @@ completionHandler:^(BOOL ok) {
     }
 
     _band = [[UIView alloc] initWithFrame:CGRectZero];
+    _band.tag = 9605;   /* 和取点窗共用一套映射，缩放时框和四角一起跟内容走 */
     _band.backgroundColor = [UIColor colorWithRed:0.20 green:0.55 blue:1.0 alpha:0.28];
     _band.layer.borderWidth = 1.5;
     _band.layer.borderColor = [UIColor colorWithRed:0.40 green:0.75 blue:1.0 alpha:1.0].CGColor;
@@ -18245,18 +18251,33 @@ completionHandler:^(BOOL ok) {
         [_mask addSubview:lb];
     }
 
-    /* 底部不再压一整条取消/确认，只留右下角一颗确认键，双击空白可取消 */
+    /* 底部两颗胶囊：左取消右确认，取代原来右下角那颗圆勾 */
     {
         CGRect sb2 = ACScreenBounds();
+        CGFloat bw = 131.0, bh = 36.0, gap = 10.0;
+        CGFloat x0 = (sb2.size.width - (bw * 2.0 + gap)) / 2.0;
+        CGFloat by = sb2.size.height - bh - 132.0;
+        UIButton *no = [UIButton buttonWithType:UIButtonTypeCustom];
         UIButton *ok = [UIButton buttonWithType:UIButtonTypeCustom];
 
-        ok.frame = CGRectMake(sb2.size.width - 74.0, sb2.size.height - 156.0, 56.0, 56.0);
-        ok.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-        ok.layer.cornerRadius = 28.0;
-        ok.layer.borderWidth = 1.0;
-        ok.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.34].CGColor;
-        ok.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
-        [ok setTitle:@"✓" forState:UIControlStateNormal];
+        no.frame = CGRectMake(x0, by, bw, bh);
+        no.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        no.layer.cornerRadius = bh / 2.0;
+        no.layer.borderWidth = 1.0;
+        no.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.34].CGColor;
+        no.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightMedium];
+        [no setTitle:@"取消" forState:UIControlStateNormal];
+        [no setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.92] forState:UIControlStateNormal];
+        no.tag = 9915;
+        [no addTarget:self action:@selector(cancelPick:)
+     forControlEvents:UIControlEventTouchUpInside];
+        [_mask addSubview:no];
+
+        ok.frame = CGRectMake(x0 + bw + gap, by, bw, bh);
+        ok.backgroundColor = [UIColor colorWithRed:0.29 green:0.62 blue:1.00 alpha:1.00];
+        ok.layer.cornerRadius = bh / 2.0;
+        ok.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        [ok setTitle:@"确认" forState:UIControlStateNormal];
         [ok setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         ok.tag = 9916;
         [ok addTarget:self action:@selector(confirmPick:)
@@ -18267,14 +18288,14 @@ completionHandler:^(BOOL ok) {
             UILabel *h = (UILabel *)[_mask viewWithTag:999];
 
             h.frame = CGRectMake(0, 12.0, sb2.size.width, 18.0);
-            h.text = @"拖一个框框住要识别的区域 · 双击空白取消";
+            h.text = @"拖一个框框住要识别的区域 · 确认后保存";
         }
     }
 
     if (gPickHasInit) {
         gPickHasInit = NO;
         _pickRect = ACClampRectToLimit(gPickInitRect, gPickLimitRect, gPickHasLimit);
-        _band.frame = _pickRect;
+        _band.frame = [self pickScreenRect:_pickRect];
         [self movePickCorners];
 
         if ([_mask viewWithTag:999]) {
@@ -18294,7 +18315,7 @@ completionHandler:^(BOOL ok) {
 - (void)onMaskPan:(UIPanGestureRecognizer *)g
 {
     CGRect sb = ACScreenBounds();
-    CGPoint p = [g locationInView:_mask];
+    CGPoint p = [self pickContentPoint:[g locationInView:_mask]];
     CGFloat grab = 26.0;
     CGRect r;
     int k;
@@ -18331,7 +18352,7 @@ completionHandler:^(BOOL ok) {
         }
 
         if (_pickMode == 0) {
-            _band.frame = CGRectMake(p.x, p.y, 0, 0);
+            _band.frame = [self pickScreenRect:CGRectMake(p.x, p.y, 0.0, 0.0)];
         }
         return;
     }
@@ -18342,7 +18363,7 @@ completionHandler:^(BOOL ok) {
                                    fabs(p.x - _dragStart.x), fabs(p.y - _dragStart.y));
 
             br = ACClampRectToLimit(br, gPickLimitRect, gPickHasLimit);
-            _band.frame = br;
+            _band.frame = [self pickScreenRect:br];
             return;
         }
 
@@ -18370,7 +18391,7 @@ completionHandler:^(BOOL ok) {
 
         r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
         _pickRect = r;
-        _band.frame = r;
+        _band.frame = [self pickScreenRect:r];
         [self movePickCorners];
 
         if (_pickPos) {
@@ -18396,8 +18417,9 @@ completionHandler:^(BOOL ok) {
 {
     CGPoint cs[4];
     int k;
+    CGRect r = _pickRect;
 
-    if (_pickRect.size.width < 1 && _pickRect.size.height < 1) {
+    if (r.size.width < 1 && r.size.height < 1) {
         for (k = 0; k < 4; k++) {
             UIView *h = [_mask viewWithTag:91 + k];
             if (h) h.hidden = YES;
@@ -18405,10 +18427,11 @@ completionHandler:^(BOOL ok) {
         return;
     }
 
-    cs[0] = CGPointMake(CGRectGetMinX(_pickRect), CGRectGetMinY(_pickRect));
-    cs[1] = CGPointMake(CGRectGetMaxX(_pickRect), CGRectGetMinY(_pickRect));
-    cs[2] = CGPointMake(CGRectGetMinX(_pickRect), CGRectGetMaxY(_pickRect));
-    cs[3] = CGPointMake(CGRectGetMaxX(_pickRect), CGRectGetMaxY(_pickRect));
+    r = [self pickScreenRect:r];   /* 画面缩放/平移后，角要贴在映射后的框上 */
+    cs[0] = CGPointMake(CGRectGetMinX(r), CGRectGetMinY(r));
+    cs[1] = CGPointMake(CGRectGetMaxX(r), CGRectGetMinY(r));
+    cs[2] = CGPointMake(CGRectGetMinX(r), CGRectGetMaxY(r));
+    cs[3] = CGPointMake(CGRectGetMaxX(r), CGRectGetMaxY(r));
 
     for (k = 0; k < 4; k++) {
         UIView *h = [_mask viewWithTag:91 + k];
@@ -18438,6 +18461,8 @@ completionHandler:^(BOOL ok) {
 
     r = ACClampRectToLimit(r, gPickLimitRect, gPickHasLimit);
     _pickRect = r;
+    if (_band) _band.frame = [self pickScreenRect:r];
+    [self movePickCorners];
 
     /* 拖完先不提交：确认前可以继续重画 / 调大小 */
     if ([_mask viewWithTag:999]) {
