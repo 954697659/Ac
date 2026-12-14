@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.19";
+static NSString * const kACVersion     = @"1.13.21";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4480,6 +4480,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [_panel addSubview:hc];
 
         _tip.text = ACCardExpText();
+        [self acTipColorFor:_tip.text];
     }
 
     [self.window.rootViewController.view addSubview:_panel];
@@ -4866,9 +4867,22 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
+/* 停止态用红色提示，其余状态维持绿色 */
+- (void)acTipColorFor:(NSString *)text
+{
+    if (!_tip) return;
+    BOOL red = ([text isKindOfClass:[NSString class]] &&
+                [text rangeOfString:@"已停止"].location != NSNotFound);
+    UIColor *c = red ? ACRedC()
+                     : [UIColor colorWithRed:0.30 green:0.85 blue:0.52 alpha:1.0];
+    _tip.textColor = [c colorWithAlphaComponent:0.92];
+    _tipDot.backgroundColor = c;
+}
+
 - (void)setHUD:(NSString *)text
 {
     _tip.text = text;
+    [self acTipColorFor:text];
 }
 
 - (void)showBadge:(NSString *)text
@@ -4930,10 +4944,30 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)updateRunBtn
 {
-    [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
-    _runBtn.backgroundColor = gRunning
-        ? [ACRedC() colorWithAlphaComponent:0.20]
-        : [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0] colorWithAlphaComponent:0.20];
+    /* 运行时这颗变暂停，停下来又变回运行 */
+    UIImage *pic = gRunning ? ACSymW(@"pause.fill", 15.5, UIImageSymbolWeightSemibold) : nil;
+
+    if (pic) {
+        [_runBtn setImage:[pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+                 forState:UIControlStateNormal];
+        [_runBtn setTitle:@"" forState:UIControlStateNormal];
+        [_runBtn setTintColor:[UIColor colorWithWhite:1.0 alpha:0.97]];
+    } else {
+        [_runBtn setImage:nil forState:UIControlStateNormal];
+        [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
+    }
+
+    /* 运行时压实成实心红，停下来恢复绿 */
+    if (gRunning) {
+        _runBtn.backgroundColor = [ACRedC() colorWithAlphaComponent:0.55];
+        _runBtn.layer.borderColor = [ACRedC() colorWithAlphaComponent:0.95].CGColor;
+        _runBtn.layer.borderWidth = 2.0;
+    } else {
+        _runBtn.backgroundColor = [[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0]
+                                    colorWithAlphaComponent:0.20];
+        _runBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0].CGColor;
+        _runBtn.layer.borderWidth = 1.5;
+    }
 }
 
 #pragma mark 列表渲染
@@ -5063,6 +5097,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     } else {
         _tip.text = gRunning ? @"运行中，循环执行" : ACCardExpText();
     }
+    [self acTipColorFor:_tip.text];
 }
 
 - (CGFloat)renderSteps:(NSArray *)steps depth:(int)depth y:(CGFloat)y width:(CGFloat)w
