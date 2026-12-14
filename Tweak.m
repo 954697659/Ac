@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.30";
+static NSString * const kACVersion     = @"1.2.1";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -2520,7 +2520,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)setDelegate:(id)d;
 @end
 
-@interface ACManager : NSObject <UIGestureRecognizerDelegate>
+@interface ACManager : NSObject <UIGestureRecognizerDelegate, UIScrollViewDelegate>
 @property (nonatomic, strong) UIWindow *window;
 - (void)setup;
 - (void)lockDown;
@@ -2580,6 +2580,9 @@ static NSString *ACQQAvatarURL(void)
 - (void)removeMask;
 - (void)closeSheets;
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
+             tapBlock:(void (^)(void))block;
+- (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w height:(CGFloat)h
                 title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
              tapBlock:(void (^)(void))block;
 - (void)onAdRowTap:(UIButton *)sender;
@@ -2742,6 +2745,17 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (void)onMusicClose;
 - (UIView *)subSheetCard:(NSString *)title height:(CGFloat)height;
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
+- (UIView *)sheetCard:(NSString *)title width:(CGFloat)width height:(CGFloat)height
+              stacked:(BOOL)stacked barH:(CGFloat)barH;
+- (void)onBallTap;
+- (void)buildBallDock;
+- (void)ballDockLayout;
+- (void)ballDockToggle;
+- (void)ballDockOpenUp;
+- (void)ballDockClose;
+- (void)updateBallRunVisual;
+- (CAShapeLayer *)ballRippleLayer;
+- (CAAnimationGroup *)ballRippleAnim:(CFTimeInterval)delay;
 - (void)closeTopSheet;
 - (void)closeSheetsFrom:(NSInteger)idx;
 - (NSInteger)sheetIndexOfDim:(UIView *)dim;
@@ -2762,6 +2776,10 @@ static BOOL ACQQPayVip(NSDictionary *o);
                 title:(NSString *)title sub:(NSString *)sub
                 color:(UIColor *)color block:(void (^)(void))block;
 - (void)fitSheetCard:(UIView *)card bottom:(CGFloat)bottom;
+- (void)showShotPreview:(UIImage *)im;
+- (void)onShotPreviewTap:(UITapGestureRecognizer *)g;
+- (void)findPvTip:(NSString *)txt;
+- (void)onShotPreviewDoubleTap:(UITapGestureRecognizer *)g;
 - (void)onHelpUpdates;
 - (void)onChangelog;
 - (CGFloat)updateRowFor:(UIView *)host y:(CGFloat)y width:(CGFloat)w;
@@ -2862,6 +2880,13 @@ static NSString *ACCardExpText(void)
 @implementation ACManager {
     UIView        *_ball;
     UIImageView   *_ballIcon;
+    UIView        *_ballDock;
+    UIView        *_ballDim;
+    UIView        *_ballPause;
+    CAShapeLayer  *_ballRipple1;
+    CAShapeLayer  *_ballRipple2;
+    CALayer       *_ballGlow;
+    BOOL           _ballDockOpen;
     UIView        *_panel;
     UIView        *_panelInner;
     UIView        *_accent;
@@ -3452,6 +3477,15 @@ static NSString *ACCardExpText(void)
     UITapGestureRecognizer *tap;
     UILongPressGestureRecognizer *lp;
 
+    /* 重建球时先把挂在旧球上的东西清干净，避免悬空 */
+    _ballDock = nil;
+    _ballDim = nil;
+    _ballPause = nil;
+    _ballRipple1 = nil;
+    _ballRipple2 = nil;
+    _ballGlow = nil;
+    _ballDockOpen = NO;
+
     _ball = [[UIView alloc] initWithFrame:CGRectMake(sb.size.width - 49, sb.size.height * 0.42, 39, 39)];
     _ball.backgroundColor = [UIColor clearColor];
     _ball.layer.cornerRadius = 19.5;
@@ -3537,7 +3571,7 @@ static NSString *ACCardExpText(void)
     pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onBallPan:)];
     [_ball addGestureRecognizer:pan];
 
-    tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(togglePanel)];
+    tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onBallTap)];
     [_ball addGestureRecognizer:tap];
 
     lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
@@ -3548,6 +3582,302 @@ static NSString *ACCardExpText(void)
     [_ball addGestureRecognizer:lp];
 
     [root addSubview:_ball];
+
+    [self buildBallDock];
+    [self updateBallRunVisual];
+}
+
+#pragma mark 球边快捷按钮与运行态
+
+- (void)onBallTap
+{
+    /* 跑着的时候点球就是暂停；闲着的时候点球展开/收起两颗快捷键 */
+    if (gRunning) {
+        [self stopIfRunning];
+        return;
+    }
+    [self ballDockToggle];
+}
+
+- (void)onBallDimTap:(UITapGestureRecognizer *)g
+{
+    [self ballDockClose];
+}
+
+- (void)onBallDockStart:(UIButton *)b
+{
+    [self ballDockClose];
+    [self onRun];
+}
+
+- (void)onBallDockFunc:(UIButton *)b
+{
+    [self ballDockClose];
+
+    if (!_panelOpen) [self togglePanel];
+}
+
+- (void)buildBallDock
+{
+    UIView *host = _ball.superview;
+    CGRect sb = ACScreenBounds();
+    NSArray *names = @[@"启动", @"功能"];
+    NSArray *syms  = @[@"play.fill", @"slider.horizontal.3"];
+    NSArray *fb    = @[@"\u25B6", @"\u2630"];
+    CGFloat bw = 34.0;
+    NSInteger i;
+
+    if (!host) return;
+
+    if (_ballDim) { [_ballDim removeFromSuperview]; _ballDim = nil; }
+    if (_ballDock) { [_ballDock removeFromSuperview]; _ballDock = nil; }
+
+    _ballDim = [[UIView alloc] initWithFrame:sb];
+    _ballDim.backgroundColor = [UIColor clearColor];
+    _ballDim.hidden = YES;
+    {
+        UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                          action:@selector(onBallDimTap:)];
+        t.cancelsTouchesInView = YES;
+        [_ballDim addGestureRecognizer:t];
+    }
+    [host insertSubview:_ballDim belowSubview:_ball];
+
+    _ballDock = [[UIView alloc] initWithFrame:CGRectZero];
+    _ballDock.backgroundColor = [UIColor clearColor];
+    _ballDock.hidden = YES;
+    [host insertSubview:_ballDock aboveSubview:_ballDim];
+
+    for (i = 0; i < 2; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        UIImage *ic = ACSymW(syms[(NSUInteger)i], 15.0, UIImageSymbolWeightSemibold);
+        UILabel *t;
+
+        b.tag = 9520 + i;
+        b.frame = CGRectMake(0, 0, bw, bw);
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        b.layer.cornerRadius = bw / 2.0;
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.52].CGColor;
+        b.layer.shadowColor = [UIColor blackColor].CGColor;
+        b.layer.shadowOpacity = 0.34;
+        b.layer.shadowRadius = 8;
+        b.layer.shadowOffset = CGSizeMake(0, 3);
+        if (ic) {
+            [b setImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+               forState:UIControlStateNormal];
+            b.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+        } else {
+            [b setTitle:fb[(NSUInteger)i] forState:UIControlStateNormal];
+            [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
+            b.titleLabel.font = ACMon(14.0);
+        }
+        [b addTarget:self
+              action:(i == 0 ? @selector(onBallDockStart:) : @selector(onBallDockFunc:))
+    forControlEvents:UIControlEventTouchUpInside];
+        [_ballDock addSubview:b];
+
+        t = [self label:names[(NSUInteger)i] size:9.5
+                 color:[UIColor colorWithWhite:1.0 alpha:0.92] bold:YES];
+        t.tag = 9530 + i;
+        t.textAlignment = NSTextAlignmentCenter;
+        [_ballDock addSubview:t];
+    }
+}
+
+- (void)ballDockLayout
+{
+    CGRect bf = _ball.frame;
+    CGRect sb = ACScreenBounds();
+    CGFloat bw = 34.0, gap = 9.0, labH = 13.0;
+    BOOL toLeft = (CGRectGetMidX(bf) > sb.size.width / 2.0);
+    CGFloat w = bw * 2.0 + gap;
+    CGFloat h = bw + 2.0 + labH;
+    CGFloat x = toLeft ? (bf.origin.x - gap - w) : (CGRectGetMaxX(bf) + gap);
+    NSInteger i;
+
+    if (x < 4.0) x = 4.0;
+    if (x + w > sb.size.width - 4.0) x = sb.size.width - 4.0 - w;
+    _ballDock.frame = CGRectMake(x, CGRectGetMidY(bf) - h / 2.0, w, h);
+
+    for (i = 0; i < 2; i++) {
+        UIButton *b = (UIButton *)[_ballDock viewWithTag:9520 + i];
+        UILabel *t = (UILabel *)[_ballDock viewWithTag:9530 + i];
+        CGFloat bx = toLeft ? (i == 0 ? 0.0 : bw + gap) : (i == 0 ? bw + gap : 0.0);
+
+        b.frame = CGRectMake(bx, 0, bw, bw);
+        t.frame = CGRectMake(bx - 5.0, bw + 2.0, bw + 10.0, labH);
+    }
+}
+
+- (void)ballDockToggle
+{
+    if (_ballDockOpen) [self ballDockClose];
+    else [self ballDockOpenUp];
+}
+
+- (void)ballDockOpenUp
+{
+    BOOL toLeft;
+    CGFloat dx;
+
+    if (!_ballDock || !_ball.superview) return;
+
+    [self ballDockLayout];
+    _ballDock.hidden = NO;
+    _ballDim.hidden = NO;
+    [_ball.superview bringSubviewToFront:_ballDock];
+    [_ball.superview bringSubviewToFront:_ball];
+    _ballDockOpen = YES;
+
+    toLeft = (CGRectGetMidX(_ball.frame) > ACScreenBounds().size.width / 2.0);
+    dx = toLeft ? 24.0 : -24.0;
+    _ballDock.alpha = 0.0;
+    _ballDock.transform = CGAffineTransformMakeTranslation(dx, 0);
+    [UIView animateWithDuration:0.20 delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut |
+                                 UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        _ballDock.alpha = 1.0;
+        _ballDock.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)ballDockClose
+{
+    BOOL toLeft;
+    CGFloat dx;
+
+    if (_ballDim) _ballDim.hidden = YES;
+
+    if (!_ballDock || !_ballDockOpen) return;
+
+    _ballDockOpen = NO;
+    toLeft = (CGRectGetMidX(_ball.frame) > ACScreenBounds().size.width / 2.0);
+    dx = toLeft ? 18.0 : -18.0;
+    [UIView animateWithDuration:0.14 delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseIn |
+                                 UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        _ballDock.alpha = 0.0;
+        _ballDock.transform = CGAffineTransformMakeTranslation(dx, 0);
+    } completion:^(BOOL fin) {
+        if (!_ballDockOpen && _ballDock) {
+            _ballDock.hidden = YES;
+            _ballDock.transform = CGAffineTransformIdentity;
+        }
+    }];
+}
+
+- (CAShapeLayer *)ballRippleLayer
+{
+    CAShapeLayer *l = [CAShapeLayer layer];
+
+    l.frame = _ball.bounds;
+    l.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(_ball.bounds, 0.8, 0.8)].CGPath;
+    l.fillColor = [UIColor clearColor].CGColor;
+    l.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.92].CGColor;
+    l.lineWidth = 1.6;
+    l.opacity = 0.0;
+    return l;
+}
+
+- (CAAnimationGroup *)ballRippleAnim:(CFTimeInterval)delay
+{
+    CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    CAAnimationGroup *g = [CAAnimationGroup animation];
+
+    sc.fromValue = @1.0;
+    sc.toValue = @1.62;
+    op.fromValue = @0.90;
+    op.toValue = @0.0;
+    g.animations = @[sc, op];
+    g.duration = 1.8;
+    g.repeatCount = HUGE_VALF;
+    g.beginTime = CACurrentMediaTime() + delay;
+    g.removedOnCompletion = NO;
+    return g;
+}
+
+- (void)updateBallRunVisual
+{
+    CGFloat bw;
+
+    if (!_ball) return;
+    bw = _ball.bounds.size.width;
+
+    if (!_ballPause) {
+        CGFloat d = bw * 0.5;
+        CGFloat barW = MAX(2.2, d * 0.155);
+        CGFloat barH = d * 0.58;
+        CGFloat gap = d * 0.13;
+        CGFloat x0 = (d - (barW * 2.0 + gap)) / 2.0;
+        NSInteger i;
+
+        _ballPause = [[UIView alloc] initWithFrame:CGRectMake((bw - d) / 2.0,
+                                                             (_ball.bounds.size.height - d) / 2.0,
+                                                             d, d)];
+        _ballPause.backgroundColor = [UIColor clearColor];
+        _ballPause.userInteractionEnabled = NO;
+        _ballPause.hidden = YES;
+        for (i = 0; i < 2; i++) {
+            UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(x0 + i * (barW + gap),
+                                                                  (d - barH) / 2.0, barW, barH)];
+
+            bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.80];
+            bar.layer.cornerRadius = barW / 2.0;
+            bar.layer.shadowColor = [UIColor blackColor].CGColor;
+            bar.layer.shadowOpacity = 0.45;
+            bar.layer.shadowRadius = 2.0;
+            bar.layer.shadowOffset = CGSizeZero;
+            [_ballPause addSubview:bar];
+        }
+        [_ball addSubview:_ballPause];
+    }
+
+    if (!_ballRipple1) {
+        _ballRipple1 = [self ballRippleLayer];
+        _ballRipple2 = [self ballRippleLayer];
+        [_ball.layer addSublayer:_ballRipple1];
+        [_ball.layer addSublayer:_ballRipple2];
+    }
+
+    if (!_ballGlow) {
+        _ballGlow = [CALayer layer];
+        _ballGlow.frame = _ball.bounds;
+        _ballGlow.cornerRadius = bw / 2.0;
+        _ballGlow.backgroundColor = [UIColor colorWithWhite:1.0 alpha:1.0].CGColor;
+        _ballGlow.opacity = 0.0;
+        [_ball.layer addSublayer:_ballGlow];
+    }
+
+    if (gRunning) {
+        _ballPause.hidden = NO;
+        if (![_ballRipple1 animationForKey:@"ripple"]) {
+            [_ballRipple1 addAnimation:[self ballRippleAnim:0.0] forKey:@"ripple"];
+            [_ballRipple2 addAnimation:[self ballRippleAnim:0.9] forKey:@"ripple"];
+        }
+        if (![_ballGlow animationForKey:@"breath"]) {
+            CABasicAnimation *b = [CABasicAnimation animationWithKeyPath:@"opacity"];
+
+            b.fromValue = @0.02;
+            b.toValue = @0.15;
+            b.duration = 1.8;
+            b.autoreverses = YES;
+            b.repeatCount = HUGE_VALF;
+            b.removedOnCompletion = NO;
+            [_ballGlow addAnimation:b forKey:@"breath"];
+        }
+    } else {
+        _ballPause.hidden = YES;
+        [_ballRipple1 removeAllAnimations];
+        [_ballRipple1 setOpacity:0.0];
+        [_ballRipple2 removeAllAnimations];
+        [_ballRipple2 setOpacity:0.0];
+        [_ballGlow removeAllAnimations];
+        _ballGlow.opacity = 0.0;
+    }
 }
 
 - (void)onToggleFail:(UIButton *)b
@@ -3585,6 +3915,8 @@ static NSString *ACCardExpText(void)
     CGPoint d = [g translationInView:self.window];
     CGRect f = _ball.frame;
     CGRect vis = ACOverlayVisibleRect(self.window);
+
+    if (g.state == UIGestureRecognizerStateBegan) [self ballDockClose];
 
     f.origin.x += d.x;
     f.origin.y += d.y;
@@ -4850,6 +5182,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     _panel.hidden = !_panelOpen;
     [[NSUserDefaults standardUserDefaults] setBool:_panelOpen forKey:@"AC_panel_open"];
     if (_panelOpen) {
+        [self ballDockClose];
         [self refreshList];
         [self keepBallClearOfPanel:YES];
     } else {
@@ -4944,6 +5277,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 - (void)updateRunBtn
 {
     UIColor *grn = [UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0];
+
+    [self updateBallRunVisual];
 
     /* 底部 dock 的运行键：文字切换 + 底色 */
     [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
@@ -6879,6 +7214,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                             color:[UIColor colorWithWhite:1.0 alpha:0.32] bold:NO];
         ph.textAlignment = NSTextAlignmentCenter;
         ph.frame = CGRectMake(0, 38, cw, 14);
+        ph.tag = 1215;
         [pv addSubview:ph];
     }
 
@@ -7368,8 +7704,8 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     blue = [UIColor colorWithRed:0.32 green:0.64 blue:1.00 alpha:1.0];
 
-    w = 300.0;
-    h = 280.0;
+    w = 320.0;
+    h = 240.0;
     if (w > sb.size.width - 20.0) w = sb.size.width - 20.0;
 
     /* 起始选区：改区域就落在原区域上，改模板就落在原模板上，都没有给居中默认框 */
@@ -7709,7 +8045,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [b addTarget:self action:@selector(onPickReload:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:b];
 
-    loupe = [[UIView alloc] initWithFrame:CGRectMake(16.0, 38.0, 56.0, 56.0)];
+    loupe = [[UIView alloc] initWithFrame:CGRectMake(16.0, 36.0, 48.0, 48.0)];
     loupe.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
     loupe.layer.cornerRadius = 9.0;
     loupe.layer.borderWidth = 1.2;
@@ -7717,7 +8053,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
     loupe.layer.masksToBounds = YES;
     [card addSubview:loupe];
 
-    iv = [[UIImageView alloc] initWithFrame:CGRectMake(3.0, 3.0, 50.0, 50.0)];
+    iv = [[UIImageView alloc] initWithFrame:CGRectMake(3.0, 3.0, 42.0, 42.0)];
     iv.contentMode = UIViewContentModeScaleAspectFill;
     iv.clipsToBounds = YES;
     iv.userInteractionEnabled = NO;
@@ -7727,13 +8063,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     lv = [self label:@" " size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.86] bold:NO];
     lv.tag = 9631;
-    lv.frame = CGRectMake(82.0, 40.0, 104.0, 14.0);
+    lv.frame = CGRectMake(74.0, 38.0, 104.0, 14.0);
     [card addSubview:lv];
     _pickPos = lv;
 
     l = [self label:@" " size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.60] bold:NO];
     l.tag = 9632;
-    l.frame = CGRectMake(82.0, 56.0, 104.0, 14.0);
+    l.frame = CGRectMake(74.0, 54.0, 104.0, 14.0);
     [card addSubview:l];
 
     /* 右上空白区：说明文字 */
@@ -7745,19 +8081,19 @@ static BOOL ACSetSystemVolume(CGFloat v)
             l = [self label:ht[i] size:8.5
                      color:[UIColor colorWithWhite:1.0 alpha:0.52] bold:NO];
 
-            l.frame = CGRectMake(228.0, 38.0 + i * 13.0, w - 242.0, 12.0);
+            l.frame = CGRectMake(232.0, 36.0 + i * 13.0, w - 246.0, 12.0);
             [card addSubview:l];
         }
     }
 
     /* 触控板：方框内按住拖动＝移动选区 */
     {
-        NSArray *dx = @[@49.0, @49.0, @8.0, @90.0];
-        NSArray *dy = @[@8.0, @90.0, @49.0, @49.0];
+        NSArray *dx = @[@43.0, @43.0, @6.0, @80.0];
+        NSArray *dy = @[@6.0, @80.0, @43.0, @43.0];
         NSArray *tt = @[@"↑", @"↓", @"←", @"→"];
-        CGFloat side = 150.0;
+        CGFloat side = 132.0;
         CGFloat ox = floor((w - side) / 2.0);
-        CGFloat oy = 82.0;
+        CGFloat oy = 62.0;
         UIView *box = [[UIView alloc] initWithFrame:CGRectMake(ox, oy, side, side)];
 
         box.tag = 9650;
@@ -7772,12 +8108,12 @@ static BOOL ACSetSystemVolume(CGFloat v)
                                 color:[UIColor colorWithWhite:1.0 alpha:0.16] bold:NO];
 
             ar.textAlignment = NSTextAlignmentCenter;
-            ar.frame = CGRectMake([dx[i] doubleValue], [dy[i] doubleValue], 52.0, 52.0);
+            ar.frame = CGRectMake([dx[i] doubleValue], [dy[i] doubleValue], 46.0, 46.0);
             ar.userInteractionEnabled = NO;
             [box addSubview:ar];
         }
 
-        UIView *hub = [[UIView alloc] initWithFrame:CGRectMake(53.0, 53.0, 44.0, 44.0)];
+        UIView *hub = [[UIView alloc] initWithFrame:CGRectMake(46.0, 46.0, 40.0, 40.0)];
 
         hub.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.03];
         hub.layer.cornerRadius = 12.0;
@@ -7788,7 +8124,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
         l = [self label:@"拖动" size:9 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
         l.textAlignment = NSTextAlignmentCenter;
-        l.frame = CGRectMake(0, 13.0, 44.0, 16.0);
+        l.frame = CGRectMake(0, 11.0, 40.0, 16.0);
         [hub addSubview:l];
 
         pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
@@ -7814,9 +8150,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     /* 底部按钮 */
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(16.0, h - 40.0, 128.0, 30.0);
+    b.frame = CGRectMake(16.0, h - 38.0, 128.0, 28.0);
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
-    b.layer.cornerRadius = 15.0;
+    b.layer.cornerRadius = 14.0;
     b.layer.borderWidth = 1.0;
     b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
     b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
@@ -7826,9 +8162,9 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [card addSubview:b];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(w - 16.0 - 128.0, h - 40.0, 128.0, 30.0);
+    b.frame = CGRectMake(w - 16.0 - 128.0, h - 38.0, 128.0, 28.0);
     b.backgroundColor = blue;
-    b.layer.cornerRadius = 15.0;
+    b.layer.cornerRadius = 14.0;
     b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     [b setTitle:@"确认" forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -9010,7 +9346,212 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)onFindPick:(UIButton *)sender
 {
-    [self onFindRepick:sender];
+    NSMutableDictionary *step = _editingStep;
+    UIImage *im = nil;
+
+    if (step) {
+        id img = step[@"image"];
+
+        if ([img isKindOfClass:[NSString class]] && ((NSString *)img).length > 0) {
+            im = [UIImage imageWithContentsOfFile:
+                  [ACDir() stringByAppendingPathComponent:img]];
+        }
+    }
+
+    /* 已经有截图就弹大图看 */
+    if (im) {
+        [self showShotPreview:im];
+        return;
+    }
+
+    if (!step) return;
+
+    if (_pickCard || _pickingRect || _pickOpening) {
+        [self setHUD:@"先确认或取消当前框选"];
+        return;
+    }
+
+    {
+        BOOL regional = [step[@"regional"] boolValue];
+        CGRect reg = CGRectMake([step[@"rx"] doubleValue], [step[@"ry"] doubleValue],
+                                [step[@"rw"] doubleValue], [step[@"rh"] doubleValue]);
+        BOOL hasReg = (reg.size.width >= 3.0 && reg.size.height >= 3.0);
+
+        /* 区域模式还没框范围：只在缩略图里说一句，什么都不弹 */
+        if (regional && !hasReg) {
+            [self findPvTip:@"请先框选识别区域"];
+            return;
+        }
+    }
+
+    /* 其余情况照旧走框选，取一张当模板 */
+    _pickRegionOnly = NO;
+    gPickHasLimit = NO;
+    gPickHasInit = NO;
+    gPickInitRect = CGRectZero;
+    [self openPickCard:step];
+}
+
+/* 缩略图里的就地提示：不弹任何窗，只把占位字换掉，2.4 秒后自己变回去 */
+- (void)findPvTip:(NSString *)txt
+{
+    UIView *root = self.window.rootViewController.view;
+    UILabel *ph = (UILabel *)[root viewWithTag:1215];
+
+    if (!ph || txt.length == 0) return;
+
+    ph.text = txt;
+    ph.textColor = [UIColor colorWithRed:1.00 green:0.78 blue:0.30 alpha:1.0];
+    ph.alpha = 0.0;
+    [UIView animateWithDuration:0.16 animations:^{ ph.alpha = 1.0; }];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.4 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (![ph.text isEqualToString:txt]) return;
+
+        ph.text = @"点这里选择截图";
+        ph.textColor = [UIColor colorWithWhite:1.0 alpha:0.32];
+    });
+}
+
+/* 截图预览：双指缩放、单指拖动，没有关闭键，点空白处退出 */
+- (void)showShotPreview:(UIImage *)im
+{
+    CGRect sb = ACScreenBounds();
+    UIView *root = self.window.rootViewController.view;
+    UIView *dim;
+    UIScrollView *sv;
+    UIImageView *iv;
+    UILabel *tip;
+    UITapGestureRecognizer *tp;
+    CGSize is, box;
+    CGFloat k, w, h;
+
+    if (!im) return;
+
+    is = im.size;
+    if (is.width < 1.0 || is.height < 1.0) return;
+
+    [[root viewWithTag:7781] removeFromSuperview];
+
+    box = CGSizeMake(sb.size.width - 44.0, sb.size.height - 150.0);
+    k = MIN(box.width / is.width, box.height / is.height);
+    w = floor(is.width * k);
+    h = floor(is.height * k);
+    if (w < 40.0) w = 40.0;
+    if (h < 40.0) h = 40.0;
+
+    dim = [[UIView alloc] initWithFrame:sb];
+    dim.tag = 7781;
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.88];
+    [root addSubview:dim];
+
+    sv = [[UIScrollView alloc] initWithFrame:sb];
+    sv.tag = 7782;
+    sv.backgroundColor = [UIColor clearColor];
+    sv.showsHorizontalScrollIndicator = NO;
+    sv.showsVerticalScrollIndicator = NO;
+    sv.minimumZoomScale = 1.0;
+    sv.maximumZoomScale = 6.0;
+    sv.bouncesZoom = YES;
+    sv.decelerationRate = UIScrollViewDecelerationRateFast;
+    sv.delegate = self;
+    [dim addSubview:sv];
+
+    iv = [[UIImageView alloc] initWithFrame:CGRectMake(0.0, 0.0, w, h)];
+    iv.image = im;
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.clipsToBounds = YES;
+    iv.userInteractionEnabled = YES;
+    iv.layer.cornerRadius = 6.0;
+    iv.layer.borderWidth = 1.0;
+    iv.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    [sv addSubview:iv];
+
+    sv.contentSize = CGSizeMake(w, h);
+    sv.contentInset = UIEdgeInsetsMake((sb.size.height - h) / 2.0,
+                                       (sb.size.width - w) / 2.0,
+                                       (sb.size.height - h) / 2.0,
+                                       (sb.size.width - w) / 2.0);
+
+    tip = [self label:@"双指缩放 · 拖动查看 · 点空白关闭" size:11.0
+                color:[UIColor colorWithWhite:1.0 alpha:0.55] bold:NO];
+    tip.textAlignment = NSTextAlignmentCenter;
+    tip.userInteractionEnabled = NO;
+    tip.frame = CGRectMake(0.0, sb.size.height - 46.0, sb.size.width, 16.0);
+    [dim addSubview:tip];
+
+    tp = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                action:@selector(onShotPreviewTap:)];
+    tp.numberOfTapsRequired = 1;
+    tp.delegate = self;
+    [sv addGestureRecognizer:tp];
+
+    /* 双击还原：不管放到多大、拖到哪，一下回到原始大小并重新居中 */
+    {
+        UITapGestureRecognizer *dt = [[UITapGestureRecognizer alloc]
+            initWithTarget:self action:@selector(onShotPreviewDoubleTap:)];
+
+        dt.numberOfTapsRequired = 2;
+        dt.delegate = self;
+        [sv addGestureRecognizer:dt];
+        [tp requireGestureRecognizerToFail:dt];
+    }
+}
+
+- (void)onShotPreviewDoubleTap:(UITapGestureRecognizer *)g
+{
+    UIScrollView *sv;
+    UIImageView *iv = nil;
+
+    if (![g.view isKindOfClass:[UIScrollView class]]) return;
+
+    sv = (UIScrollView *)g.view;
+    for (UIView *v in sv.subviews) {
+        if ([v isKindOfClass:[UIImageView class]]) { iv = (UIImageView *)v; break; }
+    }
+
+    if (!iv) return;
+
+    /* 先硬回 1 倍，再滚回正中：两个动画一起跑会互相打断，之前看着像「没居中」 */
+    [sv setZoomScale:1.0 animated:NO];
+    [sv setContentOffset:CGPointMake(-sv.contentInset.left, -sv.contentInset.top) animated:NO];
+
+    /* contentSize 更新慢一帧，下一帧再对一次，保证落在正中间 */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [sv setContentOffset:CGPointMake(-sv.contentInset.left, -sv.contentInset.top)
+                     animated:YES];
+    });
+}
+
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)sv
+{
+    for (UIView *v in sv.subviews) {
+        if ([v isKindOfClass:[UIImageView class]]) return v;
+    }
+
+    return nil;
+}
+
+- (void)onShotPreviewTap:(UITapGestureRecognizer *)g
+{
+    UIScrollView *sv;
+    UIImageView *iv = nil;
+    CGPoint p;
+
+    if (![g.view isKindOfClass:[UIScrollView class]]) return;
+
+    sv = (UIScrollView *)g.view;
+    for (UIView *v in sv.subviews) {
+        if ([v isKindOfClass:[UIImageView class]]) { iv = (UIImageView *)v; break; }
+    }
+
+    /* 点在图上不关，点到图外面（空白）才退 */
+    p = [g locationInView:sv];
+    if (iv && CGRectContainsPoint(iv.frame, p)) return;
+
+    [sv.superview removeFromSuperview];
 }
 
 - (void)onDone:(UIButton *)sender
@@ -10051,6 +10592,12 @@ static BOOL ACLoadConfigFile(NSString *path)
 
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked
 {
+    return [self sheetCard:title width:0.0 height:height stacked:stacked barH:49.5];
+}
+
+- (UIView *)sheetCard:(NSString *)title width:(CGFloat)width height:(CGFloat)height
+              stacked:(BOOL)stacked barH:(CGFloat)barH
+{
     UIView *root = self.window.rootViewController.view;
     CGRect sb = ACScreenBounds();
     UIView *dim;
@@ -10074,6 +10621,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     [root addSubview:dim];
 
     w = MIN(sb.size.width - 56, 264);
+    if (width > 0.0) w = MIN(sb.size.width - 20.0, width);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
     card.center = [self sheetCenterForSize:card.frame.size];
     ACGlassify(card, 22);
@@ -10095,18 +10643,18 @@ static BOOL ACLoadConfigFile(NSString *path)
                          NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.95],
                          NSKernAttributeName: @1.2}];
     t.textAlignment = NSTextAlignmentCenter;
-    t.frame = CGRectMake(18, 0, w - 36, 49.5);
+    t.frame = CGRectMake(18, 0, w - 36, barH);
     [card addSubview:t];
 
     {
-        UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, 49.5, w, 0.5)];
+        UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, barH, w, 0.5)];
 
         line.backgroundColor = [ACNeon() colorWithAlphaComponent:0.16];
         line.userInteractionEnabled = NO;
         [card addSubview:line];
     }
 
-    [self enableDragResize:card stripHeight:50.0];
+    [self enableDragResize:card stripHeight:(barH + 0.5)];
 
     return card;
 }
@@ -10490,10 +11038,24 @@ static BOOL ACLoadConfigFile(NSString *path)
                 title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
              tapBlock:(void (^)(void))block
 {
+    return [self switchRowC:host y:y width:w height:38.0 title:title sub:sub
+                          on:on rowTag:tag tapBlock:block];
+}
+
+- (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w height:(CGFloat)h
+                title:(NSString *)title sub:(NSString *)sub on:(BOOL)on rowTag:(NSInteger)tag
+             tapBlock:(void (^)(void))block
+{
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     UILabel *l1, *l2;
     UISwitch *sw;
-    CGFloat h = 38.0;
+    /* 紧凑行（34pt）：字缩小一号、间距离收紧；常规行仍是 38pt 的老样子 */
+    BOOL tight = (h < 36.0);
+    CGFloat t1 = tight ? 12.0 : 12.5;
+    CGFloat t2 = tight ? 8.5 : 9.0;
+    CGFloat y1 = tight ? 2.0 : 4.0;
+    CGFloat y2 = tight ? 18.0 : 21.0;
+    CGFloat swS = tight ? 0.69 : 0.80;
 
     b.frame = CGRectMake(12, y, w - 24, h);
     b.backgroundColor = [ACCyan() colorWithAlphaComponent:0.16];
@@ -10509,26 +11071,26 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
     [host addSubview:b];
 
-    l1 = [self label:title size:12.5 color:[UIColor whiteColor] bold:YES];
-    l1.frame = CGRectMake(14, 4, w - 24 - 82, 17);
+    l1 = [self label:title size:t1 color:[UIColor whiteColor] bold:YES];
+    l1.frame = CGRectMake(14, y1, w - 24 - 82, 17);
     l1.userInteractionEnabled = NO;
     [b addSubview:l1];
 
-    l2 = [self label:sub size:9 color:[UIColor colorWithWhite:1.0 alpha:0.72] bold:NO];
-    l2.frame = CGRectMake(14, 21, w - 24 - 82, 13);
+    l2 = [self label:sub size:t2 color:[UIColor colorWithWhite:1.0 alpha:0.72] bold:NO];
+    l2.frame = CGRectMake(14, y2, w - 24 - 82, 13);
     l2.userInteractionEnabled = NO;
     if (block) l2.tag = 307;
     [b addSubview:l2];
 
-    sw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 24 - 60, 4, 51, 31)];
+    sw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 24 - 60, (h - 31.0) / 2.0, 51, 31)];
     sw.onTintColor = ACGreen();
     sw.on = on;
     sw.tag = 306;
-    sw.transform = CGAffineTransformMakeScale(0.80, 0.80);
+    sw.transform = CGAffineTransformMakeScale(swS, swS);
     [sw addTarget:self action:@selector(onSwitchRowToggle:) forControlEvents:UIControlEventValueChanged];
     [b addSubview:sw];
 
-    return y + h + 4;
+    return y + h + (tight ? 2.0 : 4.0);
 }
 
 - (void)onAdRowTap:(UIButton *)sender
@@ -10766,37 +11328,37 @@ static BOOL ACLoadConfigFile(NSString *path)
     UIView *card;
     CGFloat w, y;
 
-    w = MIN(ACScreenBounds().size.width - 56, 264);
+    w = MIN(ACScreenBounds().size.width - 20.0, 320.0);
 
-    card = [self subSheetCard:@"插件功能" height:322];
+    card = [self sheetCard:@"插件功能" width:w height:240.0 stacked:YES barH:40.0];
 
-    y = 58;
+    y = 46.0;
 
-    y = [self switchRowC:card y:y width:w
+    y = [self switchRowC:card y:y width:w height:34.0
                   title:@"音量快捷键"
                     sub:@"音量+ 运行脚本 · 音量− 停止"
                      on:[self volKeysOn] rowTag:404];
 
-    y = [self switchRowC:card y:y width:w
+    y = [self switchRowC:card y:y width:w height:34.0
                   title:@"长按隐藏悬浮球"
                     sub:@"隐藏后三指显示悬浮球"
                      on:gScreenGuard rowTag:403];
 
-    y = [self switchRowC:card y:y width:w
+    y = [self switchRowC:card y:y width:w height:34.0
                   title:@"拦截浏览器跳转"
                     sub:@"不跳 Safari / App Store"
                      on:gBlockBrowserJump rowTag:401];
 
-    y = [self switchRowC:card y:y width:w
+    y = [self switchRowC:card y:y width:w height:34.0
                   title:@"系统点击模式"
                     sub:@"仅限越狱有效（可防检测封号）"
                      on:(gClickMode == 1) rowTag:405];
 
 
-    y = [self subSheetRow:card y:y + 4 width:w
-                    title:@"关闭" sub:nil
-                    color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
-    [self fitSheetCard:card bottom:y];
+    y = [self compactSubRow:card y:y width:w
+                      title:@"关闭" sub:nil
+                      color:[UIColor colorWithWhite:1.0 alpha:0.10] block:nil];
+    [self fitSheetCard:card bottom:y - 8.0];
 }
 
 static NSMutableArray *gMusicTracks = nil;
@@ -14856,7 +15418,7 @@ static UIImage *ACNELogoImage(void)
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     [card addSubview:b];
 
-    [self sheetCloseBtn:card];
+    /* 音乐卡不挂右上角关闭键，底部已有「关闭」 */
 
     {
         BOOL ne = (gMusicSrc == 1);
@@ -16450,105 +17012,8 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
 static NSArray *ACChangelog(void)
 {
     return @[
-        @{@"v": @"1.13.0", @"d": @"2026-12-14",
-          @"log": @"主面板改深灰单色：面板底 0.228 / 0.232 / 0.242，描边、顶栏三键、分隔线、提示、dock、播放键全部换灰，弹窗仍保持亮蓝玻璃\n"
-                  @"左上三个功能键改浅蓝圈：底 0.30 / 0.40 / 0.50 半透明，描边 0.56 / 0.80 / 0.94\n"
-                  @"右上三键改浅色底加同色描边圆环：绿播放、黄加号、红减号，从左到右就是这个顺序\n"
-                  @"叠两层以上窗口时，除最上层外每层加 22% 黑罩，避免透明底看不清文字\n"
-                  @"取点缩放改以屏幕中心为支点：锚点固定屏幕正中，偏移按截图自身中心推导，放大缩小不再往右下跑\n"
-                  @"框、区域虚线、尺寸胶囊钉在屏幕坐标，不随画面缩放；放大后双指可平移，边界上下左右对称\n"
-                  @"识图入口重排：新建默认全局；已有搜索范围或已取过目标图就直接弹识图卡，两样都没有才先弹取点、确认后进卡\n"
-                  @"识图卡里的识图区域、识图目标两键只在区域模式显示\n"
-                  @"全屏框选删掉底部整条取消与确认，改右下角圆形对勾，双击空白退出\n"
-                  @"匹配结果行：匹配阈值恢复白字，右侧并列显示成功或失败加最高相似度，成功绿、失败红\n"
-                  @"并入 1.12.0 之后全部补丁修复"},
-        @{@"v": @"1.12.70", @"d": @"2026-12-14",
-          @"log": @"弹窗卡片与主面板玻璃改荧光灰：底色调成 0.30/0.32/0.37，描边改亮灰 0.90/0.93/0.99，去掉原来的黑蓝\n"
-                  @"全局主色从荧光绿换成冷蓝：顶栏按钮、三角播放键、状态胶囊、分隔线、底部提示一起换，黄加号红减号紫功能键保留区分\n"
-                  @"框选改发光框：三层边框叠加做光晕，四角改 L 形角标垫蓝光，全程不用离屏阴影\n"
-                  @"尺寸胶囊移出选区，贴在框外正中下方，下方没位置自动翻到框上方，字号不随画面缩放变大\n"
-                  @"四角触摸区放大到 44pt，一半在框外也能抓住，拖角缩放不再被框内拖动抢走\n"
-                  @"框选时支持双指捏合放大画面：1x 到 5x，可双指平移，框和画面同步缩放，1x 时仍显示实时画面\n"
-                  @"放开最小框限制：拖框与拖角最小 3pt，拖多小都不会被还原\n"
-                  @"识图入口已有区域时直接进取点窗，长按识图区域按钮才重新框选，去掉两句多余提示\n"
-                  @"音乐面板补一份可交给 AI 的功能说明文档，接口、状态字段、已知坑全部落纸\n"},
-        @{@"v": @"1.12.0", @"d": @"2026-12-13",
-          @"log": @"识图面板匹配阈值整块移到左栏底部：标签与滑条左右通栏，左端对齐“取消”、右端对齐“完成”\n"
-                  @"匹配状态行（匹配 ✓ 1.00 坐标）从左栏下方挪到“匹配阈值”标签右侧\n"
-                  @"匹配成功的对勾改为手绘细勾，比系统字符更利落，尾巴不打横\n"
-                  @"删掉“点预览可换图 · 点状态测一次”提示行，未选模板时才显示占位提示\n"
-                  @"底部“取消”“完成”整体上移 6pt，和滑条之间留出呼吸位\n"
-                  @"匹配阈值标签与滑条先后两次微调，最终稳定在 y 169 起\n"},
-        @{@"v": @"1.11.0", @"d": @"2026-12-13",
-          @"log": @"识图取点面板：方向键整块改 150×150 大方框，方框内可拖动选区、可单击按点击方向走一格、双指可缩放选区\n"
-                  @"方框内所有操作都不会带动取点弹窗移动，弹窗只能从方框外拖动\n"
-                  @"方框内四个方向箭头改为淡显示意，中心标注拖动提示\n"
-                  @"识图面板顶栏“全局”“区域”左边缘与“匹配阈值”对齐，区域再右移 8pt 拉开间距\n"
-                  @"删掉“框选区域 · 4:3”比例文字与“模板已锁定”整条\n"
-                  @"“重新框选”缩成 54×20 小胶囊，挪到顶栏“全局”左侧，让出左栏中部空间\n"
-                  @"修 CI：取点平移与手势力方法误写进接口区导致的未实现报错"},
-        @{@"v": @"1.10.0", @"d": @"2026-12-13",
-          @"log": @"识图流程按新交互重做：点识图步骤先收起全部弹窗、截下当前画面，再弹出「取点」窗\n"
-                  @"取点窗 300×280：左上 50×50 放大预览、右上「重新加载」、居中大方框方向盘、底部取消与确认\n"
-                  @"预览是放大镜：框多大只看那块，拖动选区、四角缩放、方向微调都实时跟随\n"
-                  @"选区可直接拖动移动，四角白点手柄拖动缩放，最小 12pt；框外压暗，框内保持正常亮度\n"
-                  @"方向盘收进一块 150×150 大方框，四向键 52pt，长按连续微调 1 像素、松手即停\n"
-                  @"重新加载＝重新截当前画面并保留选区；确认＝裁剪成模板回填，随后进阈值参数面板\n"
-                  @"坐标与尺寸数值实时刷新，说明文字统一收到右上空白区\n"
-                  @"修 CI：取点提示标签误声明成 UIView 导致 textAlignment 报错\n"
-                  @"修 CI：音乐卡状态胶囊改 UIButton、等宽字体改 Menlo 兼容 iOS 12"},
-        @{@"v": @"1.9.0", @"d": @"2026-12-13",
-          @"log": @"识图框选面板整体重做：320×240 双栏、实时预览带框选区与四角手柄、匹配状态胶囊、阈值滑条、点击开关、间隔与次数、取消/完成\n"
-                  @"识图面板：点预览换图、点状态胶囊立即测一次；阈值拖动只刷新数字，松手才落盘\n"
-                  @"主面板顶栏标题随面板宽度自动缩放，并加大加粗（新增 ACMonBold）\n"
-                  @"音乐卡搜索按平台分流：QQ 模式只搜 QQ 曲库，网易云模式只搜网易云，不再跨平台回落\n"
-                  @"QQ 未登录时直接提示先登录，不再报「没搜到」；网易云免登录可搜\n"
-                  @"歌词：内存 + 沙盒两级缓存（上限 240 首）、切歌预热、同曲去重、超时 12s 降到 6s\n"
-                  @"歌词加载中再点「歌词」只收起列表，不会卡在「正在获取歌词」\n"
-                  @"整套 UI 换黑底荧光绿 HUD：玻璃卡片改近黑底 + 1px 荧光绿细线，标题等宽加字距\n"
-                  @"修复混淆脚本方括号校验失败（源码内不再出现方括号字面量）\n"
-                  @"等宽字体改用 Menlo，兼容 iOS 12 部署目标，修 CI 可用性报错"},
-        @{@"v": @"1.8.0", @"d": @"2026-12-13",
-          @"log": @"清理无用代码：删掉从不调用的音乐键盘图标生成函数，连同它 24KB 的内嵌 base64 图片\n"
-                  @"清理无用代码：删掉早期的事件派发 + 异步触摸注入旧通道（约 54 行，已被现行点击管线取代）\n"
-                  @"清理无用代码：删掉旧版 ACDoClick、ACTagView、三个未使用的静态变量\n"
-                  @"清理无用代码：删掉 9 个已无入口调用的方法（微信扫码、卡片磁贴、音乐源切换、点击测试、音乐长按停止、QQ 歌单脚本、QQ 收藏、旧功能行、dock 位置设置）\n"
-                  @"并入 1.7.1–1.7.9 全部补丁修复，无新增功能，面板与运行逻辑与 1.7.9 完全一致"},
-        @{@"v": @"1.7.0", @"d": @"2026-12-13",
-          @"log": @"识图卡右侧新增「失败 开 / 失败 关」胶囊（在展开收起钮左边），关掉＝失败不重试、不跑失败分支，失败那段也整段隐藏\n"
-                  @"识图分支拆成纯文字标题「成功 / 失败」：不可点、不可拖，空时显示「空，拖步骤到这里」，只有右侧 ＋ 和空槽能选分支\n"
-                  @"步骤卡统一尺寸：顶层 36pt，识图分支内 28pt，徽标/标题/按钮同步缩小，层级一眼分清\n"
-                  @"分支 ＋ 改成主面板右上角同款透明黄色玻璃\n"
-                  @"修复：点「失败 开/关」胶囊会顺带弹出识图编辑，现在任何按钮上的触摸都不再触发整行点击/长按拖拽\n"
-                  @"文案统一：把所有「命中」改成「匹配」（运行提示、开关名、结果卡、调试提示、帮助页）\n"
-                  @"悬浮球永远置顶，被面板压住时自动挪到面板外侧最近的位置\n"
-                  @"修复：玻璃卡片函数跨类不可见导致 CI 编译失败"},
-        @{@"v": @"1.6.0", @"d": @"2026-12-13",
-          @"log": @"右上三键改玻璃交通灯色：分享=绿、加号=黄、收起=红，同色半透底 + 同色描边 + 白图标\n"
-                  @"面板标题与顶栏按钮对齐到同一水平中线，并整窗水平居中\n"
-                  @"右侧竖条 / 底部横条两个拖拽提示线隐藏，拖拽热区保留，仍可改宽高\n"
-                  @"所有弹窗卡片改主面板同款玻璃：深底 62% + 顶部反光 + 细白描边 + 圆角\n"
-                  @"弹窗遮罩调淡（普通 0.36、叠层 0.22、网页弹窗 0.55），玻璃能透出后面内容\n"
-                  @"面板外壳：仿玻璃零真模糊、4:3 横向、39pt 玻璃悬浮球、顶栏 SF Symbol 图标\n"
-                  @"修复：缩放/拉伸回原位，拉伸后顶栏跟随宽度重排"},
-        @{@"v": @"1.5.0", @"d": @"2026-12-13",
-          @"log": @"面板改仿玻璃：去掉真模糊，换半透明底 + 顶部反光 + 1px 描边（不再每帧抓背景做模糊）\n"
-                  @"面板改 4:3 横向，默认 360×270，圆角 28，投影走 shadowPath 不重算\n"
-                  @"顶栏重做：标题居中、下方细分隔线；左 齿轮 / 分享 / 音乐，右 运行 / 添加 / 收起\n"
-                  @"底部 ＋ − ⋯ ▶ 一排和「设置」胶囊撤掉，列表区加高\n"
-                  @"顶栏图标换 SF Symbol：齿轮 / 分享 / 音符 / 播放 / 加减，左白字青底、右青描边青字\n"
-                  @"顶部蓝色高光条去掉，面板内层裁圆角\n"
-                  @"顶栏图标字形统一加粗到 13.6pt Heavy\n"
-                  @"修复：双指缩放、下拉拉伸后自动回到原位；拉伸后顶栏按钮跟随宽度重排"},
-        @{@"v": @"1.4.0", @"d": @"2026-12-13",
-          @"log": @"歌词：长按「歌词」1 秒弹出进度微调（延后 / 重置 / 提前 0.1 秒），偏移本地保存\n"
-                  @"歌词：填充改按 K 歌节奏，不再按字数估时长\n"
-                  @"滑动：改真触摸流跟手，管线不通才补平滑滚动，手碰不再抖\n"
-                  @"点击：四层通道（管线 / 控件直发 / 系统 HID / 直喂），逐层自动回落\n"
-                  @"点击：修正自己的浮层窗口被当成点击目标\n"
-                  @"音量键：音量− 停止不再被面板拦，加轮询兜底与音频会话自愈\n"
-                  @"系统点击模式：加签名权限自检，普通签名直接拦下不再假报可用\n"
-                  @"设置：移除点击调试与测试点击入口"},
+        @{@"v": @"1.2.1", @"d": @"2026-12-14",
+          @"log": @"优化识图功能：全局与区域切换、取点窗口、悬浮球展开快捷键等交互统一打磨"},
         @{@"v": @"1.2.0", @"d": @"2026-12-12",
           @"log": @"添加音乐模块功能"},
         @{@"v": @"1.1.1", @"d": @"2026-12-11",
@@ -17153,7 +17618,7 @@ completionHandler:^(BOOL ok) {
               sub:@"选 .eyac 文件一键载入"
            symbol:@"square.and.arrow.up.fill"
             color:[UIColor colorWithRed:0.96 green:0.64 blue:0.26 alpha:1.0]
-            block:^{ [self showConfigs:NO]; }];
+            block:^{ [self onImportFile]; }];
 }
 
 #pragma mark 导出 / 导入 / 配置管理
