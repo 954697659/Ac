@@ -2640,6 +2640,7 @@ static UIImage *ACRewardQRImage(void)
 
 @protocol ACDockKnower <NSObject>
 - (BOOL)dockExpanded;
+- (BOOL)panelOpen;
 @end
 
 @interface ACPassWindow : UIWindow
@@ -2660,11 +2661,13 @@ static BOOL gInPointInside = NO;
 
     if (![super pointInside:point withEvent:event]) return NO;
 
-    /* 快捷键展开了：整窗参与，让那层遮罩自己收掉“点空白关闭” */
+    /* 面板 / 快捷键展开了：整窗参与，这样“点空白收面板”才收得掉 */
     {
         __weak id u = gUI;
         if (u && [u respondsToSelector:@selector(dockExpanded)] &&
             [(id<ACDockKnower>)u dockExpanded]) return YES;
+        if (u && [u respondsToSelector:@selector(panelOpen)] &&
+            [(id<ACDockKnower>)u panelOpen]) return YES;
     }
 
     if (gInPointInside) return YES;
@@ -2691,6 +2694,12 @@ static BOOL gInPointInside = NO;
             gProbePass++;
             return nil;
         }
+        return v;
+    }
+
+    /* 面板打开时铺在最底那层：接住“点面板外面就把面板收起来” */
+    if (v && v.tag == 9761) {
+        gProbeWho = ACProbeDesc(v);
         return v;
     }
 
@@ -2928,6 +2937,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)loadSafetyDefaults;
 - (void)reattachOverlay;
 - (BOOL)dockExpanded;
+- (BOOL)panelOpen;
+- (void)syncPanelMask;
 - (void)stopTopWatchdog;
 - (void)prepareForLeave;
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
@@ -3430,6 +3441,7 @@ static NSString *ACCardExpText(void)
     NSInteger       _swDrag;
     double          _swStep;
     NSMutableArray *_sheetStack;
+    UIView         *_panelMask;
 }
 
 + (instancetype)shared
@@ -3662,6 +3674,12 @@ static NSString *ACCardExpText(void)
     if (!_ballDock) return NO;
     if (_ballDock.window == nil) return NO;
     return !_ballDock.hidden;
+}
+
+- (BOOL)panelOpen
+{
+    if (!_panel) return NO;
+    return _panelOpen && !_panel.hidden;
 }
 
 - (void)reattachOverlay
@@ -3943,6 +3961,7 @@ static NSString *ACCardExpText(void)
 
         [self raiseOverlay];
         [self keepBallOnScreen];
+        [self syncPanelMask];
         [self healOverlayTouch];
 
         if (self->_tip && self->_panel && !self->_panel.hidden) {
@@ -5931,6 +5950,62 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [self closeSheets];
         ACSaveScript();
     }
+    [self syncPanelMask];
+}
+
+/* 面板开着的时候，在它下面铺一层透明底：点面板外面就收起面板 */
+- (void)syncPanelMask
+{
+    UIView *root;
+
+    if (!self.window || !self.window.rootViewController) return;
+    root = self.window.rootViewController.view;
+    if (!root) return;
+
+    if (!_panelOpen || !_panel || _panel.hidden) {
+        if (_panelMask) {
+            [_panelMask removeFromSuperview];
+            _panelMask = nil;
+        }
+        return;
+    }
+
+    if (_panelMask && _panelMask.superview == root) {
+        _panelMask.frame = root.bounds;
+        [root bringSubviewToFront:_panelMask];
+        if (_panel) [root bringSubviewToFront:_panel];
+        if (_ball) [root bringSubviewToFront:_ball];
+        return;
+    }
+
+    if (_panelMask) {
+        [_panelMask removeFromSuperview];
+        _panelMask = nil;
+    }
+
+    _panelMask = [[UIView alloc] initWithFrame:root.bounds];
+    _panelMask.tag = 9761;
+    _panelMask.backgroundColor = [UIColor clearColor];
+    [_panelMask addGestureRecognizer:
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onPanelMaskTap:)]];
+    [root insertSubview:_panelMask atIndex:0];
+    if (_panel) [root bringSubviewToFront:_panel];
+    if (_ball) [root bringSubviewToFront:_ball];
+}
+
+- (void)onPanelMaskTap:(UITapGestureRecognizer *)g
+{
+    (void)g;
+
+    if (!_panelOpen) return;
+    if (!_panel || _panel.hidden) {
+        if (_panelMask) {
+            [_panelMask removeFromSuperview];
+            _panelMask = nil;
+        }
+        return;
+    }
+    [self togglePanel];
 }
 
 - (void)onAppWantSave:(NSNotification *)n
