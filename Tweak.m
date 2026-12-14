@@ -17250,7 +17250,7 @@ static UIImage *ACNELogoImage(void)
 }
 
 /* 音乐卡：按住标题区整卡拖动，位置随手放；列表区不抢手势，照样滚 */
-static CGPoint gMusicCardHome = CGPointZero;
+static CGPoint gMusicCardHome = {0.0, 0.0};
 
 - (void)onMusicCardPan:(UIPanGestureRecognizer *)g
 {
