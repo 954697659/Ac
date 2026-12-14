@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.21";
+static NSString * const kACVersion     = @"1.13.22";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4944,16 +4944,18 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
 - (void)updateRunBtn
 {
-    /* 运行时这颗变暂停，停下来又变回运行 */
-    UIImage *pic = gRunning ? ACSymW(@"pause.fill", 15.5, UIImageSymbolWeightSemibold) : nil;
+    /* 运行键的图标是按钮里独立的 UIImageView（tag 9150），要改它本体 */
+    UIImageView *riv = (UIImageView *)[_runBtn viewWithTag:9150];
+    UIImage *pic = ACSymW(gRunning ? @"pause.fill" : @"play.fill", 15.5,
+                          UIImageSymbolWeightSemibold);
 
     if (pic) {
-        [_runBtn setImage:[pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
-                 forState:UIControlStateNormal];
+        riv.hidden = NO;
+        riv.image = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        riv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
         [_runBtn setTitle:@"" forState:UIControlStateNormal];
-        [_runBtn setTintColor:[UIColor colorWithWhite:1.0 alpha:0.97]];
     } else {
-        [_runBtn setImage:nil forState:UIControlStateNormal];
+        riv.hidden = YES;
         [_runBtn setTitle:(gRunning ? @"■" : @"▶") forState:UIControlStateNormal];
     }
 
