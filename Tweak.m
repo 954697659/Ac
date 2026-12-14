@@ -3969,6 +3969,22 @@ static NSString *ACCardExpText(void)
                     [rt bringSubviewToFront:self->_ball];
             }
         }
+        /* 网页版登录页（9990）：只要它在，就必须压在音乐卡这些弹窗上面，
+           球和快捷键还是要留在最前，不然点不到 */
+        {
+            UIView *rt = self.window.rootViewController.view;
+            UIView *lg = rt ? [rt viewWithTag:9990] : nil;
+
+            if (!lg) lg = rt ? [rt viewWithTag:9993] : nil;
+            if (lg && lg.superview == rt && lg != rt.subviews.lastObject) {
+                [rt bringSubviewToFront:lg];
+                if (self->_ballDock && self->_ballDock.superview == rt)
+                    [rt bringSubviewToFront:self->_ballDock];
+                if (self->_ball && self->_ball.superview == rt)
+                    [rt bringSubviewToFront:self->_ball];
+            }
+        }
+
         [self healOverlayTouch];
 
         if (self->_tip && self->_panel && !self->_panel.hidden) {
@@ -15112,6 +15128,8 @@ static NSMutableArray *ACQQRadioRows(NSDictionary *j)
     mask.tag = 9990;
 
     [self.window.rootViewController.view addSubview:mask];
+    /* 登录页是“模态”的：永远压在其他卡片上面，不然音乐卡会盖到它 */
+    [self.window.rootViewController.view bringSubviewToFront:mask];
     gQQPanel = mask;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
@@ -17362,6 +17380,8 @@ static NSDictionary *ACNETrack(NSDictionary *s)
     mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
     mask.tag = 9993;
     [self.window.rootViewController.view addSubview:mask];
+    /* 登录页同样是模态的，压在其它卡片上面 */
+    [self.window.rootViewController.view bringSubviewToFront:mask];
     gNEPanel = mask;
 
     card = [[UIView alloc] initWithFrame:CGRectMake((sb.size.width - cw) / 2.0,
