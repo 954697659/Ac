@@ -3190,6 +3190,11 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (UIView *)subSheetCard:(NSString *)title height:(CGFloat)height;
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
 - (UIView *)acOldCard:(NSString *)title height:(CGFloat)h;
+- (UIView *)acOldCard:(NSString *)title height:(CGFloat)h width:(CGFloat)maxW;
+- (void)onExportNameCard;
+- (void)onExportNameDone;
+- (void)onOldDimTap:(UITapGestureRecognizer *)g;
+- (void)onOldCardPan:(UIPanGestureRecognizer *)g;
 - (UIView *)acOldSheet:(NSString *)title height:(CGFloat)height;
 - (UIView *)acOldSheet:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
 - (UIView *)acOldSheet:(NSString *)title width:(CGFloat)width height:(CGFloat)height
@@ -7617,6 +7622,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
  * 以后新建窗口默认走这张；要调整键/关闭键/横线/标题图标时再单独说 */
 - (UIView *)acOldCard:(NSString *)title height:(CGFloat)h
 {
+    return [self acOldCard:title height:h width:0.0];
+}
+
+/* 老窗口也能指定宽度：maxW 传 0 是老规矩（最宽 320），
+   传具体值就按那个宽度做（保存配置的命名窗口要 380） */
+- (UIView *)acOldCard:(NSString *)title height:(CGFloat)h width:(CGFloat)maxW
+{
     UIView *root = self.window.rootViewController.view;
     CGRect sb = ACScreenBounds();
     UIView *dim, *card;
@@ -7641,9 +7653,15 @@ static BOOL ACSetSystemVolume(CGFloat v)
     dim = [[UIView alloc] initWithFrame:sb];
     dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
     dim.tag = 7777;
+    {
+        UITapGestureRecognizer *tg = [[UITapGestureRecognizer alloc]
+                                      initWithTarget:self
+                                              action:@selector(onOldDimTap:)];
+        [dim addGestureRecognizer:tg];
+    }
     [root addSubview:dim];
 
-    w = MIN(sb.size.width - 24.0, 320.0);
+    w = (maxW > 0.0) ? MIN(sb.size.width - 10.0, maxW) : MIN(sb.size.width - 24.0, 320.0);
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     card.center = [self sheetCenterForSize:card.frame.size];
     ACGlassify(card, 16);
@@ -7654,6 +7672,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
     /* 也登记进弹窗栈：老窗口里的「完成 / 取消」走的是 closeSheets */
     if (!_sheetStack) _sheetStack = [NSMutableArray array];
     [_sheetStack addObject:@[dim, card]];
+
+    {
+        /* 按住窗口空白处就能拖走，按钮 / 滑块 / 输入框上不抢手势 */
+        UIPanGestureRecognizer *pg = [[UIPanGestureRecognizer alloc]
+                                      initWithTarget:self
+                                              action:@selector(onOldCardPan:)];
+        pg.cancelsTouchesInView = NO;
+        pg.delegate = self;
+        [card addGestureRecognizer:pg];
+    }
 
     t = [self label:(title.length ? title : @"窗口") size:15.5
               color:[UIColor whiteColor] bold:YES];
@@ -10684,6 +10712,19 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     if (g.view.tag != 8888) return YES;
 
+    /* 老窗口的拖动：落在按钮 / 滑块 / 开关 / 输入框上就不接，
+       否则滑块拖不动、按钮点不灵 */
+    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
+        UIView *w = v;
+
+        while (w) {
+            if ([w isKindOfClass:[UIControl class]]) return NO;
+            if (w == g.view) break;
+            w = w.superview;
+        }
+        return YES;
+    }
+
     while (v) {
         if (v.tag == 9650) return NO;
         if (v == g.view) break;
@@ -12438,7 +12479,34 @@ static NSString *ACExportDir(void)
     return d;
 }
 
-static NSString *ACWriteExportFile(void)
+/* 文件名里不能有 / 和 \ 这些，统一换掉；太长截断（冒号 iOS 允许，保留） */
+static NSString *ACCleanFileName(NSString *s)
+{
+    NSMutableString *m;
+
+    if (![s isKindOfClass:[NSString class]] || !s.length) return nil;
+
+    m = [NSMutableString stringWithString:s];
+    [m replaceOccurrencesOfString:@"/" withString:@"-"
+                          options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\\" withString:@"-"
+                          options:0 range:NSMakeRange(0, m.length)];
+
+    s = [m stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (s.length > 40) s = [s substringToIndex:40];
+    return s.length ? s : nil;
+}
+
+/* 没填名字就用当前时间：12月15日23:40 */
+static NSString *ACDefaultConfigName(void)
+{
+    NSDateFormatter *f = [[NSDateFormatter alloc] init];
+
+    f.dateFormat = @"MM月dd日HH:mm";
+    return [f stringFromDate:[NSDate date]];
+}
+
+static NSString *ACWriteExportFileNamed(NSString *name)
 {
     NSMutableDictionary *imgs = [NSMutableDictionary dictionary];
     NSArray *script;
@@ -12466,12 +12534,19 @@ static NSString *ACWriteExportFile(void)
     blob = ACEncryptData(plist);
     if (!blob) return nil;
 
-    p = [ACExportDir() stringByAppendingPathComponent:
-         [NSString stringWithFormat:@"Ey苏桑连点器 %@.eyac", ACFileStamp()]];
+    {
+        NSString *base = ACCleanFileName(name);
+
+        if (!base) base = ACDefaultConfigName();
+
+        p = [ACExportDir() stringByAppendingPathComponent:
+             [NSString stringWithFormat:@"Ey苏桑连点器 %@.eyac", base]];
+    }
 
     if (![blob writeToFile:p atomically:YES]) return nil;
     return p;
 }
+
 
 static NSData *ACDecryptLoose(NSData *raw)
 {
@@ -13409,6 +13484,61 @@ static BOOL ACLoadConfigFile(NSString *path)
     }
 
     return 0;
+}
+
+/* 按住老窗口拖走：只改中心点，位置不存，下次打开还是居中 */
+- (void)onOldCardPan:(UIPanGestureRecognizer *)g
+{
+    UIView *card = g.view;
+    UIView *root = card.superview;
+    CGPoint d, c;
+    CGFloat hw, hh, keep = 44.0;
+
+    if (!card || !root) return;
+    if (g.state != UIGestureRecognizerStateBegan &&
+        g.state != UIGestureRecognizerStateChanged) return;
+
+    d = [g translationInView:root];
+    [g setTranslation:CGPointZero inView:root];
+
+    c = card.center;
+    c.x += d.x;
+    c.y += d.y;
+
+    hw = card.bounds.size.width / 2.0;
+    hh = card.bounds.size.height / 2.0;
+
+    /* 别让整张卡被拖出屏幕，至少留一条边能抓回来 */
+    c.x = MAX(keep - hw, MIN(root.bounds.size.width - keep + hw, c.x));
+    c.y = MAX(keep - hh, MIN(root.bounds.size.height - keep + hh, c.y));
+
+    card.center = c;
+}
+
+/* 老窗口点暗区的空白处：收掉键盘，然后关掉这一层 */
+- (void)onOldDimTap:(UITapGestureRecognizer *)g
+{
+    UIView *dim = g.view;
+    UIView *card = nil;
+    NSInteger i;
+
+    /* 框选 / 取点过程中不要乱关 */
+    if (gPickTouchMode || _pickingRect) return;
+
+    for (i = 0; i < (NSInteger)_sheetStack.count; i++) {
+        NSArray *pair = _sheetStack[i];
+
+        if (pair.count == 2 && (UIView *)pair[0] == dim) {
+            card = (UIView *)pair[1];
+            break;
+        }
+    }
+
+    for (UIView *v in card.subviews) {
+        if ([v isKindOfClass:[UITextField class]]) [(UITextField *)v resignFirstResponder];
+    }
+
+    [self onStackDimTap:g];
 }
 
 - (void)onStackDimTap:(UITapGestureRecognizer *)g
@@ -20448,17 +20578,103 @@ completionHandler:^(BOOL ok) {
 
 - (void)doExport
 {
-    NSString *p;
+    [self onExportNameCard];
+}
+
+/* 保存配置前先问名字：默认窗口 380x280，中间一个输入框，
+   不填就直接用当前时间当文件名，点完成再弹系统的保存面板 */
+- (void)onExportNameCard
+{
+    UIView *card;
+    UITextField *tf;
+    UILabel *cap;
+    UIButton *b;
+    CGFloat w, iw;
 
     [self stopIfRunning];
-    p = ACWriteExportFile();
+
+    /* 先收掉「配置管理」，这一层才能是默认窗口的玻璃底，而不是被压成深色 */
+    [self closeSheets];
+
+    card = [self acOldCard:@"保存配置" height:280.0 width:380.0];
+    if (!card) return;
+
+    w = card.frame.size.width;
+    iw = w - 36.0;
+
+    cap = [self label:@"给这份配置起个名字，存成 .eyac 文件"
+                size:11 color:[UIColor colorWithWhite:1.0 alpha:0.50] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 50, iw, 15);
+    [card addSubview:cap];
+
+    tf = [[UITextField alloc] initWithFrame:CGRectMake(18, 96, iw, 54)];
+    tf.backgroundColor = [ACCyan() colorWithAlphaComponent:0.18];
+    tf.layer.cornerRadius = 12.0;
+    tf.layer.borderWidth = 1.0;
+    tf.layer.borderColor = [ACCyan() colorWithAlphaComponent:0.45].CGColor;
+    tf.textColor = [UIColor whiteColor];
+    tf.tintColor = ACCyan();
+    tf.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    tf.attributedPlaceholder =
+        [[NSAttributedString alloc] initWithString:@"脚本名称"
+                                        attributes:@{
+                                            NSForegroundColorAttributeName:
+                                                [ACCyan() colorWithAlphaComponent:0.55]
+                                        }];
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.returnKeyType = UIReturnKeyDone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.spellCheckingType = UITextSpellCheckingTypeNo;
+    tf.textAlignment = NSTextAlignmentCenter;
+    tf.tag = 9180;
+    [tf addTarget:self action:@selector(onExportNameDone)
+ forControlEvents:UIControlEventEditingDidEndOnExit];
+    [card addSubview:tf];
+
+    cap = [self label:@"不填就用当前时间，例如 13月32日25:61"
+                size:9.5 color:[UIColor colorWithWhite:1.0 alpha:0.36] bold:NO];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.frame = CGRectMake(18, 158, iw, 13);
+    [card addSubview:cap];
+
+    b = [self mini:@"完成" action:@selector(onExportNameDone)];
+    b.frame = CGRectMake(18, 228, iw, 38);
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
+    [card addSubview:b];
+
+    /* 键盘吃掉下半屏，整张卡往上挪，完成键别被盖住 */
+    card.center = CGPointMake(card.center.x,
+                              MAX(card.bounds.size.height / 2.0 + 26.0,
+                                  card.center.y - 80.0));
+
+    /* 浮层窗口默认不让成为 key window，不打开这个开关键盘弹不出来 */
+    gAllowWindowKey = YES;
+    if (self.window) [self.window makeKeyWindow];
+}
+
+- (void)onExportNameDone
+{
+    UIView *root = self.window.rootViewController.view;
+    UITextField *tf = (UITextField *)[root viewWithTag:9180];
+    NSString *name = nil;
+    NSString *p;
+
+    if ([tf isKindOfClass:[UITextField class]]) {
+        name = [tf.text stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        [tf resignFirstResponder];
+    }
+
+    p = ACWriteExportFileNamed((name.length ? name : nil));
 
     if (!p) {
         [self setHUD:@"导出失败"];
         return;
     }
 
-    /* 存完只留主面板：配置管理卡收掉，分享框关掉就回到面板 */
+    /* 存完只留主面板：保存卡收掉，分享框关掉就回到面板 */
     [self closeSheets];
     [self shareFile:p];
 }
