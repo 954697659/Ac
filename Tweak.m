@@ -3029,6 +3029,10 @@ static BOOL ACQQPayVip(NSDictionary *o);
 - (UIView *)subSheetCard:(NSString *)title height:(CGFloat)height;
 - (UIView *)sheetCard:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
 - (UIView *)acOldCard:(NSString *)title height:(CGFloat)h;
+- (UIView *)acOldSheet:(NSString *)title height:(CGFloat)height;
+- (UIView *)acOldSheet:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked;
+- (UIView *)acOldSheet:(NSString *)title width:(CGFloat)width height:(CGFloat)height
+               stacked:(BOOL)stacked barH:(CGFloat)barH;
 - (UIView *)acNewCard:(NSString *)title;
 - (void)acPencilFor:(UIView *)card;
 - (void)addRead;
@@ -6842,7 +6846,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _editingStep = step;
 
-    card = [self openEditor:@"滑动动作" height:318];
+    card = [self acOldCard:@"滑动动作" height:318.0];
     w = card.frame.size.width;
     iw = w - 36;
 
@@ -7027,7 +7031,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _editingStep = step;
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self sheetCard:@"提示" height:232];
+    card = [self acOldCard:@"提示" height:232.0];
 
     y = 52;
     y = [self sheetRow:card y:y width:w
@@ -7294,6 +7298,17 @@ static BOOL ACSetSystemVolume(CGFloat v)
     if (h <= 0.0) h = 206.0;
     [self closeEditors];
 
+    /* 被 closeEditors 直接摘掉的旧卡，栈里会留空条目，顺手清掉 */
+    if (_sheetStack) {
+        NSMutableArray *keep = [NSMutableArray array];
+
+        for (NSArray *pair in _sheetStack) {
+            if (pair.count == 2 && pair[1] && [(UIView *)pair[1] superview])
+                [keep addObject:pair];
+        }
+        [_sheetStack setArray:keep];
+    }
+
     dim = [[UIView alloc] initWithFrame:sb];
     dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
     dim.tag = 7777;
@@ -7307,12 +7322,81 @@ static BOOL ACSetSystemVolume(CGFloat v)
     [root addSubview:card];
     [self shadeLowerWindows];
 
+    /* 也登记进弹窗栈：老窗口里的「完成 / 取消」走的是 closeSheets */
+    if (!_sheetStack) _sheetStack = [NSMutableArray array];
+    [_sheetStack addObject:@[dim, card]];
+
     t = [self label:(title.length ? title : @"窗口") size:15.5
               color:[UIColor whiteColor] bold:YES];
     t.textAlignment = NSTextAlignmentCenter;
     t.frame = CGRectMake(14.0, 18.0, w - 28.0, 22.0);
     t.tag = 7841;
     [card addSubview:t];
+
+    return card;
+}
+
+/* 老窗口版的选择卡：居中标题，没有铅笔 / 调整键 / 关闭键，也没有标题下横线；
+   其它行为（层级暗度、点暗区关闭、进出栈）和 sheetCard 一致 */
+- (UIView *)acOldSheet:(NSString *)title height:(CGFloat)height
+{
+    return [self acOldSheet:title height:height stacked:NO];
+}
+
+- (UIView *)acOldSheet:(NSString *)title height:(CGFloat)height stacked:(BOOL)stacked
+{
+    return [self acOldSheet:title width:0.0 height:height stacked:stacked barH:49.5];
+}
+
+- (UIView *)acOldSheet:(NSString *)title width:(CGFloat)width height:(CGFloat)height
+               stacked:(BOOL)stacked barH:(CGFloat)barH
+{
+    UIView *root = self.window.rootViewController.view;
+    CGRect sb = ACScreenBounds();
+    UIView *dim, *card;
+    UILabel *t;
+    CGFloat w;
+    SEL dimSel;
+
+    if (!root) return nil;
+    if (height <= 0.0) height = 260.0;
+    if (!stacked) [self closeSheets];
+
+    dim = [[UIView alloc] initWithFrame:sb];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(stacked ? 0.34 : 0.56)];
+    dim.tag = stacked ? 9903 : 9901;
+    dimSel = @selector(onStackDimTap:);
+    {
+        UITapGestureRecognizer *g = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                           action:dimSel];
+        g.cancelsTouchesInView = NO;
+        [dim addGestureRecognizer:g];
+    }
+    [root addSubview:dim];
+
+    w = MIN(sb.size.width - 24.0, 320.0);
+    if (width > 0.0) w = MIN(w, MIN(sb.size.width - 20.0, width));
+    card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
+    card.center = [self sheetCenterForSize:card.frame.size];
+    ACGlassify(card, 22);
+    card.layer.shadowColor = [UIColor blackColor].CGColor;
+    card.layer.shadowOpacity = 0.38;
+    card.layer.shadowRadius = 28;
+    card.layer.shadowOffset = CGSizeMake(0, 16);
+    card.tag = (stacked ? 9904 : 9902);
+    [root addSubview:card];
+
+    if (!_sheetStack) _sheetStack = [NSMutableArray array];
+    [_sheetStack addObject:@[dim, card]];
+
+    t = [self label:(title.length ? title : @"窗口") size:15.5
+              color:[UIColor whiteColor] bold:YES];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.frame = CGRectMake(14.0, 18.0, w - 28.0, 22.0);
+    t.tag = 7841;
+    [card addSubview:t];
+
+    (void)barH;
 
     return card;
 }
@@ -7488,9 +7572,16 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     [self dropReadCard];
 
-    card = [self acNewCard:@"识字"];
+    card = [self acOldCard:@"识字" height:260.0];
     if (!card) return;
     w = card.frame.size.width;
+
+    {
+        /* 老窗口标题居中，往上收一点，别压到下面那行「全屏 / 区域 / 重新框选」 */
+        UIView *ttl = [card viewWithTag:7841];
+
+        if (ttl) ttl.frame = CGRectMake(14.0, 9.0, w - 28.0, 22.0);
+    }
 
     /* 顶行：全屏 / 区域 / 重新框选 */
     for (i = 0; i < 2; i++) {
@@ -9217,19 +9308,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [card addGestureRecognizer:lp];
     }
 
-    /* 统一头：标题 + 45° 铅笔 + 标题下横线 + 调整键 + 关闭键 */
-    [self acDressCard:card title:@"取点" headerH:34.0];
-    l = (UILabel *)[card viewWithTag:7841];
-    {
-        UIButton *cz = (UIButton *)[card viewWithTag:7843];
-
-        if ([cz isKindOfClass:[UIButton class]]) {
-            [cz removeTarget:self action:@selector(onCloseSheetBtn:)
-            forControlEvents:UIControlEventTouchUpInside];
-            [cz addTarget:self action:@selector(onPickCancel:)
-         forControlEvents:UIControlEventTouchUpInside];
-        }
-    }
+    /* 老窗口头：居中标题，没有铅笔 / 调整键 / 关闭键 / 标题横线；
+       退出走底部「取消 / 确认」，「重新加载」留在右上 */
+    l = [self label:@"取点" size:15.5 color:[UIColor whiteColor] bold:YES];
+    l.textAlignment = NSTextAlignmentCenter;
+    l.frame = CGRectMake(14.0, 7.0, w - 28.0, 22.0);
+    l.tag = 7841;
+    [card addSubview:l];
 
     b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.frame = CGRectMake(w - 140.0, 8.0, 66.0, 22.0);
@@ -11398,7 +11483,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
 
     _editingStep = step;
 
-    card = [self openEditor:@"点击动作" height:296];
+    card = [self acOldCard:@"点击动作" height:296.0];
     w = card.frame.size.width;
     iw = w - 36;
     colW = (iw - 10) / 2.0;
@@ -13155,7 +13240,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y;
     NSArray *lines;
 
-    card = [self subSheetCard:@"点击测试结果" height:204];
+    card = [self acOldSheet:@"点击测试结果" height:204 stacked:YES];
     if (!card) return;
 
     w = card.bounds.size.width;
@@ -13223,7 +13308,7 @@ static BOOL ACLoadConfigFile(NSString *path)
     CGFloat w, y, iw, ch;
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self sheetCard:@"设置" height:368];
+    card = [self acOldSheet:@"设置" height:368];
     iw = w - 24;
 
     sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 256)];
@@ -13310,7 +13395,7 @@ static BOOL ACLoadConfigFile(NSString *path)
 
     w = MIN(ACScreenBounds().size.width - 20.0, 320.0);
 
-    card = [self sheetCard:@"插件功能" width:w height:240.0 stacked:YES barH:40.0];
+    card = [self acOldSheet:@"插件功能" width:w height:240.0 stacked:YES barH:40.0];
 
     y = 46.0;
 
@@ -16110,7 +16195,7 @@ static NSMutableArray *ACQQSongRows(NSArray *songs)
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
     if (ACScreenBounds().size.height - 140 < h) h = ACScreenBounds().size.height - 140;
-    card = [self subSheetCard:@"「我喜欢」诊断" height:h];
+    card = [self acOldSheet:@"「我喜欢」诊断" height:h stacked:YES];
 
     tv = [[UITextView alloc] initWithFrame:CGRectMake(12, 44, w - 24, h - 44 - 52)];
     tv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
@@ -16607,7 +16692,7 @@ static NSInteger ACQQVipGuess(id o)
     if (h > 372) h = 372;
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self subSheetCard:@"历史播放" height:h];
+    card = [self acOldSheet:@"历史播放" height:h stacked:YES];
 
     sv = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 58, w - 24, h - 58 - 12)];
     sv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
@@ -17210,10 +17295,10 @@ static UIImage *ACNELogoImage(void)
     }
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self subSheetCard:((gMusicSrc == 1)
-                                ? (ACNELogged() ? @"网易云音乐" : @"音乐播放器")
-                                : (ACQQLogged() ? @"QQ音乐" : @"音乐播放器"))
-                        height:392];
+    card = [self acOldSheet:((gMusicSrc == 1)
+                               ? (ACNELogged() ? @"网易云音乐" : @"音乐播放器")
+                               : (ACQQLogged() ? @"QQ音乐" : @"音乐播放器"))
+                       height:392 stacked:YES];
     cw = w - 24;
     gMusicCard = card;
 
@@ -18404,7 +18489,7 @@ static UIImage *ACNELogoImage(void)
 
     if (!g || g.state != UIGestureRecognizerStateBegan) return;
 
-    card = [self subSheetCard:ACLyricOffsetTitle() height:200];
+    card = [self acOldSheet:ACLyricOffsetTitle() height:200 stacked:YES];
     if (!card) return;
     gLyricSpeedCard = card;
 
@@ -18965,7 +19050,7 @@ static CGFloat ACLyricTextW(NSAttributedString *a, CGFloat maxW)
     CGFloat w, y;
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self subSheetCard:@"帮助与更新" height:232];
+    card = [self acOldSheet:@"帮助与更新" height:232 stacked:YES];
 
     y = 58;
 
@@ -19018,7 +19103,7 @@ static NSArray *ACChangelog(void)
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
     iw = w - 36;
-    card = [self subSheetCard:@"更新内容" height:408];
+    card = [self acOldSheet:@"更新内容" height:408 stacked:YES];
 
     sv = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, 296)];
     sv.backgroundColor = [UIColor clearColor];
@@ -19076,7 +19161,7 @@ static NSArray *ACChangelog(void)
     CGFloat w, qw;
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
-    card = [self sheetCard:@"打赏作者" height:436];
+    card = [self acOldSheet:@"打赏作者" height:436];
 
     t = [self label:@"感谢支持-扫码随意打赏"
                size:11.5 color:[UIColor colorWithWhite:1.0 alpha:0.58] bold:NO];
@@ -19363,7 +19448,7 @@ completionHandler:^(BOOL ok) {
 
     w = MIN(ACScreenBounds().size.width - 56, 264);
 
-    card = [self subSheetCard:@"使用说明" height:252];
+    card = [self acOldSheet:@"使用说明" height:252 stacked:YES];
 
     t = [self label:txt size:12 color:[UIColor colorWithWhite:1.0 alpha:0.85] bold:NO];
     t.numberOfLines = 0;
@@ -19428,13 +19513,11 @@ completionHandler:^(BOOL ok) {
     w = MIN(ACScreenBounds().size.width - 24.0, 320.0);
     iw = w - 24.0;
 
-    card = [self sheetCard:(gEditTargetName.length > 0
-                            ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
-                            : @"添加动作")
+    card = [self acOldSheet:(gEditTargetName.length > 0
+                              ? [NSString stringWithFormat:@"添加到 %@", gEditTargetName]
+                              : @"添加动作")
                     height:370];
-    /* 动作步骤窗是唯一保留标题铅笔的弹窗 */
-    [self acPencilFor:card];
-    /* 关闭键已由统一头提供，这里不再重复加 */
+    /* 老窗口：居中标题，没有铅笔 / 调整键 / 关闭键，点空白处关掉 */
 
     [self actionRow:card rect:CGRectMake(12, 50, iw, 46)
               title:@"识图" sub:@"框选图案识别"
@@ -19561,7 +19644,7 @@ completionHandler:^(BOOL ok) {
     CGFloat w, y;
 
     w = MIN(ACScreenBounds().size.width - 96, 242);
-    card = [self sheetCard:@"配置管理" height:278];
+    card = [self acOldSheet:@"配置管理" height:278];
 
     {
         CGRect cf = card.frame;
@@ -19770,7 +19853,7 @@ completionHandler:^(BOOL ok) {
         hh = ACScreenBounds().size.height - 60;
     }
 
-    card = [self sheetCard:(manage ? @"配置管理" : @"导入配置") height:hh];
+    card = [self acOldSheet:(manage ? @"配置管理" : @"导入配置") height:hh];
 
     y = 52;
     if (!manage) {
@@ -20242,18 +20325,18 @@ completionHandler:^(BOOL ok) {
     _swCard.layer.shadowOffset = CGSizeMake(0, 14);
     [root addSubview:_swCard];
 
-    [self acDressCard:_swCard title:@"滑动路径" headerH:34.0];
-    (void)t;   /* 标题已由统一头接管 */
+    /* 老窗口头：居中标题，没有铅笔 / 调整键 / 关闭键 / 标题横线；
+       退出走下面的「取消 / 确定」 */
     {
-        UIButton *cz = (UIButton *)[_swCard viewWithTag:7843];
+        UILabel *tt = [self label:@"滑动路径" size:15.5
+                            color:[UIColor whiteColor] bold:YES];
 
-        if ([cz isKindOfClass:[UIButton class]]) {
-            [cz removeTarget:self action:@selector(onCloseSheetBtn:)
-            forControlEvents:UIControlEventTouchUpInside];
-            [cz addTarget:self action:@selector(onSwipeCancel:)
-         forControlEvents:UIControlEventTouchUpInside];
-        }
+        tt.textAlignment = NSTextAlignmentCenter;
+        tt.frame = CGRectMake(14.0, 6.0, w - 28.0, 22.0);
+        tt.tag = 7841;
+        [_swCard addSubview:tt];
     }
+    (void)t;
 
     hint = [self label:@"拖圆点或点方向键，改完点确定" size:10.5
                 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
@@ -20477,18 +20560,18 @@ completionHandler:^(BOOL ok) {
     _tapCard.layer.shadowOffset = CGSizeMake(0, 14);
     [root addSubview:_tapCard];
 
-    [self acDressCard:_tapCard title:@"点击位置" headerH:34.0];
-    (void)t;   /* 标题已由统一头接管 */
+    /* 老窗口头：居中标题，没有铅笔 / 调整键 / 关闭键 / 标题横线；
+       退出走下面的「取消 / 确定」 */
     {
-        UIButton *cz = (UIButton *)[_tapCard viewWithTag:7843];
+        UILabel *tt = [self label:@"点击位置" size:15.5
+                            color:[UIColor whiteColor] bold:YES];
 
-        if ([cz isKindOfClass:[UIButton class]]) {
-            [cz removeTarget:self action:@selector(onCloseSheetBtn:)
-            forControlEvents:UIControlEventTouchUpInside];
-            [cz addTarget:self action:@selector(cancelTapPoint:)
-         forControlEvents:UIControlEventTouchUpInside];
-        }
+        tt.textAlignment = NSTextAlignmentCenter;
+        tt.frame = CGRectMake(14.0, 6.0, w - 28.0, 22.0);
+        tt.tag = 7841;
+        [_tapCard addSubview:tt];
     }
+    (void)t;
 
     hint = [self label:@"点方向键微调，蓝圈就是实际落点" size:10.5
                 color:[UIColor colorWithWhite:1.0 alpha:0.42] bold:NO];
