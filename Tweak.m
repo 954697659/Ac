@@ -157,7 +157,7 @@ static UIImage *ACBallIcon(void)
 
 #pragma mark - 常量与全局状态
 
-static NSString * const kACVersion     = @"1.13.20";
+static NSString * const kACVersion     = @"1.13.19";
 static NSString *gFindTestMsg = nil;
 static BOOL gFindTestOK = NO;
 static double gFindTestScore = 0.0;
@@ -4310,21 +4310,20 @@ static BOOL ACSetSystemVolume(CGFloat v)
             }
             [_panelHeader addSubview:b];
         }
-        /* 右上三键：绿 / 黄 / 红 玻璃态（半透明同色底 + 同色描边 + 白图标），比左边三个略大、间距略宽 */
+        /* 右上三键：绿 / 黄 / 红 玻璃态（半透明同色底 + 同色描边 + 白图标） */
         NSArray *rc = @[[UIColor colorWithRed:0.24 green:0.72 blue:0.42 alpha:1.0],
                         [UIColor colorWithRed:0.98 green:0.75 blue:0.24 alpha:1.0],
                         [UIColor colorWithRed:0.96 green:0.32 blue:0.30 alpha:1.0]];
-        CGFloat rbd = 27.0, rgap = 9.0, rby = 2.5, rgi = 17.5;
 
         for (k = 0; k < 3; k++) {
             UIColor *cc = rc[(NSUInteger)k];
             UIButton *b = [self roundButton:rfb[(NSUInteger)k]
                                       color:[UIColor colorWithWhite:1.0 alpha:0.96]
                                      action:rs[k]];
-            UIImage *ic = ACSymW(rsym[(NSUInteger)k], rgi, UIImageSymbolWeightSemibold);
+            UIImage *ic = ACSymW(rsym[(NSUInteger)k], 15.5, UIImageSymbolWeightSemibold);
 
-            b.frame = CGRectMake(w - 14.0 - rbd - (2 - k) * (rbd + rgap), rby, rbd, rbd);
-            b.layer.cornerRadius = rbd / 2.0;
+            b.frame = CGRectMake(w - 14.0 - bd - (2 - k) * (bd + gap), by, bd, bd);
+            b.layer.cornerRadius = bd / 2.0;
             b.backgroundColor = [cc colorWithAlphaComponent:0.20];
             b.layer.borderColor = cc.CGColor;
             b.layer.borderWidth = 1.5;
@@ -4336,7 +4335,7 @@ static BOOL ACSetSystemVolume(CGFloat v)
                                    initWithImage:[ic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
 
                 [b setTitle:@"" forState:UIControlStateNormal];
-                iv.frame = CGRectMake((rbd - rgi) / 2.0, (rbd - rgi) / 2.0, rgi, rgi);
+                iv.frame = CGRectMake((bd - gi) / 2.0, (bd - gi) / 2.0, gi, gi);
                 iv.contentMode = UIViewContentModeScaleAspectFit;
                 iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.97];
                 iv.userInteractionEnabled = NO;
