@@ -2892,6 +2892,7 @@ static NSString *ACQQAvatarURL(void)
 - (void)endBackgroundTaskIfNeeded;
 - (void)openFirstURL:(NSArray *)urls index:(NSUInteger)i;
 - (void)raiseOverlay;
+- (void)healOverlayTouch;
 - (void)setHUD:(NSString *)text;
 - (UIView *)swipeDotWithColor:(UIColor *)c;
 - (UILabel *)swipeTag:(NSString *)text color:(UIColor *)c;
@@ -3593,6 +3594,72 @@ static NSString *ACCardExpText(void)
     [self refreshList];
 }
 
+- (void)healOverlayTouch
+{
+    UIView *root = self.window.rootViewController.view;
+    UIView *v;
+    CGRect sb;
+    BOOL busy, live = NO;
+
+    if (!root) return;
+
+    sb = root.bounds;
+
+    for (NSArray *pair in _sheetStack) {
+        if (pair.count == 2 && [(UIView *)pair[1] superview]) {
+            live = YES;
+            break;
+        }
+    }
+
+    busy = live || (_panel && !_panel.hidden) || _ballDockOpen;
+
+    for (v in root.subviews) {
+        CGRect f = v.frame;
+        BOOL keep = NO;
+
+        if (v.hidden) continue;
+        if (f.size.width < sb.size.width - 2.0) continue;
+        if (f.size.height < sb.size.height - 2.0) continue;
+        if (v == _ball) continue;
+        if (v == _ballDim && _ballDockOpen) keep = YES;
+
+        for (NSArray *pair in _sheetStack) {
+            if (pair.count == 2 && (UIView *)pair[0] == v && [(UIView *)pair[1] superview]) {
+                keep = YES;
+                break;
+            }
+        }
+        if (keep) continue;
+
+        /* 孤儿全屏遮罩：没有插件界面在用时一律关掉，否则它会把整个 App 的点击吃掉 */
+        if (!busy || v.tag == 7777 || v.tag == 7778) {
+            v.hidden = YES;
+            v.userInteractionEnabled = NO;
+        }
+    }
+
+    /* 还有同层的旧浮层窗口（切 scene / 重进 App 会多建一个）：里面的全屏遮罩一样要清 */
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        UIView *r;
+
+        if (w == self.window) continue;
+        if (![w isKindOfClass:[ACPassWindow class]]) continue;
+
+        r = w.rootViewController.view;
+
+        for (v in r.subviews) {
+            CGRect f = v.frame;
+
+            if (v.hidden) continue;
+            if (f.size.width < r.bounds.size.width - 2.0) continue;
+            if (f.size.height < r.bounds.size.height - 2.0) continue;
+            v.hidden = YES;
+            v.userInteractionEnabled = NO;
+        }
+    }
+}
+
 - (void)raiseOverlay
 {
     UIWindow *w = self.window;
@@ -3733,6 +3800,7 @@ static NSString *ACCardExpText(void)
 
         [self raiseOverlay];
         [self keepBallOnScreen];
+        [self healOverlayTouch];
 
         /* 兜底体检：快捷按钮已经收起，却还有全屏 dim 亮着 —— 它是唯一能挡住整个 App 的层，直接关掉 */
         if (!self->_ballDockOpen) {
