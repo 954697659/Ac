@@ -2557,25 +2557,6 @@ static double ACBestZNCC(const uint8_t *s, int sw, int sh,
 }
 @end
 
-/* 触摸侦察：窗口每被问一次「这一点归谁」就记一笔，一眼能看出是谁在挡 */
-static NSInteger gProbeHit = 0;
-static NSInteger gProbePass = 0;
-static NSString *gProbeWho = nil;
-
-static NSString *ACProbeText(void)
-{
-    return [NSString stringWithFormat:@"触摸%ld 放行%ld %@",
-            (long)gProbeHit, (long)gProbePass, (gProbeWho.length ? gProbeWho : @"—")];
-}
-
-static NSString *ACProbeDesc(UIView *v)
-{
-    CGRect r = v.frame;
-
-    return [NSString stringWithFormat:@"%@#%ld %.0fx%.0f",
-            NSStringFromClass([v class]), (long)v.tag, r.size.width, r.size.height];
-}
-
 @interface ACRootVC : UIViewController
 @end
 
@@ -2640,7 +2621,6 @@ static UIImage *ACRewardQRImage(void)
 
 @protocol ACDockKnower <NSObject>
 - (BOOL)dockExpanded;
-- (BOOL)panelOpen;
 - (BOOL)picking;
 - (UIView *)pickTouchView;
 @end
@@ -2713,50 +2693,27 @@ static UIView *ACUIPickTouchView(void)
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
 {
     UIView *v = [super hitTest:point withEvent:event];
-    CGSize bs = self.bounds.size;
-
-    if (!gInPointInside) gProbeHit++;
 
     /* 纯遮罩：显示着就自己收下这次点击（用来“点空白关闭”），
        万一它还留在屏幕上没隐藏，就绝不许它接管 */
     if (v && (v.tag == 7777 || v.tag == 7778)) {
-        gProbeWho = ACProbeDesc(v);
-        if (v.hidden) {
-            gProbePass++;
-            return nil;
-        }
-        return v;
+        return v.hidden ? nil : v;
     }
 
     /* 框选 / 取点：界面里的每一层都得能接住手指，否则拖不出框。
        命中的若是空容器或根视图，就把触摸直接交给选区遮罩本身 */
     if (ACUIPicking()) {
-        UIView *mk = ACUIPickTouchView();
-
-        gProbeWho = ACProbeDesc(v);
         if (!v || v == self.rootViewController.view) {
+            UIView *mk = ACUIPickTouchView();
+
             if (mk) return mk;
         }
         return v;
     }
 
-    if (!v) {
-        gProbePass++;
-        gProbeWho = @"空";
-        return nil;
-    }
-    if (v == self) {
-        gProbePass++;
-        gProbeWho = @"窗口自己";
-        return nil;
-    }
-    if (v == self.rootViewController.view) {
-        gProbePass++;
-        gProbeWho = @"容器";
-        return nil;
-    }
+    /* 命中的是窗口自己或它下面那层空画面：这次触摸不归插件，直接放给 App */
+    if (!v || v == self || v == self.rootViewController.view) return nil;
 
-    gProbeWho = [NSString stringWithFormat:@"接管%@", ACProbeDesc(v)];
     return v;
 }
 - (BOOL)canBecomeKeyWindow
@@ -2948,10 +2905,8 @@ static NSString *ACQQAvatarURL(void)
 - (void)loadSafetyDefaults;
 - (void)reattachOverlay;
 - (BOOL)dockExpanded;
-- (BOOL)panelOpen;
 - (BOOL)picking;
 - (UIView *)pickTouchView;
-- (void)syncPanelMask;
 - (void)stopTopWatchdog;
 - (void)prepareForLeave;
 - (CGFloat)switchRowC:(UIView *)host y:(CGFloat)y width:(CGFloat)w
@@ -3241,7 +3196,7 @@ static BOOL ACGlassScan(UIView *root, UIView *skip, NSInteger depth)
     NSUInteger i, n;
 
     if (!root) return NO;
-    if (depth > 24) return NO;
+    if (depth > 8) return NO;
 
     subs = root.subviews;
     n = subs.count;
@@ -3454,7 +3409,6 @@ static NSString *ACCardExpText(void)
     NSInteger       _swDrag;
     double          _swStep;
     NSMutableArray *_sheetStack;
-    UIView         *_panelMask;
 }
 
 + (instancetype)shared
@@ -3689,12 +3643,6 @@ static NSString *ACCardExpText(void)
     return !_ballDock.hidden;
 }
 
-- (BOOL)panelOpen
-{
-    if (!_panel) return NO;
-    return _panelOpen && !_panel.hidden;
-}
-
 - (UIView *)pickTouchView
 {
     return _mask;
@@ -3883,16 +3831,16 @@ static NSString *ACCardExpText(void)
 {
     if (g.state != UIGestureRecognizerStateBegan) return;
 
-    UIImpactFeedbackGenerator *hb =
-        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-    [hb impactOccurred];
-
     if (!gScreenGuard) {
-        /* 开关没开也允许：直接把整个浮层窗口收掉，用来判断点不动是不是浮层造成的。
-           切一下后台再回来（or 重进 App）就会恢复 */
-        [self stopTopWatchdog];
-        self.window.hidden = YES;
+        [self setHUD:@"先在设置里打开「长按隐藏悬浮球」"];
         return;
+    }
+
+    {
+        UIImpactFeedbackGenerator *hb =
+            [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+
+        [hb impactOccurred];
     }
 
     [self hideBallByPress];
@@ -3991,25 +3939,38 @@ static NSString *ACCardExpText(void)
 
         [self raiseOverlay];
         [self keepBallOnScreen];
-        [self syncPanelMask];
+    
+        /* 弹窗永远压在面板之上，球永远压在弹窗之上：
+           否则面板会盖住弹出的卡片，卡片看着一暗一亮，按钮也点不动。
+           层级没乱就直接跳过，避免每秒重排视图 */
+        {
+            UIView *rt = self.window.rootViewController.view;
+            UIView *top = rt ? rt.subviews.lastObject : nil;
+
+            if (rt && top != self->_ball &&
+                (self->_ball != nil || self->_sheetStack.count > 0)) {
+                for (NSArray *pair in self->_sheetStack) {
+                    UIView *d;
+                    UIView *c;
+
+                    if (pair.count != 2) continue;
+                    d = pair[0];
+                    c = pair[1];
+                    if (d && d.superview == rt) [rt bringSubviewToFront:d];
+                    if (c && c.superview == rt) [rt bringSubviewToFront:c];
+                }
+                if (self->_ballDock && self->_ballDock.superview == rt)
+                    [rt bringSubviewToFront:self->_ballDock];
+                if (self->_ball && self->_ball.superview == rt)
+                    [rt bringSubviewToFront:self->_ball];
+            }
+        }
         [self healOverlayTouch];
 
         if (self->_tip && self->_panel && !self->_panel.hidden) {
-            self->_tip.text = [NSString stringWithFormat:@"%@ · %@",
-                               ACCardExpText(), ACProbeText()];
-        }
+            NSString *txt = ACCardExpText();
 
-        /* 兜底体检：快捷按钮已经收起，却还有全屏 dim 亮着 —— 它是唯一能挡住整个 App 的层，直接关掉 */
-        if (!self->_ballDockOpen) {
-            UIView *host = self->_ball.superview;
-            UIView *v;
-
-            for (v in host.subviews) {
-                if (v.tag == 7778 && !v.hidden) {
-                    v.hidden = YES;
-                    v.userInteractionEnabled = NO;
-                }
-            }
+            if (txt && ![self->_tip.text isEqualToString:txt]) self->_tip.text = txt;
         }
 
         if (tick % 5 == 0) [self installRevealGestures];
@@ -5980,33 +5941,6 @@ static BOOL ACSetSystemVolume(CGFloat v)
         [self closeSheets];
         ACSaveScript();
     }
-    [self syncPanelMask];
-}
-
-/* 面板开着的时候，在它下面铺一层透明底：点面板外面就收起面板 */
-- (void)syncPanelMask
-{
-    /* 现在点面板外面不再收起面板，直接让触摸穿到 App，
-       这层透明底彻底不用了，留着只是把以前可能残留的清掉 */
-    if (_panelMask) {
-        [_panelMask removeFromSuperview];
-        _panelMask = nil;
-    }
-}
-
-- (void)onPanelMaskTap:(UITapGestureRecognizer *)g
-{
-    (void)g;
-
-    if (!_panelOpen) return;
-    if (!_panel || _panel.hidden) {
-        if (_panelMask) {
-            [_panelMask removeFromSuperview];
-            _panelMask = nil;
-        }
-        return;
-    }
-    [self togglePanel];
 }
 
 - (void)onAppWantSave:(NSNotification *)n
@@ -20343,10 +20277,10 @@ completionHandler:^(BOOL ok) {
     _band = nil;
 
     [_pickCard removeFromSuperview];
-    [_pickCard removeFromSuperview];
     _pickCard = nil;
     _pickPreview = nil;
     _pickPos = nil;
+    _pickShot = nil;    /* 整屏截图几十兆，退出就放掉 */
 
     [_tapCard removeFromSuperview];
     _tapCard = nil;
