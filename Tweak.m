@@ -7377,7 +7377,13 @@ static BOOL ACSetSystemVolume(CGFloat v)
     w = MIN(sb.size.width - 24.0, 320.0);
     if (width > 0.0) w = MIN(w, MIN(sb.size.width - 20.0, width));
     card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, height)];
-    card.center = [self sheetCenterForSize:card.frame.size];
+    /* 设置 / 分享 / 音乐 / 添加动作这些卡：一律屏幕垂直居中，不跟着主面板跑 */
+    {
+        CGPoint c = CGPointMake(sb.size.width / 2.0, sb.size.height / 2.0);
+
+        c.y = MAX(height / 2.0 + 20.0, MIN(sb.size.height - height / 2.0 - 20.0, c.y));
+        card.center = c;
+    }
     ACGlassify(card, 22);
     card.layer.shadowColor = [UIColor blackColor].CGColor;
     card.layer.shadowOpacity = 0.38;
