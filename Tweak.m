@@ -3992,11 +3992,6 @@ static NSString *ACCardExpText(void)
         [self raiseOverlay];
         [self keepBallOnScreen];
         [self syncPanelMask];
-        {
-            UILabel *dg = (UILabel *)[self->_mask viewWithTag:9770];
-
-            if (dg) dg.text = ACProbeText();
-        }
         [self healOverlayTouch];
 
         if (self->_tip && self->_panel && !self->_panel.hidden) {
@@ -20394,19 +20389,6 @@ completionHandler:^(BOOL ok) {
     _mask.userInteractionEnabled = YES;
     [root addSubview:_mask];
 
-    /* 框选界面左上角那行字：实时显示触摸到底有没有进到这个窗口里 */
-    {
-        UILabel *dg = [[UILabel alloc] initWithFrame:
-                        CGRectMake(sb.origin.x + 14, sb.origin.y + 10, sb.size.width - 28, 18)];
-
-        dg.tag = 9770;
-        dg.text = ACProbeText();
-        dg.font = [UIFont boldSystemFontOfSize:12.0];
-        dg.textColor = [UIColor colorWithRed:0.35 green:1.0 blue:0.55 alpha:1.0];
-        dg.backgroundColor = [UIColor clearColor];
-        dg.userInteractionEnabled = NO;
-        [_mask addSubview:dg];
-    }
 
     hint = [self label:@"轻点屏幕取消" size:12 color:[UIColor whiteColor] bold:NO];
     hint.textAlignment = NSTextAlignmentCenter;
